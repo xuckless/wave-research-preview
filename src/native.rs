@@ -10,6 +10,10 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
+/// Where C finds the headers of its folder: in quotes before those of the system, and in angles behind them, so that none takes
+/// the place of a `<string.h>`.
+pub const FINDS: &[&str] = &["-iquote", ".", "-idirafter", "."];
+
 /// Compiles the C of every package in the empty folder `dir`, and gives the objects.
 pub fn all(c: &[&C], dir: &str, flags: &[&str], checks: &[&str]) -> std::io::Result<Result<Vec<String>, Refused>> {
     let mut objects: Vec<String> = Vec::new();
@@ -59,7 +63,7 @@ fn refused(c: &C, i: usize, why: &str) -> Refused {
 /// also where a new header hides another one.
 fn objects(c: &C, dir: &str, flags: &[&str], end: &str) -> std::io::Result<Result<Vec<String>, (usize, String)>> {
     let dir = Path::new(dir).canonicalize()?.display().to_string();
-    let own = |language: &'static str| CLANG.iter().filter(|a| !["-", "-lm"].contains(a)).map(move |a| if *a == "c" { language } else { a }).chain(flags.iter().copied()).chain(["-iquote", "."]);
+    let own = |language: &'static str| CLANG.iter().filter(|a| !["-", "-lm"].contains(a)).map(move |a| if *a == "c" { language } else { a }).chain(flags.iter().copied()).chain(FINDS.iter().copied());
     let rule = |i: usize| format!("{dir}/{i}.{end}.d");
     let read = crew::all(c.sources.len(), || (), |(), i| Command::new("clang").current_dir(&c.folder).args(own("c")).args(["-E", "-MMD", "-MF", &rule(i)]).arg(format!("./{}", c.sources[i].0)).output());
     let mut units = Vec::new();
@@ -69,7 +73,10 @@ fn objects(c: &C, dir: &str, flags: &[&str], end: &str) -> std::io::Result<Resul
             std::io::stderr().write_all(&read.stderr)?;
             return Ok(Err((i, REFUSED.into())));
         }
-        if let Some(file) = outside(&c.folder, &std::fs::read_to_string(rule(i))?) {
+        let text = String::from_utf8_lossy(&read.stdout);
+        // Where a header begins, the text says `# 1 "lib/a.h" 1`. A `#line` of the source has no number behind the name.
+        let entered = text.lines().filter_map(|l| l.strip_prefix("# 1 \"")?.split_once("\" 1")).map(|(name, _)| name);
+        if let Some(file) = outside(&c.folder, &std::fs::read_to_string(rule(i))?, entered) {
             return Ok(Err((i, format!("includes `{file}`, which is outside of the folder of `wave.toml`"))));
         }
         units.push(Unit { name: format!("{i}.{end}"), text: read.stdout, from: From::Folder(c.folder.clone()), flags: own("cpp-output").chain(["-"]).map(String::from).collect() });
@@ -82,10 +89,13 @@ const REFUSED: &str = "is refused by Clang, for what it says above";
 /// What Clang from Apple reads by itself, and names with what the C asked for.
 const SDK: &str = "/SDKSettings.json";
 
-/// The first file outside of `folder` in what Clang says that an object was made of. The headers of the system are not in there.
-pub fn outside(folder: &Path, made_of: &str) -> Option<String> {
+/// The first file outside of `folder` in what Clang says that an object was made of. The headers of the system are not in there,
+/// and Clang counts among them what it finds in angles in the folder. So `entered` has all headers that it says it read, of which
+/// those of the folder have no `/` in front, and what is no file has a `<`.
+pub fn outside<'a>(folder: &Path, made_of: &str, entered: impl Iterator<Item = &'a str>) -> Option<String> {
     let files = made_of.split_once(": ")?.1.replace("\\\n", " ").replace("\\ ", "\0");
-    let mut files = files.split_whitespace().map(|f| f.replace('\0', " "));
+    let entered = entered.filter(|f| !f.starts_with(['/', '<'])).map(String::from);
+    let mut files = files.split_whitespace().map(|f| f.replace('\0', " ")).chain(entered);
     files.find(|f| !f.ends_with(SDK) && !folder.join(f).canonicalize().is_ok_and(|f| f.starts_with(folder)))
 }
 
