@@ -14,6 +14,8 @@ type env_err = enum { not_text } derives eq, show
 type rand.repeatable = struct { }
 // `env` is added to our own variables, or to none if `clean`. `most` is how many bytes of both
 // outputs together `run` takes.
+// Sixteen bytes that are worked on at once.
+type simd.u8x16 = copy struct { }
 type proc.command = struct { pub program: string, pub args: vec[string], pub dir: option[string], pub clean: bool, pub env: map[string, string], pub stdin: vec[u8], pub stdout: proc.stream, pub stderr: proc.stream, pub most: i64 }
 type proc.stream = copy enum { nothing, inherit, pipe } derives eq, show
 type proc.ending = copy enum { exited(i64), killed_by(i64) } derives eq, show
@@ -232,6 +234,17 @@ interface clock {
     fn sleep(d: clock.duration) needs { suspend, io.clock }
     // Nanoseconds since a moment that stays the same while the program runs. It never goes back, and is no date.
     fn now() -> i64 needs { io.clock }
+}
+// Each does the same to all sixteen lanes, on every chip. Where lanes are compared, 255 says yes and 0 no.
+interface simd {
+    // The sixteen from `at` on, which all have to be there.
+    fn load(v: slice[u8], at: i64) -> simd.u8x16 needs {}
+    fn splat(x: u8) -> simd.u8x16 needs {}
+    fn equal(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16 needs {}
+    // The bits of both.
+    fn either(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16 needs {}
+    // The first lane that is not 0, or 16.
+    fn first(a: simd.u8x16) -> i64 needs {}
 }
 interface rand {
     // The same numbers for the same seed, on every system and in every version. Whoever sees a few of them can work out the rest.

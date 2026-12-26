@@ -1898,6 +1898,7 @@ impl<'a> Emit<'a> {
             Value::Float(x, single) => Some(fraction(*x, *single)),
             Value::Bool(b) => Some(b.to_string()),
             Value::Str(s) => Some(format!("{{{}}}", text(s))),
+            Value::List(vs) if ty.is("simd.u8x16") => Some(format!("{{{}}}", vs.iter().map(|v| self.data_of(v, &Ty::named("u8"))).collect::<Option<Vec<_>>>()?.join(", "))),
             Value::List(vs) => {
                 let Ty::Named(_, args) = ty else { return None };
                 let parts = vs.iter().map(|v| self.data_of(v, &args[0])).collect::<Option<Vec<_>>>()?;

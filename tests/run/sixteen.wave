@@ -1,0 +1,22 @@
+// Vectors are values like numbers: in a constant, a struct and a list, and given on.
+import simd
+import term
+
+type hit = copy struct { lanes: simd.u8x16, at: i64 }
+const COLONS: simd.u8x16 = simd.splat(':')
+
+fn hits(v: slice[u8]) -> vec[hit] needs { alloc } {
+    var list = vec.new[hit]()
+    for at in 0..len(v) - 15 { push(mut list, hit(lanes: simd.equal(simd.load(v, at), COLONS), at: at)) }
+    list
+}
+
+pub fn main(args: vec[string]) needs { alloc, io.term } {
+    let text = bytes("one: two, three and four: five")
+    var line = ""
+    for h in hits(text) { append(mut line, "{simd.first(h.lanes)} ") }
+    term.print(line)
+    let both = simd.either(simd.splat(0), simd.equal(simd.load(text, 0), simd.splat(255)))
+    term.print("{simd.first(both)}")
+    if len(args) > 1 { _ = simd.load(text, unwrap_or(parse_i64(args[1]), 0)) }
+}

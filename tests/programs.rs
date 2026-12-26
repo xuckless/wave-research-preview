@@ -658,6 +658,7 @@ const TRAPPING: &[(&str, &[(&str, &str)])] = &[
     ("pool_remove", &[("stale", "remove(mut p, h)")]),
     // With an `else`, the same element twice is no trap.
     ("pool_pair", &[("stale", "pair(mut p, h, g)")]),
+    ("simd_load", &[("index", "simd.load(v, at)")]),
     ("rand_range", &[("length", "rand.range(mut r, 0, to)")]),
     ("rand_secret_range", &[("length", "rand.secret_range(0, to)")]),
     ("rand_secret_bytes", &[("length", "rand.secret_bytes(n)")]),
@@ -939,6 +940,7 @@ const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
 
 /// Program, arguments, what it prints, and its exit code.
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
+    ("tests/run/sixteen", &[], "3 2 1 0 16 16 16 16 16 15 14 13 12 11 10 \n16\n", 0),
     ("tests/run/queues", &[], "job(due: 0, name: cook)\ncook, 5 left\nread, 4 left\nrest, 3 left\nwash, 2 left\nsleep, 1 left\neat, 0 left\n[some(f9), some(f6)] 9 b1!\nf3\nf0\nb1!\nb2\nb4\nb5\nb7\nb8\nb10\n0 1 2 -9-3-4-5-6-7-8\n", 0),
     ("tests/run/box_taken_apart", &[], "1 token 1\nl 0\n3 token 3\n5 token 4 of note\ntoken 0\ntoken 0\ntoken 1!\nno 2\n", 0),
     ("tests/run/limits_reached", &[], "5 1\n1e-45 3.4028235e38 5e-324 1.7976931348623157e308 0.0 0.0001 10 255 3\nnone\n", 0),

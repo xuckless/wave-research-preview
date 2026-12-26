@@ -1282,7 +1282,7 @@ fn main() needs { alloc, io.term } {
 
 | Profile | Standard library |
 |---|---|
-| `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `atomic`, `signal`, fixed `nursery` and `channel` |
+| `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
 | `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque` |
 | `os` | `fs`, `net`, `term`, `clock`, `rand`, `env`, `proc`, `mutex`, threads |
 
@@ -1663,6 +1663,7 @@ const usage: str = r##"usage: raw FILE
 | `str`, `string` | `len`, `bytes`, `trim`, `find`, `contains`, `starts_with`, `ends_with`, `append`, `parse_i64`, `parse_f64`; `string.from_code` makes a character from its number, `string.from_bytes` checks UTF-8 and `string.from_c` copies text from C. `find`, the two that parse and the three that make a `string` give an `option`. `words`, `lines` and `split` give pieces to loop over, and `collect` copies them into a `vec[string]`. `split` keeps empty pieces and traps on an empty separator. `replace_all`, `repeat`, `ascii_upper` and `ascii_lower` make new text; the last two change only the 26 letters of ASCII |
 | `array` | `filled`, `from_fn`, `len` |
 | `term` | `print`, `print_error`, `read_line`; `write` gives out bytes as they are, with no line end, and says whether anybody may still read them. It is false once the other end of a pipe was closed, which may show only at a later call. `print` does not notice that, and what it prints is lost. If it is lost for another reason, such as a full disk, the program says so on standard error once `main` has ended, and its exit code is 1 unless `main` gave one that is not 0 |
+| `simd` | `load`, `splat`, `equal`, `either`, `first`, see Vector code |
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |
 | `buf` | `new`, `push`, `pop`, `swap`, `pair`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
 | `fs` | `open`, `create_temp`, `read`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[fs.dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `read` and `read_all`: see Reading a file below. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
@@ -1799,7 +1800,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap` and `deque` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque` and `bytes` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -1827,6 +1828,7 @@ pub fn main() needs { alloc, io.term } {
 |---|---|---|
 | `heap` | The least comes out first, by the order of the type: `new`, `from_vec`, `push`, `pop`, `first`, `len` | `push` and `pop` grow with the logarithm of the length |
 | `deque` | A list that grows and shrinks at both ends: `new`, `push_back`, `push_front`, `pop_back`, `pop_front`, `at`, `mut_at`, `each`, `drain`, `len`. It also takes what must be used up | The same for every length, over many calls. Only a `push` allocates |
+| `bytes` | Searches through a `slice[u8]`, sixteen bytes at a time: `find_byte`, `find_any` for the first of a few bytes | Grows with what is looked at |
 
 Interfaces name the implementing type `self`: `interface kv { fn get(db: self, key: str) -> option[blob] fails net_err needs { io.net } }`. String escapes are `\n`, `\r`, `\t`, `\\`, `\"`, `\{` and `\u{…}`.
 
@@ -1914,7 +1916,7 @@ The aim is the C++ one: a feature you do not use costs nothing, and one you use 
 
 ### Vector code
 
-Source code names no vector instructions. The compiler shapes loops so that Clang can vectorise them.
+A loop is written plainly, and the compiler shapes it so that Clang can vectorise it. What Clang cannot find by itself, such as a search that leaves its loop early, is written with `simd`, a module of the library. It names what is done to all lanes and no instruction of any chip.
 
 - **Blocks.** A loop runs in blocks of up to 1,024 iterations. The stop flag is polled between blocks, and overflow is checked once per block where the delay rule allows it. A counter that only has small numbers added is looked at before a block, and cannot overflow in it.
 - **Bounds.** One check covers the whole index range before the loop, when each index is a sum or a product of the loop's number and of what the loop leaves alone. If it fails, the loop runs with a check on every access, so the trap is the same.
@@ -1922,6 +1924,18 @@ Source code names no vector instructions. The compiler shapes loops so that Clan
 - **Never negative.** A variable that starts at zero or more and only goes up is known never to be negative, so `while i < len(v)` alone proves `v[i]`.
 - **No aliasing tests.** `restrict` tells Clang that a mutable slice overlaps nothing.
 - **Reported.** `facts` gives each loop's vector width, or the reason it has none, taken from Clang's own remarks. A sum of `i64` on ARM64 is the exception: the runtime uses an instruction that Clang never picks, and `facts` gives the width of the version for other chips. An edit that loses vectorisation is therefore visible.
+
+**Lanes in the source.** `simd.u8x16` is sixteen bytes that are worked on at once, a `copy` value like a number. `load(v, at)` takes them out of a `slice[u8]` and traps unless all sixteen are there. `splat(x)` is `x` in each lane, `equal` gives 255 where two lanes are the same and 0 elsewhere, `either` has the bits of both, and `first` is the number of the first lane that is not 0, or 16. All of them give the same on every chip, and in the interpreter. The library itself is written with them. There are no more types and operations than a module of the library uses, so more will come with it.
+
+```lang
+import simd
+
+fn quote_in(v: slice[u8], at: i64) -> i64 needs {}
+    requires 0 <= at and at + 16 <= len(v)
+{
+    at + simd.first(simd.equal(simd.load(v, at), simd.splat('"')))
+}
+```
 
 | Target | Default | Width |
 |---|---|---|
@@ -2271,7 +2285,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Is the name Wave usable? | Check trademarks, package names and the existing project, then keep or change it |
 | Does the compiler reach the per-block speeds from ordinary source? | The first C backend runs the ten kernels and reports the gap |
 | Does the map need a stronger seeded hash? | Test the chosen hash against crafted keys before tasks ship |
-| Which vector types and operations does the library need, such as 16 bytes side by side? They will be a small module of the library and no new syntax, since the library is to be written in this language | The map and a JSON reader are written with them. An operation is added when one of the two needs it, gives the same result on every chip, and loads from a list with a bounds check |
+| Which vector types and operations does the library need beside those of `simd.u8x16`? | The map and a JSON reader are written with them. An operation is added when one of the two needs it, gives the same result on every chip, and loads from a list with a bounds check |
 | Should `derives json` be built in, and may packages define their own derives? | The JSON tool of 0.2 and two more programs that read and write JSON: count the lines a derive would remove. Package derives only if a second format needs them |
 | Is ending the process on a trap acceptable inside someone else's program? | Embed one real library in a C project, and measure what running it in an isolate costs |
 | Do agents write this better than Rust or Go? | The evaluation below |

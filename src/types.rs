@@ -172,7 +172,7 @@ const OPENED_BY: &[(&str, &[&str], &str)] = &[
     ("net.writes", &["net.conn", "net.writing"], "only a `net.conn` and its `outgoing` have it"),
 ];
 /// What only one module makes and takes apart. Having one is the permission to use it, so nobody may forge one.
-const SEALED: &[&str] = &["fs.file", "fs.temp_file", "net.conn", "net.reading", "net.writing", "net.listener", "rand.repeatable", "proc.command", "proc.child"];
+const SEALED: &[&str] = &["fs.file", "fs.temp_file", "net.conn", "net.reading", "net.writing", "net.listener", "rand.repeatable", "simd.u8x16", "proc.command", "proc.child"];
 
 /// Where a value passes between Wave and C.
 #[derive(Clone, Copy, PartialEq)]
@@ -382,7 +382,7 @@ pub fn library() -> &'static File {
 
 /// The modules of the library that are written in Wave, each in a file of `std/`. A program that imports one has it
 /// among its files.
-const WRITTEN: &[(&str, &str)] = &[("deque", include_str!("std/deque.wave")), ("heap", include_str!("std/heap.wave"))];
+const WRITTEN: &[(&str, &str)] = &[("bytes", include_str!("std/bytes.wave")), ("deque", include_str!("std/deque.wave")), ("heap", include_str!("std/heap.wave"))];
 
 pub fn written(module: &str) -> Option<&'static str> {
     WRITTEN.iter().find(|w| w.0 == module).map(|w| w.1)
