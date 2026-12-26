@@ -20,17 +20,19 @@ WAYS = {"no await": None, "0.2 ms": 200, "1 ms": 1000, "5 ms": 5000}
 
 SPINS = '''
 // Work of so many rounds, or without an end for 0.
-fn spins(rounds: i64) -> reply needs { alloc } {
+fn spins(rounds: i64) -> http.reply needs { alloc } {
     var size = 7
     var left = rounds
     while size != 0 {
         size = size * 3 % 1_000_003
         left -= 1
-        if left == 0 { return plain(200, "done\\n") }
+        if left == 0 { return http.text(200, "done\\n") }
     }
-    plain(200, "{size}")
+    http.text(200, "{size}")
 }
 '''
+# The work of examples/server.wave that goes into an isolate.
+PAGE = "fn page(m: http.message, s: settings) -> http.reply needs { alloc } {\n"
 # Puts another time in the place of FIRST_TRY in src/away.h, on the way to the real `clang`.
 CLANG = """#!/bin/sh
 case " $* " in
@@ -55,13 +57,14 @@ def server(room, name, first):
     into = room / re.sub(r"\W", "_", name)
     into.mkdir()
     text = (ROOT / "examples" / "server.wave").read_text().split("// ---- Tests")[0]
-    text = once(text, "fn answer(r: request) -> reply needs { alloc } {\n", SPINS + "\nfn answer(r: request) -> reply needs { alloc } {\n    if starts_with(http.path(r.head), \"/spin/\") { return spins(unwrap_or(parse_i64(http.path(r.head)[6..len(http.path(r.head))]), 0)) }\n")
+    text = once(text, PAGE, SPINS + "\n" + PAGE + "    if starts_with(http.path(m.head), \"/spin/\") { return spins(unwrap_or(parse_i64(http.path(m.head)[6..len(http.path(m.head))]), 0)) }\n")
     if first is None: text = once(text, "await isolate.run(", "isolate.run(")
     clang = shutil.which("clang")
     (into / "clang").write_text(CLANG % ((first or 0) * 1000, clang, PLACES + 1, clang))
     (into / "clang").chmod(0o755)
     (into / "server.wave").write_text(text)
-    told([WAVE, "build", into / "server.wave", "-o", into / "server"], env={**os.environ, "PATH": f"{into}:{os.environ['PATH']}"})
+    # The cache of all others does not see what this `clang` changes, and may give one the objects of another.
+    told([WAVE, "build", into / "server.wave", "-o", into / "server"], env={**os.environ, "PATH": f"{into}:{os.environ['PATH']}", "WAVE_CACHE": str(into / "cache")})
     return into / "server"
 
 
