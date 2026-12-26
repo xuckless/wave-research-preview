@@ -792,7 +792,8 @@ impl World {
         while let Some(ty) = todo.pop() {
             match &ty {
                 Ty::Named(n, args) => todo.extend(args.iter().enumerate().filter(|(i, _)| match self.types.get(n) {
-                    Some(t) => kept.contains(&(n.clone(), t.generics[*i].name.text.clone())),
+                    // One with too many is refused elsewhere.
+                    Some(t) => t.generics.get(*i).is_some_and(|g| kept.contains(&(n.clone(), g.name.text.clone()))),
                     None => holds(n),
                 }).map(|a| a.1.clone())),
                 Ty::Fn(f) if holds("fn") => todo.extend(f.params.iter().map(|p| &p.1).chain([&f.ret]).chain(&f.fails).cloned()),
