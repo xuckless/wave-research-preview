@@ -189,18 +189,55 @@ static void deep_drop(void) {
 static void trap_deep_same(void) { kit_chain *a = kit_chain_new(1000000), *b = kit_chain_new(1000000); kit_chain_same(a, b); }
 static void trap_overflow(void) { kit_add(INT64_MAX, 1); }
 static void trap_requires(void) { kit_half(3); }
-static void trap_null_list(void) { double out; kit_mean(NULL, 1, &out); }
-static void trap_negative(void) { double out, v = 1; kit_mean(&v, -1, &out); }
-static void trap_no_out(void) { double v = 1; kit_mean(&v, 1, NULL); }
+static void trap_null_list(void) { kit_given(NULL, 1); }
+static void trap_negative(void) { kit_given(&(int64_t){1}, -1); }
 static void trap_null_struct(void) { kit_point p = {0, 0}; kit_shift(&p, NULL); }
 static void trap_null_object(void) { kit_counter_total(NULL); }
 static void trap_null_back(void) { kit_counter_end(NULL); }
+
+/// Everything but the call and what it was changing goes on.
+static const uint8_t *const A = (const uint8_t *)"a text that is long enough for a block";
+static void survives(void) {
+  int64_t n = 0;
+  kit_counter *other = kit_counter_new(), *half = NULL;
+  CHECK(!kit_last_trap());
+  for (int i = 0; i < 50; i++) {
+    kit_counter *c = kit_counter_new();
+    CHECK(kit_counter_add(c, A, 38, 5, &n) == kit_ok && n == 5);
+    CHECK(kit_counter_add(c, A, 38, INT64_MAX, &n) == kit_trapped && n == 5);
+    CHECK(!strcmp(kit_last_trap()->message, "5 + 9223372036854775807 does not fit in `i64`") && kit_last_trap()->line == 87);
+    CHECK(kit_counter_add(c, A, 38, 1, &n) == kit_trapped && strstr(kit_last_trap()->message, "that a trap left half changed"));
+    CHECK(kit_counter_split(c, 1, &half) == kit_trapped && !half);
+    kit_counter_free(c);
+    CHECK(kit_counter_add(other, A, 38, 1, &n) == kit_ok && n == i + 1);
+  }
+  CHECK(kit_counter_total(other) == 100);
+  kit_counter_free(other);
+  int32_t some[] = {1, INT32_MAX, 3};
+  CHECK(kit_words(some, 3, 0, 0, 2, &n) == kit_trapped && some[0] == 2 && some[2] == 3);
+  double out = 7, v = 1;
+  CHECK(kit_mean(NULL, 1, &out) == kit_trapped && kit_mean(&v, -1, &out) == kit_trapped && kit_mean(&v, 1, NULL) == kit_trapped && out == 7);
+  CHECK(!strcmp(kit_last_trap()->message, "`mean` was called from outside with a null pointer for its result"));
+}
+static void *each_survives(void *with) { return survives(), with; }
+static void survive_together(void) { on_threads(THREADS, 0, each_survives); }
+static kit_counter *spoiled(void) {
+  int64_t n;
+  kit_counter *c = kit_counter_new();
+  CHECK(kit_counter_add(c, A, 38, 5, &n) == kit_ok && kit_counter_add(c, A, 38, INT64_MAX, &n) == kit_trapped);
+  return c;
+}
+static void trap_lost(void) { kit_counter_total(spoiled()); }
+/// The way back of a call is gone with it.
+static void trap_after(void) { spoiled(), trap_overflow(); }
 
 static void told(const kit_trap *trap) { printf("%s|%u|%u\n", trap->message, trap->line, trap->column), fflush(stdout); }
 static void traps_again(const kit_trap *trap) { (void)trap, puts("hook"), fflush(stdout), kit_half(3); }
 static void hook(void) { twin_on_trap(NULL), kit_on_trap(told), trap_requires(); }
 static void hook_traps(void) { kit_on_trap(traps_again), trap_requires(); }
 static void hook_gone(void) { kit_on_trap(told), kit_on_trap(NULL), trap_requires(); }
+static void hook_in_call(void) { kit_on_trap(told), spoiled(); }
+static void hook_in_call_traps(void) { kit_on_trap(traps_again), spoiled(); }
 static void slow(const kit_trap *trap) { told(trap), usleep(200000); }
 static void *all_trap(void *with) { return kit_half(3), with; }
 static void trap_together(void) { kit_on_trap(slow), on_threads(THREADS, 0, all_trap); }
@@ -217,7 +254,8 @@ static void trap_line_held(void) {
 static const one_case cases[] = {
   CASE(values), CASE(objects), CASE(twins), CASE(threads), CASE(first), CASE(come_and_go), CASE(at_thread_end), CASE(handed_over), CASE(quiet_signals), CASE(forked), CASE(other_stack),
   CASE(deep_enough), CASE(trap_deep), CASE(trap_deep_small), CASE(trap_deep_wide), CASE(deep_drop), CASE(trap_deep_same), CASE(trap_overflow), CASE(trap_requires), CASE(trap_null_list),
-  CASE(trap_negative), CASE(trap_no_out), CASE(trap_null_struct), CASE(trap_null_object), CASE(trap_null_back), CASE(hook), CASE(hook_traps), CASE(hook_gone),
+  CASE(trap_negative), CASE(trap_null_struct), CASE(trap_null_object), CASE(trap_null_back), CASE(hook), CASE(hook_traps), CASE(hook_gone), CASE(hook_in_call), CASE(hook_in_call_traps),
+  CASE(survives), CASE(survive_together), CASE(trap_lost), CASE(trap_after),
   CASE(trap_together), CASE(trap_line_held),
 };
 int main(int argc, char **argv) { return run_case(cases, sizeof cases / sizeof *cases, argc, argv); }

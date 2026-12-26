@@ -17,6 +17,44 @@ static _Thread_local char wave_me;
 typedef struct { const char *message, *file; uint32_t line, column; } wave_trapped;
 static void (*_Atomic wave_on_trap)(const wave_trapped *);
 
+#ifdef WAVE_SURVIVES
+#include <setjmp.h>
+/// An export that gives a number for a trap, or the items of a `par for` below it that this thread does. A trap jumps back to
+/// the innermost one of its thread, over frames of Wave alone: whatever C may call while an export waits for it has no way
+/// back but its own, since that C may hold locks.
+typedef struct wave_back { struct wave_back *outer; jmp_buf at; } wave_back;
+static _Thread_local wave_back *wave_way_back;
+/// What `NAME_last_trap` gives, and whether the hook is told of it right now.
+typedef struct { wave_trapped trap; char text[1 << 10]; } wave_record;
+static _Thread_local struct { wave_record said; bool tells; } wave_last;
+static inline void wave_back_in(wave_back *b) { b->outer = wave_way_back, wave_way_back = b; }
+static inline void wave_back_out(wave_back *b) { wave_way_back = b->outer; }
+static void wave_way_again(wave_back **b) { wave_way_back = *b; }
+#define WAVE_NO_WAY_BACK __attribute__((cleanup(wave_way_again))) wave_back *way = wave_way_back; wave_way_back = NULL
+COLD static void wave_goes_back(void);
+/// Notes what happened, and says it.
+static void wave_say_trap(wave_at at, const char *message, va_list parts) {
+  // Out of the hook.
+  if (wave_last.tells) _Exit(TRAPPED);
+  wave_record *s = &wave_last.said;
+  vsnprintf(s->text, sizeof s->text, message, parts);
+  s->trap = (wave_trapped){s->text, WAVE_PATH(at), WAVE_LINE(at), WAVE_COL(at)};
+  if (at) dprintf(2, "%s:%u:%u: trap: %s\n", s->trap.file, s->trap.line, s->trap.column, s->text);
+  else dprintf(2, "%s: trap: %s\n", s->trap.file, s->text);
+  void (*hook)(const wave_trapped *) = atomic_load(&wave_on_trap);
+  wave_last.tells = true;
+  if (hook) hook(&s->trap);
+  wave_last.tells = false;
+}
+/// For what an export finds wrong before it begins.
+__attribute__((cold, noinline)) static int32_t wave_refused(wave_at at, const char *message, ...) {
+  va_list parts;
+  va_start(parts, message);
+  wave_say_trap(at, message, parts);
+  va_end(parts);
+  return -1;
+}
+#endif
 /// The first trap says why the process ends. Another one on the same thread comes out of the hook, and ends it at once.
 /// Those on other threads wait for the end. The hook knows the record by the name in the header, which the sanitizer takes
 /// for another type.
@@ -32,6 +70,16 @@ __attribute__((no_sanitize("function"))) COLD static void wave_trap(wave_at at, 
     else dprintf(2, "%s: trap: %s\n", wave_file, text);
     wave_isolate_ends();
   }
+#endif
+#ifdef WAVE_SURVIVES
+  if (wave_way_back) {
+    va_list parts;
+    va_start(parts, message);
+    wave_say_trap(at, message, parts);
+    va_end(parts);
+    wave_goes_back();
+  }
+  if (wave_last.tells) _Exit(TRAPPED);
 #endif
   static char *_Atomic whose;
   char *nobody = NULL;

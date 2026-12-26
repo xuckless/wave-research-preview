@@ -18,17 +18,30 @@ impl<'a> Emit<'a> {
     pub(super) fn exports(&mut self, library: &str) -> String {
         let p = self.p;
         let mut out = String::new();
+        self.survives = export::any_survives(self.w, p);
+        self.lost = export::lost(self.w, p);
         for f in export::exports(p) {
             out.push_str(&self.export(f, library));
         }
         for ty in self.w.objects.clone() {
             let drop = self.drop_of(&Ty::of("box", ty.clone()), "p");
             let c = self.c(&Ty::of("box", ty.clone()));
-            out.push_str(&self.visible("void", &format!("{c} p"), &free_of(self.w, library, &ty), &drop));
+            let lost = if self.lost.contains(&ty) { "if (WAVE_BROKEN(p)) return;\n" } else { "" };
+            let alone = if self.w.nests(&ty) { self.alone() } else { "" };
+            out.push_str(&self.visible("void", &format!("{c} p"), &free_of(self.w, library, &ty), &format!("{lost}{alone}{drop}")));
         }
         let hook = "void (*hook)(const wave_trapped *)";
         out.push_str(&self.visible("void", hook, &c_name(library, export::ON_TRAP), "atomic_store(&wave_on_trap, hook);"));
+        if self.survives {
+            let body = "return wave_last.said.trap.message ? &wave_last.said.trap : NULL;";
+            out.push_str(&self.visible("const wave_trapped *", "void", &c_name(library, export::LAST_TRAP), body));
+        }
         out + &self.visible("void", "void", &c_name(library, export::TELL_CRASHES), &format!("{TELL}\nwave_tell_crashes();"))
+    }
+
+    /// What keeps a trap from going back over frames of C that called this in the middle of another export.
+    pub(super) fn alone(&self) -> &'static str {
+        if self.survives && self.p.fns.iter().any(|f| f.sig.kind == FnKind::C) { "WAVE_NO_WAY_BACK;\n" } else { "" }
     }
 
     /// A function that C sees as `called`. In here it has another name, since the runtime may use that one. It stays on the stack
@@ -42,12 +55,24 @@ impl<'a> Emit<'a> {
         let (name, sig) = self.instance(f, &[], &[], false, false);
         let uses = facts::uses(self.w, self.p, f);
         let how: Vec<Passes> = sig.params.iter().map(|(mode, ty)| passes(self.w, &self.w.objects, *mode, ty).expect("the checker looked at it")).collect();
-        let FromC { mut list, mut checks, args } = self.from_c(f, &sig, &how, 0);
+        let back = export::survives(self.w, self.p, f);
+        let trap = if back { "return wave_refused" } else { "wave_trap" };
+        let traps = uses.contains(&Uses::Traps);
+        let FromC { mut list, mut checks, args } = self.from_c(f, &sig, &how, 0, trap);
         let fails = sig.err != Ty::Never;
         let gives = if sig.ret.is("unit") { "void".into() } else { self.c(&sig.ret) };
         if fails && gives != "void" {
             list.push(format!("{gives} *out"));
-            checks += &self.insist(f, "!out", "a null pointer for its result");
+            checks += &self.insist(f, trap, "!out", "a null pointer for its result");
+        }
+        if !back && (traps || !checks.is_empty()) {
+            checks.insert_str(0, self.alone());
+        }
+        let (mut goes, mut comes) = (String::new(), "");
+        if back && traps {
+            let lost: String = sig.params.iter().zip(&how).enumerate().filter(|(_, ((mode, _), how))| *mode == Mode::Mut && **how == Passes::Object).map(|(i, _)| format!("wave_break(p{i});\n")).collect();
+            goes = format!("wave_back back;\nwave_back_in(&back);\nif (_setjmp(back.at)) {{\nwave_back_out(&back);\n{lost}return -1;\n}}\n");
+            comes = "\nwave_back_out(&back);";
         }
 
         let depth = if uses.contains(&Uses::Stack) { "wave_depth_here()" } else { "0" };
@@ -76,16 +101,16 @@ impl<'a> Emit<'a> {
             (false, _) => "return ret;".into(),
         };
         let list = if list.is_empty() { "void".into() } else { list.join(", ") };
-        self.visible(if fails { "int32_t" } else { &gives }, &list, &c_name(library, &f.name), &format!("{checks}{open}{run}{close}\n{end}"))
+        self.visible(if fails { "int32_t" } else { &gives }, &list, &c_name(library, &f.name), &format!("{checks}{goes}{open}{run}{close}{comes}\n{end}"))
     }
 
-    /// A check of what C gave to `f`.
-    fn insist(&self, f: &Func, wrong: &str, why: &str) -> String {
-        format!("if (UNLIKELY({wrong})) wave_trap({}, \"%s\", {});\n", self.at(f.at), quoted(&format!("`{}` was called from outside with {why}", f.name)))
+    /// A check of what C gave to `f`. `trap` is how to end it.
+    fn insist(&self, f: &Func, trap: &str, wrong: &str, why: &str) -> String {
+        format!("if (UNLIKELY({wrong})) {trap}({}, \"%s\", {});\n", self.at(f.at), quoted(&format!("`{}` was called from outside with {why}", f.name)))
     }
 
     /// How C gives the parameters of `f` from place `first` on.
-    pub(super) fn from_c(&mut self, f: &Func, sig: &Signature, how: &[Passes], first: usize) -> FromC {
+    pub(super) fn from_c(&mut self, f: &Func, sig: &Signature, how: &[Passes], first: usize, trap: &str) -> FromC {
         let FromC { mut list, mut checks, mut args } = FromC::default();
         for (i, (((mode, ty), (own, ..)), how)) in sig.params.iter().zip(&f.sig.params).skip(first).zip(how).enumerate() {
             let p = format!("p{i}");
@@ -103,15 +128,15 @@ impl<'a> Emit<'a> {
                         continue;
                     }
                     list.push(format!("{} {p}", self.c(ty)));
-                    checks += &self.insist(f, &format!("!{p}"), &format!("a null pointer for `{own}`"));
+                    checks += &self.insist(f, trap, &format!("!{p}"), &format!("a null pointer for `{own}`"));
                     args.push(p);
                 }
                 Passes::List => {
                     let Ty::Named(_, of) = ty else { unreachable!("a slice") };
                     let elem = self.c(&of[0]);
                     list.push(format!("{read}{elem} *{p}, int64_t {p}_len"));
-                    checks += &self.insist(f, &format!("{p}_len < 0"), &format!("a negative length for `{own}`"));
-                    checks += &self.insist(f, &format!("!{p} && {p}_len"), &format!("a null pointer for `{own}`"));
+                    checks += &self.insist(f, trap, &format!("{p}_len < 0"), &format!("a negative length for `{own}`"));
+                    checks += &self.insist(f, trap, &format!("!{p} && {p}_len"), &format!("a null pointer for `{own}`"));
                     // Nothing in here is ever null.
                     checks += &format!("if (!{p}) {p} = (void *)wave_nowhere;\n");
                     args.push(if *mode == Mode::Mut && !sig.waits { format!("{p}, {p}_len") } else { format!("({}){{({elem} *){p}, {p}_len}}", self.c(ty)) });
@@ -119,7 +144,10 @@ impl<'a> Emit<'a> {
                 Passes::Struct | Passes::Object | Passes::Back => {
                     let c = if *mode == Mode::Move { self.c(ty) } else { format!("{read}{} *", self.c(ty)) };
                     list.push(format!("{c} {p}"));
-                    checks += &self.insist(f, &format!("!{p}"), &format!("a null pointer for `{own}`"));
+                    checks += &self.insist(f, trap, &format!("!{p}"), &format!("a null pointer for `{own}`"));
+                    if self.lost.contains(if let (Mode::Move, Ty::Named(_, of)) = (*mode, ty) { &of[0] } else { ty }) {
+                        checks += &self.insist(f, trap, &format!("WAVE_BROKEN({p})"), &format!("an object for `{own}` that a trap left half changed"));
+                    }
                     let copied = *mode == Mode::Read && !self.by_pointer(ty, false);
                     args.push(if copied { format!("*{p}") } else { p });
                 }

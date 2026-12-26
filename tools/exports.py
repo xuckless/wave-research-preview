@@ -237,8 +237,9 @@ class Library:
                 if gives[0] != "unit" and fails:
                     before.append(f"static {'lib_' + gives[1] + ' *' if gives[0] == 'object' else self.c_type(gives[1])} g;")
                     args += ["NULL" if which == "out" else "&g"]
-                traps.append(f"{' '.join(before)} lib_{name}({', '.join(args)});")
-                says.append(why)
+                # One that says `fails` gives C a number for it.
+                traps.append(f"{' '.join(before)} {'if (-1 == ' * bool(fails)}lib_{name}({', '.join(args)}){') exit(5)' * bool(fails)};")
+                says.append((5 if fails else 101, why))
             for i, (pname, how, t, _) in enumerate(params):
                 by = from_outside(name)
                 if how in ("struct", "object", "back"): spoiled(i, ["NULL"], f"{by} a null pointer for `{pname}`")
@@ -317,9 +318,9 @@ def one(seed, folder, spoil=lambda c: c, expect=lambda c: c):
     if code: return Counter(), f"{into / 'main.c'}: Clang refuses the caller: {err[:1200]}"
     code, out, err = told([into / "main"])
     if code: return Counter(), f"{into / 'main.c'}: ended with {code}: {out[:200]} {err[:1200]}"
-    for i, why in enumerate(says):
+    for i, (ends, why) in enumerate(says):
         code, _, err = told([into / "main", i])
-        if code != 101 or why not in err: return Counter(), f"{into / 'main.c'}: trap {i} must say `{why}`, and ends with {code}: {err[:600]}"
+        if code != ends or why not in err: return Counter(), f"{into / 'main.c'}: trap {i} must say `{why}`, and ends with {code}: {err[:600]}"
     shutil.rmtree(into)
     kinds = Counter(f"{'mut ' * mut}{how}" for _, params, *_ in lib.exports for _, how, _, mut in params)
     return kinds + Counter(libraries=1, exports=len(lib.exports), calls=36, traps=len(says)), ""

@@ -283,6 +283,10 @@ pub struct Emit<'a> {
     machine: bool,
     /// Whether several threads have tasks.
     across: bool,
+    /// Whether some export of the library gives C a number for a trap.
+    survives: bool,
+    /// What C keeps that a trap may leave half changed.
+    lost: Vec<Ty>,
     /// The `await par for` that is being written.
     shared: Option<par::Shared>,
     copies: Vec<String>,
@@ -469,7 +473,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
     };
     let base = [RUNTIME.replacen("#include \"alloc.h\"\n", ALLOC, 1).replacen("#include \"library.h\"\n", LIBRARY, 1).replacen("#include \"stack.h\"\n", STACK, 1).as_str(), if p.par { PAR } else { "" }].concat();
     let (proc, with_proc) = if p.proc { (PROC, "WAVE_PROC") } else { ("", "") };
-    let parts = |more: &[&'static str]| [if p.par { &["WAVE_PAR"][..] } else { &[] }, if p.par || library || p.called_back { &["WAVE_THREADS"] } else { &[] }, if library || p.called_back { &["WAVE_BY_PLACE"] } else { &[] }, if library { &["WAVE_LIBRARY"] } else { &[] }, if p.called_back { &["WAVE_HOOKS"] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, if p.isolates { &["WAVE_ISOLATES"] } else { &[] }, more].concat();
+    let parts = |more: &[&'static str]| [if p.par { &["WAVE_PAR"][..] } else { &[] }, if p.par || library || p.called_back { &["WAVE_THREADS"] } else { &[] }, if library || p.called_back { &["WAVE_BY_PLACE"] } else { &[] }, if library { &["WAVE_LIBRARY"] } else { &[] }, if p.called_back { &["WAVE_HOOKS"] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, if p.isolates { &["WAVE_ISOLATES"] } else { &[] }, if cx.survives { &["WAVE_SURVIVES"] } else { &[] }, more].concat();
     let runtime = match (p.tasks, cx.io) {
         (false, _) => fitted(&base, &parts(&[])),
         (true, false) if p.io => fitted(&[&base, TASKS, NET, proc].concat(), &parts(&["WAVE_NET", with_proc])),
@@ -500,6 +504,8 @@ fn written<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering,
         machine: p.tasks && lowering == Lowering::Machines,
         // A test is on simulated time, where one thread does all items. So do tasks that are threads. No export reaches one.
         across: p.across && !matches!(root, Root::Tests | Root::Library(_)) && lowering == Lowering::Machines,
+        survives: false,
+        lost: vec![],
         shared: None,
         copies: vec![],
         kinds: vec![],
@@ -575,8 +581,8 @@ pub const KNOWN: &[&str] = &[
 /// program. WAVE_NET: they do, or are tested as if they did. WAVE_PROC: it calls `proc`. WAVE_PAR: items of a `par for` run
 /// on several threads. WAVE_ACROSS: so do those of an `await par for`, and there several threads have tasks. WAVE_LIBRARY:
 /// C calls it, on threads of its own. WAVE_HOOKS: it has functions that C calls back. WAVE_BY_PLACE: so C chooses the stack,
-/// in both cases. WAVE_ISOLATES: work in it may end alone when it traps. WAVE_THREADS: several threads run the program, for whichever reason.
-const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PROC", "WAVE_PAR", "WAVE_ACROSS", "WAVE_LIBRARY", "WAVE_HOOKS", "WAVE_BY_PLACE", "WAVE_THREADS", "WAVE_ISOLATES"];
+/// in both cases. WAVE_ISOLATES: work in it may end alone when it traps. WAVE_SURVIVES: so may a call of an export. WAVE_THREADS: several threads run the program, for whichever reason.
+const PARTS: &[&str] = &["WAVE_IO", "WAVE_NET", "WAVE_PROC", "WAVE_PAR", "WAVE_ACROSS", "WAVE_LIBRARY", "WAVE_HOOKS", "WAVE_BY_PLACE", "WAVE_THREADS", "WAVE_ISOLATES", "WAVE_SURVIVES"];
 
 /// The runtime with those `parts` alone, so that a program that has no use for one does not show it.
 fn fitted(text: &str, parts: &[&str]) -> String {

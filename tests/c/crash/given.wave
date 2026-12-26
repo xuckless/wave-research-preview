@@ -14,6 +14,16 @@ extern fn seen(bytes: slice[u8]) needs {} { assert bytes[1] != 7 }
 
 pub extern fn back() needs { ffi } { hurt_list(seen) }
 
+type wrong = copy enum { small }
+
+/// The same, and whoever calls gets a number for a trap.
+pub extern fn half_of(n: i64) -> i64 fails wrong needs {}
+    requires n % 2 == 0
+{
+    if n < 2 { fail small }
+    n / 2
+}
+
 pub extern fn half(n: i64) -> i64 needs {}
     requires n % 2 == 0
 {

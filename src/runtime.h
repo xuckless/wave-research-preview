@@ -1343,6 +1343,32 @@ static void wave_thread_over(void) {
   if (wave_drops.cap) wave_free(wave_drops.data, wave_drops.cap, sizeof(wave_dropped));
   wave_drops.cap = 0;
 }
+#ifdef WAVE_SURVIVES
+/// What the thread was about to drop or to print is lost with the rest.
+COLD static void wave_goes_back(void) {
+  wave_drops.len = wave_drops.depth = 0;
+  wave_thread_over();
+  _longjmp(wave_way_back->at, 1);
+}
+/// Objects that a trap left half changed, by their places. They are never freed, so nothing else is ever in one of these.
+typedef struct wave_broken { struct wave_broken *next; const void *it; } wave_broken;
+enum { BROKEN_ROWS = 1 << 10 };
+static struct { _Atomic bool any; _Atomic(wave_broken *) rows[BROKEN_ROWS]; } wave_brokens;
+static _Atomic(wave_broken *) *wave_broken_row(const void *it) { return &wave_brokens.rows[((uintptr_t)it >> 4) * UINT64_C(0x9E3779B97F4A7C15) >> 54]; }
+__attribute__((noinline)) static bool wave_broken_is(const void *it) {
+  for (wave_broken *b = atomic_load(wave_broken_row(it)); b; b = b->next) if (b->it == it) return true;
+  return false;
+}
+#define WAVE_BROKEN(it) (UNLIKELY(atomic_load_explicit(&wave_brokens.any, memory_order_acquire)) && wave_broken_is(it))
+__attribute__((cold, noinline)) static void wave_break(const void *it) {
+  wave_broken *b = malloc(sizeof *b);
+  // Without a note of it nothing would keep others away.
+  if (!b) _Exit(TRAPPED);
+  *b = (wave_broken){atomic_load(wave_broken_row(it)), it};
+  while (!atomic_compare_exchange_weak(wave_broken_row(it), &b->next, b)) {}
+  atomic_store(&wave_brokens.any, true);
+}
+#endif
 static void term_print_line(void) {
 #ifndef WAVE_TESTS
   string_add(&wave_printed, "\n", 1);

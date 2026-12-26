@@ -174,8 +174,39 @@ pub fn c_name(library: &str, own: &str) -> String {
 pub const TRAP: &str = "trap";
 pub const ON_TRAP: &str = "on_trap";
 pub const TELL_CRASHES: &str = "tell_crashes";
+/// Only where some export survives one.
+pub const LAST_TRAP: &str = "last_trap";
+const CAME_BACK: &str = "trapped";
 const OK: &str = "ok";
-const LIBRARY_OWN: &[&str] = &[TRAP, ON_TRAP, TELL_CRASHES, OK];
+const LIBRARY_OWN: &[&str] = &[TRAP, ON_TRAP, TELL_CRASHES, LAST_TRAP, CAME_BACK, OK];
+
+/// Whether a trap in the export `f` gives C a number. It has to say `fails`, so that C looks at what it gives. What tasks
+/// have open is not closed by a trap, so with those it ends the process.
+pub fn survives(w: &World, p: &Program, f: &Func) -> bool {
+    let uses = facts::uses(w, p, f);
+    error_of(&f.sig).is_some() && !uses.contains(&Uses::Tasks) && (uses.contains(&Uses::Traps) || trusts(w, f))
+}
+
+/// Whether some export of the library does.
+pub fn any_survives(w: &World, p: &Program) -> bool {
+    exports(p).any(|f| survives(w, p, f))
+}
+
+/// What C keeps that such an export may leave half changed.
+pub fn lost(w: &World, p: &Program) -> Vec<Ty> {
+    let changing = exports(p).filter(|f| survives(w, p, f) && facts::uses(w, p, f).contains(&Uses::Traps)).flat_map(|f| &f.sig.params);
+    changing.filter(|(_, mode, ty)| *mode == Mode::Mut && w.objects.contains(ty)).map(|p| p.2.clone()).collect()
+}
+
+fn takes_lost(lost: &[Ty], f: &Func) -> bool {
+    f.sig.params.iter().any(|(_, _, ty)| lost.contains(ty) || matches!(ty, Ty::Named(n, of) if n == "box" && lost.contains(&of[0])))
+}
+
+/// Whether C gives `f` pointers or lengths, which may be wrong.
+fn trusts(w: &World, f: &Func) -> bool {
+    let sig = &f.sig;
+    sig.params.iter().any(|(_, mode, ty)| passes(w, &w.objects, *mode, ty) != Some(Passes::Number)) || error_of(sig).is_some() && !sig.ret.is("unit")
+}
 
 /// The name of a type: that of its module is in front where another file has to write it too.
 fn type_name(w: &World, library: &str, ty: &Ty) -> String {
@@ -191,7 +222,7 @@ pub fn seen(w: &World, p: &Program, library: &str) -> Vec<(String, Span)> {
     let first = exports(p).next().map_or(Span::default(), |f| f.at);
     let made = |ty: &Ty| exports(p).find(|f| matches!(&f.sig.ret, Ty::Named(n, of) if n == "box" && of[0] == *ty)).map_or(first, |f| f.at);
     let own = exports(p).map(|f| (c_name(library, &f.name), f.at));
-    own.chain(w.objects.iter().map(|ty| (free_of(w, library, ty), made(ty)))).chain([ON_TRAP, TELL_CRASHES].map(|n| (c_name(library, n), first))).collect()
+    own.chain(w.objects.iter().map(|ty| (free_of(w, library, ty), made(ty)))).chain([ON_TRAP, TELL_CRASHES, LAST_TRAP].map(|n| (c_name(library, n), first))).collect()
 }
 
 fn error_of(sig: &Sig) -> Option<&Ty> {
@@ -337,11 +368,10 @@ fn function(w: &World, p: &Program, library: &str, f: &Func) -> String {
     for (name, ..) in &f.sig.params {
         taken.push(free_name(library, name, &taken));
     }
-    let (mut list, mut trusts) = (vec![], false);
+    let mut list = vec![];
     for (i, (_, mode, ty)) in f.sig.params.iter().enumerate() {
         let (own, read) = (taken[i].clone(), if *mode == Mode::Read { "const " } else { "" });
         let how = passes(w, &w.objects, *mode, ty).expect("the checker looked at it");
-        trusts |= how != Passes::Number;
         let of = if let Ty::Named(_, of) = ty { of.first() } else { None };
         list.push(match how {
             Passes::Number => format!("{} {own}", written(w, library, ty)),
@@ -366,16 +396,24 @@ fn function(w: &World, p: &Program, library: &str, f: &Func) -> String {
     let fails = error_of(&f.sig);
     if fails.is_some() && gives != "void " {
         list.push(format!("{gives}*{}", free_name(library, "out", &taken)));
-        trusts = true;
     }
-    notes.extend(fails.as_ref().map(|e| format!("gives a {} or {}", type_name(w, library, e), c_name(library, OK))));
+    let back = survives(w, p, f);
+    let traps = match (facts::uses(w, p, f).contains(&Uses::Traps), takes_lost(&lost(w, p), f)) {
+        (true, _) => "",
+        (false, true) => "on a null pointer, a negative length or a lost object",
+        (false, false) => "on a null pointer or a negative length",
+    };
+    notes.extend(fails.as_ref().map(|e| {
+        let (e, ok) = (type_name(w, library, e), c_name(library, OK));
+        if back { format!("gives a {e}, {ok}, or {} {}", c_name(library, CAME_BACK), if traps.is_empty() { "after a trap" } else { traps }) } else { format!("gives a {e} or {ok}") }
+    }));
     if f.sig.needs.iter().any(|n| n == "suspend") {
         notes.push("comes back when all is done".into());
     }
-    if facts::uses(w, p, f).contains(&Uses::Traps) {
+    if !back && traps.is_empty() {
         notes.push("may trap".into());
-    } else if trusts {
-        notes.push("traps only on a null pointer or a negative length".into());
+    } else if !back && trusts(w, f) {
+        notes.push(format!("traps only {traps}"));
     }
     let list = if list.is_empty() { "void".into() } else { list.join(", ") };
     let note = if notes.is_empty() { String::new() } else { format!("/* {}{}. */\n", notes[0][..1].to_uppercase(), &notes.join("; ")[1..]) };
@@ -387,16 +425,27 @@ fn function(w: &World, p: &Program, library: &str, f: &Func) -> String {
 pub fn header(w: &World, p: &Program, library: &str, from: &str, also: Option<&str>) -> String {
     let guard = format!("WAVE_{}_H", library.to_uppercase());
     let types: String = types(w, p).iter().filter(|ty| !NUMBERS.iter().any(|n| ty.is(n.0))).map(|ty| type_of(w, library, ty)).collect();
-    let ok = if exports(p).any(|f| error_of(&f.sig).is_some()) { format!("enum {{ {} = 0 }};\n", c_name(library, OK)) } else { String::new() };
+    let back = any_survives(w, p);
+    let trapped = if back { format!(", {} = -1", c_name(library, CAME_BACK)) } else { String::new() };
+    let ok = if exports(p).any(|f| error_of(&f.sig).is_some()) { format!("enum {{ {} = 0{trapped} }};\n", c_name(library, OK)) } else { String::new() };
     let functions: String = exports(p).map(|f| function(w, p, library, f)).collect();
     let frees: String = w.objects.iter().map(|ty| format!("{}void {}({} *it);\n", if w.nests(ty) { "/* May trap, if it nests too deep for the stack. */\n" } else { "" }, free_of(w, library, ty), written(w, library, ty))).collect();
     let also = also.map_or(String::new(), |l| format!("/* A program with lib{library}.a is linked with {l} as well. */\n"));
-    let [trap, on_trap, tell_crashes] = [TRAP, ON_TRAP, TELL_CRASHES].map(|n| c_name(library, n));
+    let [trap, on_trap, tell_crashes, last_trap, came_back] = [TRAP, ON_TRAP, TELL_CRASHES, LAST_TRAP, CAME_BACK].map(|n| c_name(library, n));
+    let ends = if back {
+        format!(
+            "A trap in a function that gives {came_back} ends that call alone. What it held is never freed. An object that it was\n   changing is lost: whoever is given it later traps, and to free it does nothing. Any other trap ends the process, with the exit\n   \
+             code {TRAPPED}. Before either it calls `hook`, if there is one, on the thread that trapped. A trap in there ends the process at once."
+        )
+    } else {
+        format!("A trap ends the process, with the exit code {TRAPPED}. Before that it calls `hook`, if there is one, on the thread that trapped.")
+    };
+    let last = if back { format!("/* The last trap of this thread that gave {came_back}, or null. It is there until the next one. */\nconst {trap} *{last_trap}(void);\n") } else { String::new() };
     format!(
         "/* Written by `wave build --lib` from {from}. Do not edit. */\n{also}#ifndef {guard}\n#define {guard}\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\
          #ifdef __cplusplus\nextern \"C\" {{\n#endif\n\n{ok}{types}\n{functions}{frees}\n\
-         /* A trap ends the process, with the exit code {TRAPPED}. Before that it calls `hook`, if there is one, on the thread that trapped. */\n\
-         typedef struct {{ const char *message, *file; uint32_t line, column; }} {trap};\nvoid {on_trap}(void (*hook)(const {trap} *trap));\n\n\
+         /* {ends} */\n\
+         typedef struct {{ const char *message, *file; uint32_t line, column; }} {trap};\nvoid {on_trap}(void (*hook)(const {trap} *trap));\n{last}\n\
          /* From then on a crash in here says on stderr where it was, and in which C. Whoever listened for it before hears of it afterwards. */\n\
          void {tell_crashes}(void);\n\n\
          #ifdef __cplusplus\n}}\n#endif\n#endif\n"

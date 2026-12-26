@@ -35,6 +35,22 @@ static void many_loops(void) {
   on_threads(4, 1 << 18, loops);
 }
 static void trap_item(void) { busy_traps_in_item(63); }
+/// Whichever thread it was, the one that called has the number and what happened.
+static void item_stops(void) {
+  for (int i = 0; i < 50; i++) {
+    int64_t last = 0;
+    CHECK(busy_stops_in_item(i % 2) == busy_trapped && strstr(busy_last_trap()->message, "this assertion is false"));
+    CHECK(sscanf(strstr(busy_last_trap()->message, "are "), "are %lld", (long long *)&last) == 1 && last == i % 2);
+    CHECK(busy_squares(1000) == squares(1000) && busy_stops_in_item(2) == busy_ok);
+  }
+}
+/// What traps below C ends no call above that C.
+static void within_c(void) {
+  int64_t got = 0;
+  CHECK(busy_through(0, &got) == busy_ok && got == busy_trapped);
+}
+static void trap_within(void) { int64_t got; busy_through(1, &got); }
+static void trap_called_back(void) { int64_t got; busy_through(2, &got); }
 /// The caller has room for so much, and a hand has not. Meanwhile it has taken the other item.
 static void *deep_items(void *with) { return busy_deep_items(2, 9000), with; }
 static void trap_deep_item(void) {
@@ -169,7 +185,7 @@ static void come_and_go(void) {
 
 #define CASE(NAME) {#NAME, NAME}
 static const one_case cases[] = {
-  CASE(own_c), CASE(nested), CASE(trap_nested), CASE(many_loops), CASE(trap_item), CASE(trap_deep_item), CASE(many_hooks), CASE(many_tasks), CASE(files_come_back), CASE(given_up), CASE(quiet_signals),
+  CASE(own_c), CASE(nested), CASE(trap_nested), CASE(many_loops), CASE(trap_item), CASE(item_stops), CASE(within_c), CASE(trap_within), CASE(trap_called_back), CASE(trap_deep_item), CASE(many_hooks), CASE(many_tasks), CASE(files_come_back), CASE(given_up), CASE(quiet_signals),
   CASE(signals_stay), CASE(forked), CASE(hands_of_child), CASE(helpers_of_child), CASE(nothing_handed_on), CASE(lines), CASE(said_before_trap), CASE(come_and_go),
 };
 int main(int argc, char **argv) { return run_case(cases, sizeof cases / sizeof *cases, argc, argv); }
