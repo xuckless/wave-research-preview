@@ -22,7 +22,10 @@ JOBS = int(os.environ.get("JOBS", 2))
 # How many functions a program has. Most are refused, and one look at all of them costs little more than at one.
 MANY = 60
 
-HEAD = """import clock
+HEAD = """import channel
+import clock
+import fs
+import net
 import term
 type bad = enum { bad(string), odd(i64) } derives show
 type dot = copy struct { x: i64, at: array[i64, 3] } derives show, eq
@@ -31,6 +34,13 @@ type kind = enum { word(string), both(rec, option[string]), deep(box[kind]), bla
 type tok = linear struct { n: i64, name: string }
 type way = linear enum { idle, busy(tok), twice(tok, box[way]) }
 type pack = linear struct { t: tok, d: rec }
+type desk = linear struct { t: tok, files: vec[fs.file], last: option[fs.file], note: string }
+type seat = linear enum { nobody, one(fs.file), both(box[desk], net.listener) }
+interface hold {
+    fn hold_see(x: self) needs { alloc, io.term, par }
+    fn hold_bump(x: mut self, n: i64) needs { alloc, io.term, par }
+    fn hold_end(x: move self) needs { alloc, io.term, par }
+}
 interface thing {
     fn title(x: self) -> str from x needs {}
     fn poke(x: mut self, s: str) needs { alloc }
@@ -81,6 +91,54 @@ fn end(t: move tok) needs { alloc, io.term } {
     term.print("-{t.n} {t.name}")
     let tok(_n, name) = move t
     _ = len(name)
+}
+fn end_box(b: move box[tok]) needs { alloc, io.term } {
+    term.print("-{b.n} {b.name}")
+    let tok(_, name) = move b
+    look(name)
+}
+fn new_files(n: i64) -> vec[fs.file] needs { alloc, io.term, suspend, io.fs.read } {
+    var v = vec.new[fs.file]()
+    defer await end_files(move v)
+    for _ in 0..n {
+        match catch await fs.open("/etc/hosts") { ok(f) => push(mut v, move f), err(e) => term.print("{e}") }
+    }
+    replace(mut v, vec.new())
+}
+fn new_desk(n: i64) -> desk needs { alloc, io.term, suspend, io.fs.read } {
+    var files = await new_files(1 + n % 3)
+    let last = if n % 2 == 0 and len(files) > 0 { some(pop(mut files)) } else { none }
+    desk(t: new_tok(n), files: move files, last: move last, note: "note {n}")
+}
+fn new_seats(n: i64) -> vec[seat] needs { alloc, io.term, suspend, io.fs.read, io.net.listen } {
+    var v = vec.new[seat]()
+    defer await end_seats(move v)
+    push(mut v, nobody)
+    match catch await fs.open("/etc/hosts") { ok(f) => push(mut v, one(move f)), err(e) => term.print("{e}") }
+    if n % 2 == 1 {
+        match catch await net.listen("127.0.0.1:0") { ok(l) => push(mut v, both(box desk(t: new_tok(n + 20), files: vec.new(), last: none, note: "both"), move l)), err(e) => term.print("{e}") }
+    }
+    replace(mut v, vec.new())
+}
+fn end_files(v: move vec[fs.file]) needs { suspend } { await drain(move v, fn(f: move fs.file) { await close(move f) }) }
+fn end_desk(d: move desk) needs { alloc, io.term, suspend } {
+    let desk(t, files, last, note) = move d
+    end(move t)
+    defer match move last { some(f) => await close(move f), none => {} }
+    await end_files(move files)
+    look(note)
+}
+fn end_seats(v: move vec[seat]) needs { alloc, io.term, suspend } {
+    await drain(move v, fn(s: move seat) {
+        match move s {
+            nobody => {},
+            one(f) => await close(move f),
+            both(d, l) => {
+                defer await close(move l)
+                await end_desk(move d)
+            },
+        }
+    })
 }
 fn end_named(t: move tok, s: string) needs { alloc, io.term } {
     look(s)
@@ -196,15 +254,15 @@ NEW = {
     "option[string]": ['some("some {n}")', "none", "new_text({n})"], "map[string, rec]": ["new_map({n})"], "vec[rec]": ["new_recs({n})"], "box[rec]": ["box new_rec({n})"],
     "dyn[thing]": ["dyn[thing](new_rec({n}))", 'dyn[thing]("dyn {n}")'], "vec[dyn[thing]]": ["new_things({n})"], "dot": ["dot(x: {n}, at: [1, 2, 3])"],
     "tok": ["new_tok({n})"], "option[tok]": ["some(new_tok({n}))", "none", "new_maybe({n})"], "vec[tok]": ["new_toks({n})"], "way": ["busy(new_tok({n}))", "twice(new_tok({n}), box busy(new_tok({n} + 50)))", "idle", "new_way({n})"],
-    "pack": ["pack(t: new_tok({n}), d: new_rec({n}))"], "option[vec[string]]": ["some(new_list({n}))", "new_texts({n})"], "result[rec, string]": ["ok(new_rec({n}))", 'err("err {n}")', "new_result({n})"],
+    "pack": ["pack(t: new_tok({n}), d: new_rec({n}))"], "box[tok]": ["box new_tok({n})"], "option[vec[string]]": ["some(new_list({n}))", "new_texts({n})"], "result[rec, string]": ["ok(new_rec({n}))", 'err("err {n}")', "new_result({n})"],
     "array[string, 2]": ['["one {n}", "two"]'], "buf[string]": ["buf.new[string](4)"],
 }
-ENDS = {"tok": "end(move {x})", "option[tok]": "end_maybe(move {x})", "vec[tok]": "end_toks(move {x})", "way": "end_way(move {x})", "pack": "end_pack(move {x})"}
+ENDS = {"tok": "end(move {x})", "option[tok]": "end_maybe(move {x})", "vec[tok]": "end_toks(move {x})", "way": "end_way(move {x})", "pack": "end_pack(move {x})", "box[tok]": "end_box(move {x})"}
 # Places inside a place: the type of the outer one, that of the inner one, and how it is written.
 PARTS = [
     ("rec", "string", "{x}.name"), ("rec", "vec[string]", "{x}.items"), ("vec[string]", "string", "{x}[1]"), ("vec[string]", "string", "{x}[len({x}) - 1]"),
     ("vec[rec]", "rec", "{x}[0]"), ("vec[rec]", "string", "{x}[1].name"), ("box[rec]", "string", "{x}.name"), ("array[string, 2]", "string", "{x}[1]"),
-    ("vec[dyn[thing]]", "dyn[thing]", "{x}[0]"), ("pack", "string", "{x}.t.name"), ("pack", "rec", "{x}.d"), ("tok", "string", "{x}.name"),
+    ("vec[dyn[thing]]", "dyn[thing]", "{x}[0]"), ("pack", "string", "{x}.t.name"), ("pack", "rec", "{x}.d"), ("tok", "string", "{x}.name"), ("box[tok]", "string", "{x}.name"),
 ]
 # What a call lends to be read, what one lends to be changed, and what one may lend.
 LENT = [
@@ -230,14 +288,14 @@ CHANGES = {
     "box[rec]": ["{x} = box new_rec({n})", '{x}.name = "boxed"'], "dyn[thing]": ['{x} = dyn[thing]("again {n}")', 'poke(mut {x}, "p")'], "vec[dyn[thing]]": ["{x} = new_things({n})", 'poke(mut {x}[1], "p")'],
     "dot": ["{x}.x += 1", "{x}.at[1] = {n}", "{x} = dot(x: {n}, at: [4, 5, 6])"], "option[tok]": ["end_maybe(replace(mut {x}, some(new_tok({n}))))", "{x} = none"],
     "vec[tok]": ["push(mut {x}, new_tok({n}))", "end(pop(mut {x}))\npush(mut {x}, new_tok({n}))", "{x}[0] = new_tok({n})", "end(replace(mut {x}[0], new_tok({n})))"], "way": ["{x} = idle", "end_way(replace(mut {x}, idle))"], "tok": ["{x}.n += 0", 'append(mut {x}.name, "t")', "end(replace(mut {x}, new_tok({n})))"],
-    "pack": ["{x}.d = new_rec({n})", "end(replace(mut {x}.t, new_tok({n})))"], "option[vec[string]]": ["{x} = none"], "array[string, 2]": ['{x}[0] = "slot {n}"', '{x} = ["a", "b {n}"]'],
+    "box[tok]": ["{x}.n += 0", 'append(mut {x}.name, "b")', "end_box(replace(mut {x}, box new_tok({n})))"], "pack": ["{x}.d = new_rec({n})", "end(replace(mut {x}.t, new_tok({n})))"], "option[vec[string]]": ["{x} = none"], "array[string, 2]": ['{x}[0] = "slot {n}"', '{x} = ["a", "b {n}"]'],
     "result[rec, string]": ['{x} = err("late {n}")'], "buf[string]": ['if len({x}) < cap({x}) { push(mut {x}, "b {n}") }', "if len({x}) > 0 { eat(pop(mut {x})) }"],
 }
 # What reads a value and says what it saw.
 READS = {
     "string": "look({x})", "str": "look({x})", "vec[string]": 'term.print("{{x}}")', "rec": 'term.print("{{x}}")', "kind": 'term.print("{{x}}")', "option[string]": 'term.print("{{x}}")', "map[string, rec]": "with s{u} = lookup({x}, \"k\") { look(s{u}.name) } else { }",
     "vec[rec]": 'term.print("{{x}}")', "box[rec]": 'term.print("{{x}}")', "dyn[thing]": "look(title({x}))", "vec[dyn[thing]]": "look(title({x}[0]))", "dot": 'term.print("{{x}}")', "tok": "look({x}.name)", "option[tok]": "match {x} { some(s{u}) => look(s{u}.name), none => {} }",
-    "vec[tok]": "look({x}[0].name)", "way": "match {x} { busy(s{u}) => look(s{u}.name), twice(s{u}, _) => look(s{u}.name), idle => {} }", "pack": "look({x}.d.name)", "option[vec[string]]": 'term.print("{{x}}")', "array[string, 2]": 'term.print("{{x}}")',
+    "vec[tok]": "look({x}[0].name)", "way": "match {x} { busy(s{u}) => look(s{u}.name), twice(s{u}, _) => look(s{u}.name), idle => {} }", "pack": "look({x}.d.name)", "box[tok]": "look({x}.name)", "option[vec[string]]": 'term.print("{{x}}")', "array[string, 2]": 'term.print("{{x}}")',
     "result[rec, string]": 'term.print("{{x}}")', "buf[string]": 'term.print("{len({x})}")', "i64": 'term.print("{{x}}")',
 }
 OWNED = [t for t in NEW if t != "dot"]
@@ -260,6 +318,8 @@ class Types:
     def __init__(self, seed):
         self.r, self.text, self.numbers, self.taken, self.lacks = random.Random(f"types {seed}"), "", {}, {}, {a: row[4].split() for a, row in ATOMS.items()}
         for a, (make, see, bump, end, _) in ATOMS.items(): self.functions(a, make, see, bump, end)
+        # What is left where a box or a variant of a linear one is opened.
+        self.taken["tok"] = 'term.print("-{x.n} {x.name}")\nlet tok(_, _) = move x'
         self.fixed = len(self.numbers)
         while len(self.numbers) < self.fixed + 8: self.grow(self.r.randrange(1, 4))
         mine = [t for t, k in self.numbers.items() if k >= self.fixed]
@@ -275,7 +335,11 @@ class Types:
         if "copy" not in lacks:
             twice = ["let y = copy x"] + ["assert x == y"] * ("eq" not in lacks) + ['assert "{x}" == "{y}"'] * ("show" not in lacks)
             if len(twice) > 1: see = "\n".join([*twice, see])
-        needs = "needs { alloc, io.term }"
+        needs = "needs { alloc, io.term, par }"
+        if ty.startswith("own"):
+            # The same as a method, which takes its value apart in its own way.
+            self.text += f"impl hold for {ty} {{\nfn hold_see(x: {ty}) {needs} {{\n{see}\n}}\nfn hold_bump(x: mut {ty}, n: i64) {needs} {{\n{bump}\n}}\nfn hold_end(x: move {ty}) {needs} {{\n{end or 'eat(move x)'}\n}}\n}}\n"
+            see, bump, end = "hold_see(x)", "hold_bump(mut x, n)", end and "hold_end(move x)"
         self.text += f"fn make{k}(n: i64) -> {ty} {needs} {{ {make} }}\nfn see{k}(x: {ty}) {needs} {{\n{see}\n}}\nfn bump{k}(x: mut {ty}, n: i64) {needs} {{\n{bump}\n}}\n"
         if end: self.text += f"fn end{k}(x: move {ty}) {needs} {{\n{end}\n}}\n"
         return ty
@@ -284,18 +348,21 @@ class Types:
         """A type with others `deep` inside of it."""
         r = self.r
         if not deep: return r.choice(list(ATOMS))
-        shape = r.choice(["option", "vec", "box", "array", "map", "result", "struct", "struct", "enum", "enum"])
+        shape = r.choice(["option", "vec", "box", "array", "map", "result", "struct", "struct", "enum", "enum", "pool", "store", "channel"])
         parts = [self.grow(deep - 1 if i == 0 else r.randrange(deep)) for i in range(r.randrange(1, 4) if shape in ("struct", "enum") else 1)]
+        # An `option` is opened as itself where it stands in a pool.
+        if shape == "pool" and parts[0].startswith("option"): shape = "store"
         number, lacks, a = self.numbers, sorted({l for p in parts for l in self.lacks[p]}), parts[0]
-        # Nothing takes a linear value out of a map as it stands, and out of a box only a `match` does.
-        if "copy" in lacks and (shape == "map" or shape == "box" and not self.taken.get(unboxed(a), "").startswith("match")): shape = "vec"
+        # Nothing takes a linear value out of a map as it stands. Out of a box a `match` or a `let` takes what is in it apart.
+        # A channel that holds one has to be drained, which waits.
+        if "copy" in lacks and (shape in ("map", "channel") or shape == "box" and not re.match(r"match|let own|term", self.taken.get(unboxed(a), ""))): shape = "vec"
         call = lambda what, of, x=None: f"{what}{number[of]}({ {'make': 'n + 1', 'see': x, 'bump': f'mut {x}, n + 1', 'end': f'move {x}'}[what]})"
         do = lambda what, i=0, x=None: call(what, parts[i], x)
         # A pattern looks through a box.
         arm = lambda what, i=0: call(what, unboxed(parts[i]), "e")
         linear = "copy" in lacks
         ty = {"array": f"array[{a}, 2]", "map": f"map[{(key := r.choice(list(KEYS)))}, {a}]", "result": f"result[{a}, string]"}.get(shape, f"{shape}[{a}]")
-        if shape in ("struct", "enum"): ty = f"own{len(number)}"
+        if shape in ("struct", "enum", "pool", "store", "channel"): ty = f"own{len(number)}"
         if ty in number: return ty
         drain = f"drain(move x, fn(e: move {a}) {{ {do('end', x='e')} }})"
         if shape == "option": rows = f"if n % 3 == 0 {{ none }} else {{ some({do('make')}) }}", f"match x {{ some(e) => {arm('see')}, none => look(\"none\") }}", f"match mut x {{ some(e) => {arm('bump')}, none => {{}} }}", f"match move x {{ some(e) => {arm('end')}, none => {{}} }}"
@@ -306,6 +373,21 @@ class Types:
         elif shape == "map":
             rows = f"var m = map.new[{key}, {a}]()\ninsert(mut m, {KEYS[key]}, {do('make')})\nm", f"for _, e in x {{ {do('see', x='e')} }}", f"insert(mut x, {KEYS[key]}, {do('make')})", ""
             lacks = sorted({*lacks, "eq", "hash", "show"})
+        elif shape in ("pool", "store"):
+            # Together with what finds a value in there, which may be stale in a pool.
+            of, by = (f"pool[{a}]", f"handle[{a}]") if shape == "pool" else (f"store[{ty}_id, {a}]", f"{ty}_id")
+            if shape == "store": self.text += f"type {ty}_id = id\n"
+            self.text += f"type {ty} = {'linear ' * linear}struct {{ all_: {of}, at: {by}, old: {by} }}\n"
+            opened = lambda mode, what: f"with {mode}e = x.all_[x.at] {{ {do(what, x='e')} }}" + ' else { look("stale") }' * (shape == "pool")
+            stale = "\nwith e = x.all_[x.old] { " + do("see", x="e") + ' } else { look("stale") }' if shape == "pool" else ""
+            gone = (f"\nif is_live(x.all_, x.old) {{ {do('end', x='remove(mut x.all_, x.old)').replace('move ', '', 1) if linear else 'eat(remove(mut x.all_, x.old))'} }}" if shape == "pool" else "")
+            rows = f"var p = {shape}.new{of[len(shape):]}()\nlet h = add(mut p, {do('make')})\n{ty}(all_: move p, at: h, old: h)", opened("", "see") + stale, f"{opened('mut ', 'bump')}{gone}\nx.old = x.at\nx.at = add(mut x.all_, {do('make')})", f"let {ty}(p, _, _) = move x\ndrain(move p, fn(e: move {a}) {{ {do('end', x='e')} }})"
+            lacks = sorted({*lacks, "eq", "hash", "show"})
+        elif shape == "channel":
+            self.text += f"type {ty} = struct {{ tx: channel.sender[{a}], rx: channel.receiver[{a}] }}\n"
+            rows = f"let channel(tx, rx) = channel.new[{a}](2)\n_ = offer(tx, {do('make')})\n{ty}(tx: move tx, rx: move rx)", 'look("channel")', f"_ = offer(x.tx, {do('make')})", f"let {ty}(_, _) = move x"
+            # It is not linear, and yet nothing takes one that might drop it.
+            linear, lacks = True, sorted({*lacks, "eq", "hash", "show", "copy"})
         else:
             names = [f"p{i}" for i in range(len(parts))]
             every = lambda what, front="": "\n".join(do(what, i, front + x) for i, x in enumerate(names) if what != "end" or "copy" in self.lacks[parts[i]])
@@ -342,12 +424,14 @@ class Function:
         if "yield" in pair: self.kind = r.choice(["access", "iter"])
         # Only these are awaited. The others lend, and what lends cannot pause.
         self.waits = r.random() < 0.2 or not TASKS.isdisjoint(pair)
-        if self.waits: self.kind = r.choice(["plain", "value"])
+        # The words around this point that say what may stand here.
+        self.inside = []
+        if self.waits: self.kind = "access" if "yield" in pair else r.choice(["plain", "value", "access"])
+        # What a caller has open may not pause.
+        self.lending = False
         if "return" in pair and self.kind in ("access", "iter"): self.kind = "value"
         if "fail" in pair or "try" in pair or "errdefer" in pair: self.fallible = True
         self.gives = r.choice(self.owned) if self.kind == "value" else None
-        # The words around this point that say what may stand here.
-        self.inside = []
         self.gone = None
 
     # ---- writing
@@ -392,7 +476,14 @@ class Function:
         v = Var(self.fresh(), ty, True, mutable)
         self.put(f"{'var' if mutable else 'let'} {v.name}: {ty} = {self.new(ty)}")
         self.scopes[-1].append(v)
+        self.shield(v)
         return v
+
+    def shield(self, v):
+        """Where a task may be cancelled, only a `defer` ends what is linear on every path."""
+        if self.may_wait() and v.ty in self.ends and v.owned and self.r.random() > self.rash:
+            self.put("defer " + self.ends[v.ty].replace("{x}", v.name))
+            v.owned = False
 
     def drop(self, v):
         """`v` was given away. It is mostly not used again."""
@@ -584,6 +675,8 @@ class Function:
         self.block([Var(x, "string", False, False)], "with", need)
 
     def leaves(self):
+        # No item leaves a `par for`, so there it goes on with the rest of the block.
+        if "par" in self.inside[-1:] and self.r.random() > self.rash: return "_ = 0"
         return "continue" if self.loops else f"return {self.value(self.gives, 0)}" if self.gives else "return"
 
     def match(self, need):
@@ -697,16 +790,15 @@ class Function:
         self.put("}")
         self.fallible = fallible
 
-    def may_wait(self): return self.waits and not {"fn", "defer", "par"} & {*self.inside}
+    def may_wait(self): return self.waits and not self.lending and not {"fn", "defer", "par"} & {*self.inside}
 
     def pause(self, _):
         self.put(f"await clock.sleep(ms({self.r.randrange(3)}))" if self.may_wait() else "n = n")
 
-    def par(self, need):
+    def par(self, need, front="", word="par"):
         """One round, so that there is one order."""
         x, loops = self.fresh("r"), self.loops
         self.loops = 0
-        front, word = ("await ", "await par") if self.may_wait() and self.r.random() < 0.6 else ("", "par")
         if self.r.random() < 0.5:
             self.put(f"{front}par for {self.fresh('i')} in 0..1")
             binds = []
@@ -714,8 +806,49 @@ class Function:
             self.put(f"{front}par for mut {x} in {self.place('vec[rec]', True)}[0..1]")
             binds = [Var(x, "rec", False, True)]
         if front and not need: need = "pause"
+        scopes, fallible = self.scopes, self.fallible
+        if self.r.random() > self.rash:
+            # Another item may be running, so what is around the loop can only be read, and nothing leaves it.
+            self.scopes, self.fallible = [[Var(v.name, v.ty, False, False) for s in scopes for v in s]], False
         self.block(binds, word, need)
-        self.loops = loops
+        self.loops, self.scopes, self.fallible = loops, scopes, fallible
+
+    def par_await(self, need):
+        if self.may_wait(): self.par(need, "await ", "await par")
+        else: self.par(need)
+
+    def files(self, need):
+        """Something that holds files and sockets, for as long as the block runs."""
+        if not self.may_wait(): return self.if_(need)
+        x, i = self.fresh("w"), self.fresh("i")
+        ty, change = self.r.choice([("desk", 'append(mut {x}.note, "!")'), ("desk", 'end(replace(mut {x}.t, new_tok(n)))'), ("seats", "push(mut {x}, nobody)"), ("seats", "swap(mut {x}, 0, len({x}) - 1)"),
+                                    ("seats", 'for mut ' + i + ' in {x} { match mut ' + i + ' { both(d, l) => look("{d.note} {port(l) > 0}"), one(_) => look("one"), nobody => look("nobody") } }')])
+        # The `defer` runs before a `yield` that comes later.
+        self.put("if true {")
+        self.put(f"var {x} = await new_{ty}(n)")
+        # Whatever pauses may be cancelled, so without the `defer` the block may not.
+        late = self.r.random() < 0.3
+        if not late: self.put(f"defer await end_{ty}(move {x})")
+        self.put("if true")
+        self.block(need=need)
+        self.put(change.replace("{x}", x))
+        if late: self.put(f"await end_{ty}(move {x})")
+        self.put("}")
+
+    def channel(self, need):
+        """What goes through a channel, and what is left in it."""
+        if not self.may_wait(): return self.if_(need)
+        r, ty = self.r, self.r.choice(self.owned)
+        tx, rx, e = self.fresh("tx"), self.fresh("rx"), self.fresh()
+        gone = lambda x: self.ends[ty].replace("{x}", x) if ty in self.ends else f"eat(move {x})"
+        self.put("if true {")
+        self.put(f"let channel({tx}, {rx}) = channel.new[{ty}](2)")
+        self.put(f"defer await drain(move {rx}, fn({e}: move {ty}) {{ {gone(e)} }})")
+        for _ in range(r.randrange(1, 3)): self.put(f"with slot = await reserve({tx}) catch _ {{ {self.leaves()} }} {{ put(move slot, {self.value(ty, 0)}) }}")
+        self.put(f"match await recv({rx}) {{ some({e}) =>")
+        self.block([Var(e, ty, True, False)], "match", need)
+        self.put(", none => {} }")
+        self.put("}")
 
     def catch(self, need):
         x = self.fresh()
@@ -816,10 +949,14 @@ class Function:
             v = self.have("rec", owned=True)
             self.put(f"var rec({a}, {b}, {c}) = move {v.name}")
             self.scopes[-1] += [Var(a, "string", True, True), Var(c, "vec[string]", True, True)]
-        else:
+        elif self.r.random() < 0.6:
             v = self.have("pack", owned=True)
             self.put(f"let pack({a}, {b}) = move {v.name}")
             self.scopes[-1] += [Var(a, "tok", True, False), Var(b, "rec", True, False)]
+        else:
+            v = self.have("box[tok]", owned=True)
+            self.put(f'term.print("-{{{v.name}.n}} {{{v.name}.name}}")\nlet tok({a}, {b}) = move {v.name}')
+            self.scopes[-1] += [Var(b, "string", True, False)]
         self.drop(v)
 
     def drain(self, _):
@@ -830,6 +967,7 @@ class Function:
         self.drop(v)
 
     def return_(self, _):
+        if {"par", "await par"} & {*self.inside} and "fn" not in self.inside and self.r.random() > self.rash: return self.read(_)
         # All that is linear and in sight ends here.
         if self.kind in ("access", "iter") and self.kind == "access": return self.read(_)
         self.ending()
@@ -859,6 +997,7 @@ class Function:
     def yield_(self, _):
         if self.kind not in ("access", "iter") or "fn" in self.inside: return self.read(_)
         self.put(f"yield {self.lent()}")
+        self.lending = self.kind == "access"
 
     def lent(self):
         """What a function lends, mostly of `a`."""
@@ -876,6 +1015,9 @@ class Function:
         if self.kind == "iter" and b.ty in self.ends or self.kind == "lends" and r.random() < 0.3: b.ty = "string"
         c = Var("c", r.choice(self.owned), r.random() < 0.3 and self.kind != "iter", True)
         self.scopes = [[a, b, c], []]
+        modes = {(False, False): "", (False, True): "mut ", (True, True): "move "}
+        params = [(v, modes[v.owned, v.mutable]) for v in (a, b, c)]
+        for v in (b, c): self.shield(v)
         outer, inner = self.pair
         if self.kind in ("access", "iter") and "yield" not in self.pair: self.stmts(1)
         at = r.randrange(3)
@@ -892,12 +1034,10 @@ class Function:
         for v in self.scopes[0]:
             if v.ty in self.ends and v.owned: self.put(self.ends[v.ty].replace("{x}", v.name))
         if gives: self.put(gives)
-        modes = {(False, False): "", (False, True): "mut ", (True, True): "move "}
-        params = [(v, modes[v.owned, v.mutable]) for v in (a, b, c)]
         word = {"access": "access ", "iter": "iter "}.get(self.kind, "")
         ret = f" -> {self.gives}" if self.gives else " -> string from a" if self.kind != "plain" else ""
         fails = " fails bad" if self.fallible else ""
-        more = ", suspend, io.clock" * self.waits
+        more = ", suspend, io.clock, io.fs.read, io.net.listen" * self.waits
         head = f"{word}fn go{i}(n: i64, {', '.join(f'{v.name}: {m}{v.ty}' for v, m in params)}){ret}{fails} needs {{ alloc, io.term, par{more} }} {{"
         calls = [f"fn try{i}(n: i64) needs {{ alloc, io.term, par{more} }} {{", f'term.print("go{i} {{n}}")']
         calls += [f"var {v.name}: {v.ty} = {self.new(v.ty)}" for v, _ in params]
@@ -921,12 +1061,12 @@ KINDS = {
     "if": (F.if_, 3), "condition": (F.condition, 1), "for": (F.count_up, 2), "for in": (F.over, 3), "while": (F.while_, 1), "while condition": (F.while_condition, 1),
     "with": (F.with_, 3), "with mut": (F.with_mut, 3), "with else": (F.with_else, 2), "with checked": (F.with_checked, 1), "match": (F.match, 4), "arms that leave": (F.arms_that_leave, 1),
     "defer": (F.deferred("defer"), 2), "errdefer": (F.deferred("errdefer"), 2), "closure": (F.closure, 3), "catch": (F.catch, 1), "operand": (F.operand, 1), "index": (F.index, 1), "built": (F.built, 1), "assigned": (F.assigned, 1),
-    "nursery": (F.nursery, 1), "par for": (F.par, 1),
+    "nursery": (F.nursery, 1), "par for": (F.par, 1), "await par for": (F.par_await, 1), "files": (F.files, 1), "channel": (F.channel, 1),
     "let": (F.let, 5), "name place": (F.name_place, 3), "read": (F.read, 4), "change": (F.change, 8), "move": (F.move, 4), "put back": (F.put_back, 2), "linear": (F.linear, 2), "apart": (F.apart, 1), "drain": (F.drain, 1),
     "return": (F.return_, 1), "fail": (F.fail, 1), "leave loop": (F.leave_loop, 2), "try": (F.try_, 2), "yield": (F.yield_, 1), "pause": (F.pause, 2),
 }
 # What stands only in a function that may wait.
-TASKS = {"nursery", "pause"}
+TASKS = {"nursery", "pause", "await par for", "files", "channel"}
 NAMES, WEIGHTS = list(KINDS), [k[1] for k in KINDS.values()]
 HOLDS = NAMES[:NAMES.index("let")]
 PAIRS = [(a, b) for a in HOLDS for b in NAMES]
@@ -943,7 +1083,7 @@ def functions(seed):
 
 def program(seed, texts, chosen):
     calls = "".join(f"        {'await ' * ('await go' in texts[i])}try{i}(n)\n" for i in chosen)
-    return HEAD + Types(seed).text + "".join(texts[i] for i in chosen) + f"fn main() needs {{ alloc, io.term, par, suspend, io.clock }} {{\n    for n in 0..5 {{\n{calls}    }}\n}}\n"
+    return HEAD + Types(seed).text + "".join(texts[i] for i in chosen) + f"fn main() needs {{ alloc, io.term, par, suspend, io.clock, io.fs.read, io.net.listen }} {{\n    for n in 0..5 {{\n{calls}    }}\n}}\n"
 
 
 def told(command, wave=None, limit=60, **more):
