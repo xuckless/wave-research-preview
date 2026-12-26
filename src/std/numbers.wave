@@ -1,0 +1,173 @@
+// Numbers as text, in other bases than ten and with as many digits as are asked for. `parse_i64`, `parse_f64` and `"{x}"`
+// do the usual.
+import math
+
+// The number that `s` is in a base from 2 to 36, whose digits above 9 are letters of either size. Nothing if it has
+// anything else in it, such as a sign, or does not fit.
+pub fn parse_in(s: str, base: i64) -> option[u64] needs {}
+    requires 2 <= base and base <= 36
+    example parse_in("ff", 16) == some(255)
+    example parse_in("102", 2) == none
+{
+    if len(s) == 0 { return none }
+    var x: u64 = 0
+    for b in bytes(s) {
+        let digit = if b >= '0' and b <= '9' { b - '0' } else if b | 0x20 >= 'a' and b | 0x20 <= 'z' { (b | 0x20) - 'a' + 10 } else { return none }
+        if i64(digit) >= base { return none }
+        match checked_mul(x, u64(base)) {
+            some(tens) => match checked_add(tens, u64(digit)) { some(sum) => { x = sum }, none => return none },
+            none => return none,
+        }
+    }
+    some(x)
+}
+
+// `x` in a base from 2 to 36, with small letters for the digits above 9.
+pub fn in_base(x: u64, base: i64) -> string needs { alloc }
+    requires 2 <= base and base <= 36
+    example in_base(255, 16) == "ff"
+    example in_base(0, 2) == "0"
+{
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    // Written from its end, and 64 bits take 64 digits at most.
+    var room: array[u8, 64] = array.filled('0')
+    var at = 64
+    var left = x
+    while true {
+        at -= 1
+        room[at] = bytes(digits)[i64(left % u64(base))]
+        left /= u64(base)
+        if left == 0 { break }
+    }
+    unwrap_or(string.from_bytes(room[at..64]), "")
+}
+
+// `x` with exactly so many digits behind the point, as the number that is nearest to what `x` really is. Halfway between
+// two, it is the one whose last digit is even: 0.125 is `0.12`, and 0.15 is `0.1`, since the nearest `f64` lies below it.
+pub fn fixed(x: f64, digits: i64) -> string needs { alloc }
+    requires digits >= 0
+    example fixed(2.0 / 3.0, 3) == "0.667"
+    example fixed(-1234.5, 0) == "-1234"
+{
+    let size = abs(x)
+    // Neither infinite nor `NaN` has digits.
+    if size - size != 0.0 { return "{x}" }
+    let whole = math.floor(size)
+    var out = whole_digits(whole)
+    // What is behind the point, in base 2^32 and its first part first. An `f64` has no more than this, so nothing is lost.
+    var parts = vec.new[u64]()
+    var rest = size - whole
+    while rest > 0.0 {
+        let next = math.floor(rest * 4294967296.0)
+        push(mut parts, u64(next))
+        rest = rest * 4294967296.0 - next
+    }
+    var left = digits
+    while left > 0 {
+        let some_digits = min(left, 9)
+        push_digits(mut out, times(mut parts, some_digits), some_digits)
+        left -= some_digits
+    }
+    if rounds_up(parts, out[len(out) - 1] % 2 == 1) { count_up(mut out) }
+    let shown = unwrap_or(string.from_bytes(out), "")
+    let point = len(shown) - digits
+    let sign = if x < 0.0 or 1.0 / x < 0.0 { "-" } else { "" }
+    if digits == 0 { "{sign}{shown}" } else { "{sign}{shown[0..point]}.{shown[point..len(shown)]}" }
+}
+
+// The digits of a number with nothing behind its point, however large.
+fn whole_digits(x: f64) -> vec[u8] needs { alloc } {
+    var out = vec.new[u8]()
+    if x < 1e18 {
+        append(mut out, bytes("{i64(x)}"))
+        return out
+    }
+    // In base 2^32, the last part first, and then nine digits at a time from the end.
+    var parts = vec.new[u64]()
+    var left = x
+    while left > 0.0 {
+        let above = math.floor(left / 4294967296.0)
+        push(mut parts, u64(left - above * 4294967296.0))
+        left = above
+    }
+    var nines = vec.new[u64]()
+    while len(parts) > 0 {
+        var over: u64 = 0
+        for i in 0..len(parts) {
+            let at = len(parts) - 1 - i
+            let here = over << 32 | parts[at]
+            parts[at] = here / 1_000_000_000
+            over = here % 1_000_000_000
+        }
+        push(mut nines, over)
+        while len(parts) > 0 and parts[len(parts) - 1] == 0 { _ = pop(mut parts) }
+    }
+    append(mut out, bytes("{pop(mut nines)}"))
+    while len(nines) > 0 { push_digits(mut out, pop(mut nines), 9) }
+    out
+}
+
+fn push_digits(out: mut vec[u8], x: u64, digits: i64) needs { alloc } {
+    let from = len(out)
+    for _ in 0..digits { push(mut out, '0') }
+    var left = x
+    for i in 0..digits {
+        out[from + digits - 1 - i] = '0' + u8(left % 10)
+        left /= 10
+    }
+}
+
+// Moves the point behind so many digits, and gives what is in front of it then.
+fn times(parts: mut slice[u64], digits: i64) -> u64 needs {} {
+    var by: u64 = 1
+    for _ in 0..digits { by *= 10 }
+    var over: u64 = 0
+    for i in 0..len(parts) {
+        let at = len(parts) - 1 - i
+        let here = parts[at] * by + over
+        parts[at] = here & 0xffff_ffff
+        over = here >> 32
+    }
+    over
+}
+
+// Whether what is left is more than half, or half and the last digit is odd.
+fn rounds_up(parts: slice[u64], odd: bool) -> bool needs {} {
+    if len(parts) == 0 or parts[0] < 0x8000_0000 { return false }
+    if parts[0] > 0x8000_0000 or odd { return true }
+    for i in 1..len(parts) { if parts[i] != 0 { return true } }
+    false
+}
+
+fn count_up(out: mut vec[u8]) needs { alloc } {
+    for i in 0..len(out) {
+        let at = len(out) - 1 - i
+        if out[at] < '9' {
+            out[at] += 1
+            return
+        }
+        out[at] = '0'
+    }
+    insert_at(mut out, 0, '1')
+}
+
+// Partly from number_test.go of Go 1.27, Copyright 2009 The Go Authors, BSD licence (src/std/LICENSE-GO).
+test "numbers in other bases" {
+    assert parse_in("", 10) == none and parse_in("-1", 10) == none and parse_in("101_", 2) == none and parse_in("0b", 10) == none
+    assert parse_in("18446744073709551615", 10) == some(0xffff_ffff_ffff_ffff) and parse_in("18446744073709551616", 10) == none
+    assert parse_in("12345", 9) == some(8303) and parse_in("Zz", 36) == some(1295) and parse_in("123%45", 10) == none
+    for base in 2..37 {
+        var x: u64 = 0xffff_ffff_ffff_ffff
+        while x > 0 {
+            assert parse_in(in_base(x, base), base) == some(x)
+            x /= 7
+        }
+    }
+}
+
+test "digits as C and Go write them" {
+    assert fixed(0.125, 2) == "0.12" and fixed(0.375, 2) == "0.38" and fixed(0.15, 1) == "0.1" and fixed(1.005, 2) == "1.00"
+    assert fixed(9.996, 2) == "10.00" and fixed(0.5, 0) == "0" and fixed(1.5, 0) == "2" and fixed(99.5, 0) == "100"
+    assert fixed(1e23, 1) == "99999999999999991611392.0" and fixed(0.1, 20) == "0.10000000000000000555"
+    assert fixed(-0.001, 2) == "-0.00" and fixed(0.0, 3) == "0.000" and fixed(0.0 * -1.0, 1) == "-0.0" and fixed(1.0 / 0.0, 2) == "inf"
+}

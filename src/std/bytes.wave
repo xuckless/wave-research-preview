@@ -29,6 +29,55 @@ pub fn find_any(v: slice[u8], set: slice[u8]) -> option[i64] needs {}
     none
 }
 
+// Where `b` stands for the last time.
+pub fn find_last_byte(v: slice[u8], b: u8) -> option[i64] needs {} {
+    var i = len(v) - 1
+    while i >= 0 {
+        if v[i] == b { return some(i) }
+        i -= 1
+    }
+    none
+}
+
+// What stands between one `by` and the next. Empty pieces count, so there is always one more than there are of `by`.
+pub iter fn pieces(v: slice[u8], by: u8) -> slice[u8] from v needs {} {
+    var from = 0
+    while true {
+        match find_byte(v[from..len(v)], by) {
+            some(n) => {
+                yield v[from..from + n]
+                from += n + 1
+            },
+            none => break,
+        }
+    }
+    yield v[from..len(v)]
+}
+
+// What stands between the spaces, tabs and line ends. No piece is empty.
+pub iter fn fields(v: slice[u8]) -> slice[u8] from v needs {} {
+    var i = 0
+    while true {
+        while i < len(v) and is_space(v[i]) { i += 1 }
+        if i == len(v) { break }
+        let from = i
+        while i < len(v) and not is_space(v[i]) { i += 1 }
+        yield v[from..i]
+    }
+}
+
+// Without the spaces, tabs and line ends at both ends.
+pub fn trimmed(v: slice[u8]) -> slice[u8] from v needs {} {
+    var from = 0
+    var to = len(v)
+    while from < to and is_space(v[from]) { from += 1 }
+    while from < to and is_space(v[to - 1]) { to -= 1 }
+    v[from..to]
+}
+
+// The same as for `trim` and `words`.
+fn is_space(b: u8) -> bool needs {} { b == ' ' or b >= 9 and b <= 13 and b != 11 }
+
 test "the first one is found wherever it stands, and at every length" {
     for n in 0..40 {
         var v = vec.new[u8]()
@@ -40,4 +89,21 @@ test "the first one is found wherever it stands, and at every length" {
         assert find_any(v, [0, 99, 255]) == none
         assert find_any(v, []) == none
     }
+}
+
+fn cut(s: str) -> string needs { alloc } {
+    var out = ""
+    for p in pieces(bytes(s), ',') { append(mut out, "<{unwrap_or(string.from_bytes(p), "?")}>") }
+    for p in fields(bytes(s)) { append(mut out, "[{unwrap_or(string.from_bytes(p), "?")}]") }
+    out
+}
+
+test "pieces, fields and ends" {
+    assert cut("") == "<>" and cut(",") == "<><>[,]" and cut(" a,b\t c,") == "< a><b\t c><>[a,b][c,]"
+    assert trimmed(bytes(" \r\n a b\t")) == bytes("a b") and len(trimmed(bytes("  "))) == 0
+    for b in 0..128 {
+        let one = unwrap_or(string.from_bytes([u8(b)]), "")
+        assert trimmed(bytes(one)) == bytes(trim(one))
+    }
+    assert find_last_byte(bytes("abca"), 'a') == some(3) and find_last_byte([], 'a') == none
 }
