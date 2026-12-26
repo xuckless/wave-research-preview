@@ -23,7 +23,8 @@ PATIENCE = 40
 REASONS = {200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed", 408: "Request Timeout",
            413: "Content Too Large", 414: "URI Too Long", 431: "Request Header Fields Too Large", 501: "Not Implemented",
            505: "HTTP Version Not Supported"}
-METHODS = b"GET HEAD POST PUT DELETE OPTIONS PATCH TRACE".split()
+TOKEN = rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
+HOST = rb"[^\0-\x20\"#/<>?@\\^`{|},\x7f-\xff]*"
 TEXT = "Content-Type: text/plain\r\n"
 CONTINUE = b"HTTP/1.1 100 Continue\r\n\r\n"
 
@@ -36,7 +37,7 @@ class Refused(Exception):
 
 
 def reply(code, body, extra=TEXT, stays=True, head=False):
-    lines = f"HTTP/1.1 {code} {REASONS[code]}\r\nContent-Length: {len(body)}\r\n{extra}" + ("" if stays else "Connection: close\r\n") + "\r\n"
+    lines = f"HTTP/1.1 {code} {REASONS[code]}\r\n{extra}Content-Length: {len(body)}\r\n" + ("" if stays else "Connection: close\r\n") + "\r\n"
     return lines.encode() + (b"" if head else body)
 
 
@@ -46,15 +47,47 @@ def refusal(code):
 
 def cut_line(data, too_long):
     line, end, rest = data.partition(b"\n")
-    if len(line) > LINE:
+    if len(line.removesuffix(b"\r")) > LINE:
         raise Refused(too_long)
-    if not end or not re.fullmatch(rb"[\t\x20-\x7e\x80-\xff]*\r", line):
+    if not end or not line.endswith(b"\r"):
         raise Refused(400)
-    try:
-        line.decode()
-    except UnicodeDecodeError:
-        raise Refused(400) from None
     return line[:-1], rest
+
+
+def cut_fields(data, size, most):
+    """The names and values up to an empty line, and how much there was."""
+    fields = []
+    while True:
+        line, data = cut_line(data, 431)
+        if not line:
+            return fields, data, size
+        size += len(line)
+        if size > HEAD or len(fields) == most:
+            raise Refused(431)
+        field = re.fullmatch(rb"(%b):([\t\x20-\x7e\x80-\xff]*)" % TOKEN, line)
+        if not field:
+            raise Refused(400)
+        fields.append((field[1].lower(), field[2].strip(b" \t")))
+
+
+def cut_chunks(data, size):
+    body, behind = b"", 0
+    while True:
+        line, data = cut_line(data, 400)
+        chunk = re.fullmatch(rb"([0-9a-fA-F]{1,15})((?:;[\t\x20-\x7e\x80-\xff]*)?)", line)
+        if not chunk or len(line) > 256:
+            raise Refused(400)
+        length = int(chunk[1], 16)
+        if length > BODY - len(body):
+            raise Refused(413)
+        behind += len(chunk[2])
+        if behind > LINE:
+            raise Refused(400)
+        if not length:
+            return body, cut_fields(data, size, HEAD)[1]
+        if len(data) < length + 2 or data[length:length + 2] != b"\r\n":
+            raise Refused(400)
+        body, data = body + data[:length], data[length + 2:]
 
 
 def one(data):
@@ -62,51 +95,57 @@ def one(data):
     line, data = cut_line(data, 414)
     if not line:
         line, data = cut_line(data, 414)
-    parts = re.fullmatch(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+) ([^ ]*) HTTP/(\d)\.(\d)", line)
+    parts = re.fullmatch(rb"(%b) ([^ ]+) HTTP/(\d)\.(\d)" % TOKEN, line)
     if not parts:
         raise Refused(400)
     method, target, major, minor = parts.groups()
     if major != b"1":
         raise Refused(505)
-    path = re.fullmatch(rb"(?:(?i:http)://[^/?]*(?=[/?]|$))?(/[^?]*)?(\?.*)?", target)
-    if not re.fullmatch(rb"[\x21-\x7e]+", target) or not (target.startswith(b"/") or target.lower().startswith(b"http://")):
+    if not re.fullmatch(rb"[\x21-\x7e]+", target):
         raise Refused(400)
-    path = path[1] or b"/"
-    if method not in METHODS:
-        raise Refused(501)
-    headers, size = [], 0
-    while True:
-        line, data = cut_line(data, 431)
-        if not line:
-            break
-        size += len(line)
-        if size > HEAD or len(headers) == HEADERS:
-            raise Refused(431)
-        header = re.fullmatch(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):(.*)", line)
-        if not header:
-            raise Refused(400)
-        headers.append((header[1].lower(), header[2].strip(b" \t")))
-
-    def every(name):
-        return [value for key, value in headers if key == name]
-
-    old = minor == b"0"
-    lengths, codings = every(b"content-length"), every(b"transfer-encoding")
-    if len(every(b"host")) > 1 or not old and not every(b"host") or len(lengths) > 1 or codings and (lengths or old):
+    fields, data, size = cut_fields(data, 0, HEADERS)
+    try:
+        [value.decode() for _, value in fields]
+    except UnicodeDecodeError:
+        raise Refused(400) from None
+    old, length, chunked, hosts, stays = minor == b"0", None, False, [], True
+    for name, value in fields:
+        if name == b"content-length":
+            if length is not None or not re.fullmatch(rb"[0-9]+", value):
+                raise Refused(400)
+            length = int(value)
+            if length >= 1 << 63:
+                raise Refused(413)
+        elif name == b"transfer-encoding":
+            if chunked or value.lower() != b"chunked":
+                raise Refused(501)
+            chunked = True
+        elif name == b"host":
+            hosts.append(value)
+        elif name == b"connection":
+            stays = stays and b"close" not in [item.strip(b" \t").lower() for item in value.split(b",")]
+    if chunked and (length is not None or old):
         raise Refused(400)
-    if codings:
+    if method == b"CONNECT":
         raise Refused(501)
-    length = 0
-    if lengths:
-        if not re.fullmatch(rb"[0-9]+", lengths[0]):
-            raise Refused(400)
-        length = int(lengths[0])
+    whole = re.fullmatch(rb"(?i:https?)://([^/?]*)(/[^?]*)?(\?.*)?", target)
+    if not whole and not target.startswith(b"/") and (target, method) != (b"*", b"OPTIONS"):
+        raise Refused(400)
+    if len(hosts) > 1 or not old and not hosts or hosts and not re.fullmatch(HOST, hosts[0]):
+        raise Refused(400)
+    if whole and (not whole[1] or not re.fullmatch(HOST, whole[1]) or hosts and hosts[0].lower() != whole[1].lower()):
+        raise Refused(400)
+    path = whole[2] or b"/" if whole else target.partition(b"?")[0]
+    if chunked:
+        body, data = cut_chunks(data, size)
+    else:
+        length = length or 0
         if length > BODY:
             raise Refused(413)
-    if len(data) < length:
-        raise Refused(400)
-    body, data = data[:length], data[length:]
-    stays = not old and b"close" not in [item.strip(b" \t").lower() for value in every(b"connection") for item in value.split(b",")]
+        if len(data) < length:
+            raise Refused(400)
+        body, data = data[:length], data[length:]
+    stays = stays and not old
     head = method == b"HEAD"
     if path not in (b"/", b"/echo"):
         return reply(404, b"there is nothing here\n", stays=stays, head=head), stays, data
@@ -119,7 +158,7 @@ def one(data):
 def answers(data):
     """Everything that a client gets who sends this and then nothing any more."""
     out, stays = b"", True
-    while data and stays:
+    while data not in (b"", b"\r\n") and stays:
         try:
             said, stays, data = one(data)
         except Refused as why:
@@ -133,7 +172,8 @@ def answers(data):
 BAD = [
     POST + b"Content-Length: 1\r\nContent-Length: 2\r\n\r\na" + GET, POST + b"Content-Length: 1\r\ncontent-length: 1\r\n\r\na" + GET,
     POST + b"Content-Length: 1, 1\r\n\r\na" + GET, POST + b"Content-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n" + GET,
-    POST + b"Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n" + GET, POST + b"Transfer-Encoding: identity\r\n\r\n" + GET,
+    *[POST + b"Transfer-Encoding: chunked\r\n\r\n" + c + b"0\r\n\r\n" + GET for c in (b"", b"3;a=b\r\nabc\r\n", b"3 \r\nabc\r\n", b"186a1\r\n", b"1\r\na\r\n" * 9000, b"3\r\nabcd\r\n", b"1;" + b"a" * 250 + b"\r\nb\r\n")],
+    POST + b"Transfer-Encoding: chunked\r\n\r\n0\r\nA: b\r\n\r\n" + GET, POST + b"Transfer-Encoding: chunked\r\n\r\n0\r\nA b\r\n\r\n" + GET, POST + b"Transfer-Encoding: identity\r\n\r\n" + GET,
     POST + b"Transfer-Encoding : chunked\r\n\r\n" + GET, POST + b"Transfer-Encoding\r\n\r\n", POST + b": 1\r\n\r\n",
     b"POST /echo HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", POST + b"Content-Length:\r\n\r\n",
     *[POST + b"Content-Length: " + n + b"\r\n\r\n" + b"a" * 20 for n in (b"-1", b"+1", b"0x1", b"1 1", b"1_0", b"\xd9\xa1", b"1e1", b"9" * 30, b"0" * 30 + b"7", b"100001", b"18446744073709551617")],
@@ -143,18 +183,18 @@ BAD = [
     b"OPTIONS * HTTP/1.1\r\nHost: b\r\n\r\n", b"CONNECT a:1 HTTP/1.1\r\nHost: b\r\n\r\n", b"get / HTTP/1.1\r\nHost: b\r\n\r\n",
     b"GET / http/1.1\r\nHost: b\r\n\r\n", b"GET / HTTP/1.10\r\nHost: b\r\n\r\n", b"GET / HTTP/0.9\r\n\r\n", b"GET /\r\n", b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
     b"\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03", b"\r\n\r\n" + GET, b"\r\n" * 5, b"\r\n", b"\n", b"\r", b"\0", b"",
-    *[b"GET /" + b"a" * n + b" HTTP/1.1\r\nHost: a\r\n\r\n" for n in (LINE - 15, LINE - 14, 20_000, 200_000)],
-    *[POST + b"A: " + b"a" * n + b"\r\n\r\n" for n in (LINE - 4, LINE - 3, 200_000)],
+    *[b"GET /" + b"a" * n + b" HTTP/1.1\r\nHost: a\r\n\r\n" for n in (LINE - 14, LINE - 13, 20_000, 200_000)],
+    *[POST + b"A: " + b"a" * n + b"\r\n\r\n" for n in (LINE - 3, LINE - 2, 200_000)],
     *[POST + b"A: a\r\n" * n + b"\r\n" for n in (HEADERS - 1, HEADERS, 5000)],
     POST + (b"A: " + b"a" * 7000 + b"\r\n") * 5 + b"\r\n", GET * 500,
 ]
 GOOD = GET + POST + b"Content-Length: 7\r\n\r\na\r\n\r\nb\xff" + b"\r\nHEAD /no?x HTTP/1.1\r\nhost:a\r\nConnection: a , CLOSE\r\n\r\n"
 PIECES = [b"\r\n", b"\r", b"\n", b" ", b"\t", b":", b"\0", b"\xff", b",", b"0", b"1", b"9", b"Content-Length: 3\r\n", b"Host: a\r\n", b"\r\n\r\n", b"HTTP/1.1",
-          b"Transfer-Encoding: chunked\r\n", b"Connection: close\r\n", b"Expect: 100-continue\r\n", b"/", b"?", b"GET ", GET, b"abc"]
+          b"Transfer-Encoding: chunked\r\n", b"3\r\nabc\r\n", b"0\r\n\r\n", b"Connection: close\r\n", b"Expect: 100-continue\r\n", b"/", b"?", b"GET ", GET, b"abc"]
 
 
 def at_random(rng):
-    data = b"".join(rng.choice([GET, GOOD[len(GET):-60], GOOD[-60:], POST + b"Content-Length: 3\r\n\r\nabc", POST + b"Expect: 100-continue\r\nContent-Length: 3\r\n\r\nabc",
+    data = b"".join(rng.choice([GET, GOOD[len(GET):-60], GOOD[-60:], POST + b"Content-Length: 3\r\n\r\nabc", POST + b"Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n", POST + b"Expect: 100-continue\r\nContent-Length: 3\r\n\r\nabc",
                                 b"GET / HTTP/1.0\r\n\r\n", b"PUT /echo HTTP/1.1\r\nHost: a\r\n\r\n"]) for _ in range(rng.randint(1, 4)))
     data = bytearray(data)
     for _ in range(rng.choice([0, 1, 1, 1, 2, 3, 8])):

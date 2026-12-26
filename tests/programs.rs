@@ -1782,7 +1782,7 @@ fn a_server_goes_on_while_answers_take_long() {
     let path = copy(&wave("examples/server"), "endless");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains(HELLO));
-    std::fs::write(&path, text.replace(HELLO, "fn hello(r: request) -> reply needs { alloc } {\n    if count_of(r.headers, \"endless\") > 0 { return endless(r) }\n   ")).unwrap();
+    std::fs::write(&path, text.replace(HELLO, "fn hello(r: request) -> reply needs { alloc } {\n    with _yes = http.value_of(r.head, \"endless\") { return endless(r) } else { }\n   ")).unwrap();
     let program = build(&path, "endless", &[]).unwrap();
     let mut server = Command::new(program).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut line = String::new();
