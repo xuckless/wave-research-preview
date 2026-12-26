@@ -103,21 +103,6 @@ fn put_name(out: mut string, form: form, name: str) needs { alloc } {
 
 // ---- What a stranger may have chosen
 
-// The first and the last of each group of signs that nobody sees as what they are: ends of lines, blanks that are no plain one, and
-// what moves a terminal or turns the direction of what follows. U+FE00 to U+FE0F are left, since
-// they say how the sign before them looks.
-const unseen: array[u32, 40] = [
-    0x80, 0xa0, 0xad, 0xad, 0x34f, 0x34f, 0x61c, 0x61c, 0x115f, 0x1160, 0x1680, 0x1680, 0x17b4, 0x17b5, 0x180b, 0x180f,
-    0x2000, 0x200f, 0x2028, 0x202f, 0x205f, 0x206f, 0x2800, 0x2800, 0x3000, 0x3000, 0x3164, 0x3164, 0xfeff, 0xfeff,
-    0xffa0, 0xffa0, 0xfff0, 0xfffb, 0x1bca0, 0x1bca3, 0x1d173, 0x1d17a, 0xe0000, 0xe0fff,
-]
-
-fn is_unseen(code: u32) -> bool needs {} {
-    if code < 0x80 { return code < 0x20 or code == 0x7f }
-    for i in 0..len(unseen) / 2 { if code >= unseen[2 * i] and code <= unseen[2 * i + 1] { return true } }
-    false
-}
-
 // How many bytes the character has that begins at `at`, and its number.
 type char = copy struct { size: i64, code: u32 }
 
@@ -139,7 +124,7 @@ fn put_text(out: mut string, form: form, s: str) needs { alloc } {
     var at = 0
     while at < len(v) {
         let c = char_at(v, at)
-        if c.code == '"' or c.code == '\\' or is_unseen(c.code) {
+        if c.code == '"' or c.code == '\\' or text.is_unseen(c.code) {
             append(mut out, s[from..at])
             put_escape(mut out, form, c.code)
             from = at + c.size
@@ -154,7 +139,7 @@ fn is_plain(v: slice[u8]) -> bool needs {} {
     var at = 0
     while at < len(v) {
         let c = char_at(v, at)
-        if c.code == ' ' or c.code == '"' or c.code == '=' or is_unseen(c.code) { return false }
+        if c.code == ' ' or c.code == '"' or c.code == '=' or text.is_unseen(c.code) { return false }
         at += c.size
     }
     len(v) > 0
