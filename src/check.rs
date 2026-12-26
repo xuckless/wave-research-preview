@@ -203,6 +203,8 @@ struct Cx<'a> {
     left_loop: bool,
     /// The call that a `with` or a `for` is about to open, and the kind of function it opens.
     opened: Option<(Span, FnKind)>,
+    /// A name of this file that stands where a variant of the same name is wanted, and the enums that have it.
+    meant: Option<(Span, Vec<String>)>,
     /// Whether the function being checked is public, and how it starts. Nothing else has a `needs`.
     head: Option<(bool, Head)>,
     /// What the body being checked fails with only because something it was given does.
@@ -368,6 +370,7 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
         in_audit: false,
         left_loop: false,
         opened: None,
+        meant: None,
         head: None,
         fails_like: Vec::new(),
         lets: HashMap::new(),
@@ -600,7 +603,16 @@ impl Cx<'_> {
 
     fn say(&mut self, code: &'static str, at: Span, message: String) -> &mut Diag {
         self.diags.push(Diag { def: self.def.clone(), ..Diag::new(code, at, message) });
-        self.diags.last_mut().unwrap()
+        let d = self.diags.last_mut().unwrap();
+        // What does not fit was perhaps meant for the variant.
+        let misfit = matches!(code, "E0103" | "E0105" | "E0110" | "E0117" | "E0122");
+        if let Some((name, owners)) = self.meant.take_if(|(name, _)| misfit && at.start <= name.start && name.start < at.end) {
+            let own = self.w.source.text.get(name.start..name.end).unwrap_or("…");
+            for of in owners {
+                d.put(name, &format!("{of}."), format!("the `{own}` of this file goes first; write `{of}.{own}` for the variant"));
+            }
+        }
+        d
     }
 
     /// Reports, and gives back an expression that fits everywhere, so one mistake is one message.
@@ -1812,6 +1824,7 @@ impl Cx<'_> {
         }
         let module = self.w.source.module(at);
         if let Some(e) = self.constant(whole(module, n), at) {
+            _ = want.is_some_and(|w| self.goes_first(n, w, at));
             return e;
         }
         if n == "none" && want.is_some_and(|w| w.is("maybe")) {
@@ -1991,6 +2004,18 @@ impl Cx<'_> {
         bad
     }
 
+    /// Whether `n`, which this file defines, stands where the variant `n` of an enum from elsewhere would fit. The file's own is
+    /// meant: whoever has that enum may add a variant at any time, and that changes nothing here.
+    fn goes_first(&mut self, n: &str, want: &Ty, at: Span) -> bool {
+        let here = Some(self.w.source.module(at));
+        let owners: Vec<String> = self.w.variants(want).into_iter().filter(|v| v.2 == n).map(|v| v.0).collect();
+        let first = !owners.is_empty() && owners.iter().all(|o| self.w.home(o) != here);
+        if first {
+            self.meant = Some((Span { end: at.start + n.len(), ..at }, owners.iter().map(|o| self.w.spelled(o, at)).collect()));
+        }
+        first
+    }
+
     /// The signature of a struct or variant called `n`, or of the variant of the enum `of`. A variant of the wanted type
     /// wins over others.
     fn constructor(&mut self, of: Option<&str>, n: &str, want: Option<&Ty>, at: Span) -> Result<Option<(Sig, Make)>, Ex> {
@@ -2007,6 +2032,8 @@ impl Cx<'_> {
             needs: vec![],
         };
         let unnamed = |tys: Vec<Ty>| tys.into_iter().map(|t| (String::new(), t)).collect::<Vec<_>>();
+        let own = of.is_none() && self.w.makes(&whole(self.w.source.module(at), n));
+        let want = want.filter(|w| !own || !self.goes_first(n, w, at));
         let found = want.map(|w| self.variant_of(w, of, n, at)).transpose()?.flatten();
         // Of a type with open parts only this much is known: which one it is.
         let open = found.as_ref().filter(|f| want.is_some_and(Ty::holds_never) && self.types.contains_key(&f.0)).map(|f| f.0.clone());
@@ -2046,6 +2073,9 @@ impl Cx<'_> {
             }
             self.allowed(self.w.private(&full, at).or_else(|| fields.iter().find_map(|f| self.w.private_field(&full, &f.0, at))))?;
             return Ok(Some((owned(n, any(info), fields.clone(), this(&full, info)), Make::Struct)));
+        }
+        if own {
+            return Ok(None);
         }
         // Where nothing asks for one of the library's own, it takes no short name from the program.
         let mut owners: Vec<_> = self.w.owners(n).filter(|o| of.map_or_else(|| self.near(o.0, at), |of| o.0 == of)).collect();
@@ -2585,7 +2615,7 @@ impl Cx<'_> {
             return self.spawn(args, at, marks);
         }
         match (n.as_str(), args) {
-            ("old", [a]) if self.moved_in.is_some() => {
+            ("old", [a]) if !own && self.moved_in.is_some() => {
                 // Evaluated on entry, where parameters are whole and nothing else exists.
                 let later = self.scopes.split_off(1);
                 let moved_in = self.moved_in.take();
@@ -2610,7 +2640,7 @@ impl Cx<'_> {
                 }
                 return Ex { at, ty: want.unwrap().clone(), kind: ExKind::SomeRef(Box::new(place)) };
             }
-            (_, [a]) if is_number(&Ty::named(n)) || (n == "trunc" && types.len() == 1) => {
+            (_, [a]) if is_number(&Ty::named(n)) || (!own && n == "trunc" && types.len() == 1) => {
                 let to = if n == "trunc" { types[0].clone() } else { Ty::named(n) };
                 let e = if loose(&a.value) && !matches!(a.value.kind, ExprKind::Float(_)) && !is_float(&to) && n != "trunc" { self.expr(&a.value, Some(&to)) } else { self.expr(&a.value, None) };
                 if e.ty != Ty::Never && (!is_number(&e.ty) || (n == "trunc" && (int_range(&e.ty).is_none() || int_range(&to).is_none()))) {

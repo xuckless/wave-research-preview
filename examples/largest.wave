@@ -52,6 +52,6 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc
     var missed = 0
     var found = await sizes(flags.text(asked, "FOLDER"), mut missed)
     sort_by(mut found, fn(a: sized, b: sized) { is_before(a, b) })
-    for f in found[0..min(flags.number(asked, "COUNT"), len(found))] { term.print("{f.size} {f.path}") }
+    for f in found[0..min(flags.number_of(asked, "COUNT"), len(found))] { term.print("{f.size} {f.path}") }
     if missed > 0 { 1 } else { 0 }
 }

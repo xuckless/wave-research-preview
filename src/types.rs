@@ -521,9 +521,9 @@ pub fn collect(source: Arc<Source>) -> (World, Vec<Diag>) {
             diags.push(Diag::new("E0002", t.name.at, format!("only a type of the library has its module in front; call it `{own}`")));
         }
     }
+    let meaning = |item: &crate::ast::Item| if matches!(item.kind, ItemKind::Type(_) | ItemKind::Interface(..)) { Meaning::Type } else { Meaning::Value };
     for item in items() {
-        let meaning = if matches!(item.kind, ItemKind::Type(_) | ItemKind::Interface(..)) { Meaning::Type } else { Meaning::Value };
-        w.items.extend(item.name().map(|name| (w.mine(name), Known { public: item.public, meaning })));
+        w.items.extend(item.name().map(|name| (w.mine(name), Known { public: item.public, meaning: meaning(item) })));
     }
     w.declare(&files, &mut diags);
     for path in files.iter().flat_map(|f| &f.imports).filter(|p| LATER_MODULES.contains(&p.text().as_str())) {
@@ -533,8 +533,21 @@ pub fn collect(source: Arc<Source>) -> (World, Vec<Diag>) {
         w.interface(name, heads, &mut diags);
     }
     let mut seen: HashMap<String, Span> = HashMap::new();
+    let enums = || files.iter().flat_map(|f| types_of(f)).filter_map(|t| if let Shape::Enum(vs) = &t.shape { Some((t, vs)) } else { None });
+    let variants: HashMap<String, (&TypeDef, &Name)> = enums().flat_map(|(t, vs)| vs.iter().map(move |v| (t, &v.0))).map(|(t, v)| (w.mine(v), (t, v))).collect();
     for item in items() {
         if let Some(name) = item.name() {
+            let made = MADE_BY.iter().find(|m| m.0 == name.text && w.makes(&w.mine(name)));
+            let number = matches!(meaning(item), Meaning::Value) && is_number(&Ty::named(&name.text));
+            if let Some(what) = made.map(|m| m.1).or(number.then_some("a number")) {
+                diags.push(Diag::new("E0102", name.at, format!("`{}` belongs to the language: it makes {what}", name.text)));
+            }
+            if let Some((of, variant)) = variants.get(&w.mine(name)).filter(|_| matches!(item.kind, ItemKind::Const(..) | ItemKind::Fn(_) | ItemKind::ExternC(..))) {
+                let (first, second) = if variant.at.start < name.at.start { (variant.at, name.at) } else { (name.at, variant.at) };
+                let mut d = Diag::new("E0102", second, format!("`{}` is a variant of `{}`, and also defined for itself; rename one of them", name.text, of.name.text));
+                d.because.push((first, "the first definition".into()));
+                diags.push(d);
+            }
             if let Some(first) = seen.insert(w.mine(name), name.at) {
                 let mut d = Diag::new("E0102", name.at, format!("`{}` is defined twice", name.text));
                 d.because.push((first, "the first definition".into()));
@@ -639,6 +652,11 @@ impl World {
     /// The module of the program that defines this type or interface, if one does.
     pub fn home<'n>(&self, name: &'n str) -> Option<&'n str> {
         self.items.get(name).filter(|known| known.meaning == Meaning::Type).map(|_| apart(name).0)
+    }
+
+    /// Whether the program calls so what can be called or stand as a value: a function, a constant or a struct.
+    pub fn makes(&self, name: &str) -> bool {
+        self.items.get(name).is_some_and(|known| known.meaning == Meaning::Value) || self.home(name).is_some() && matches!(self.types.get(name), Some(TypeInfo { shape: ShapeTy::Struct(_), .. }))
     }
 
     /// Why what has this full name cannot be used at `at`, if it cannot.
@@ -1757,6 +1775,9 @@ pub const INTS: &[(&str, i128, i128)] = &[
 pub fn varies(ty: &Ty) -> bool {
     int_range(ty).is_some() && matches!(ty, Ty::Named(n, _) if n.starts_with("c_"))
 }
+
+/// What the language writes like a call, and nothing with a name in front of it.
+const MADE_BY: &[(&str, &str)] = &[("some", "an `option`"), ("none", "an `option`"), ("ok", "a `result`"), ("err", "a `result`")];
 
 /// Whether `name` is a type of the language or the library.
 pub fn is_builtin(name: &str) -> bool {

@@ -177,7 +177,7 @@ fn program() -> flags.program needs { alloc } {
 pub fn main(args: vec[string]) -> u8 needs { suspend, par, io.net.listen, io.clock, io.term, alloc } {
     let asked = flags.read(program(), args) catch why { return flags.tell(why) }
     // Port 0 asks for any that is free.
-    let addr = unwrap_or(flags.maybe(asked, "ADDRESS"), "127.0.0.1:0")
+    let addr = unwrap_or(flags.maybe_text(asked, "ADDRESS"), "127.0.0.1:0")
     var l = await net.listen(addr) catch e {
         term.print_error("cannot listen: {e}")
         return 1

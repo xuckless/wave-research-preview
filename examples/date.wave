@@ -38,7 +38,7 @@ fn program() -> flags.program needs { alloc } {
 
 pub fn main(args: vec[string]) -> u8 needs { ffi, alloc, io.term } {
     let asked = flags.read(program(), args) catch why { return flags.tell(why) }
-    match written(flags.number(asked, "SECONDS"), copy flags.text(asked, "FORMAT")) {
+    match written(flags.number_of(asked, "SECONDS"), copy flags.text(asked, "FORMAT")) {
         some(text) => {
             term.print(text)
             0

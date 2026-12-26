@@ -64,7 +64,7 @@ fn squeezed(packs: bool, asked: flags.asked) fails fs_err | brotli.unpack_err ne
     let to = flags.text(asked, "TO")
     var made = try await fs.create_temp(to)
     errdefer await fs.discard(move made)
-    if packs { try await packed(from, flags.number(asked, "quality"), mut made) } else { try await unpacked(from, flags.number(asked, "most") << 20, mut made) }
+    if packs { try await packed(from, flags.number_of(asked, "quality"), mut made) } else { try await unpacked(from, flags.number_of(asked, "most") << 20, mut made) }
     try await fs.persist(move made, to)
 }
 

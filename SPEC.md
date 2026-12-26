@@ -335,7 +335,9 @@ fn reach(n: i64) fails fs_err | net_err needs {} {
 - Outside a union the type that is wanted or matched decides, so the bare name is enough. `wave fmt` keeps the form that was written.
 - `match` names what it does not cover in the same way, with the enum in front where names clash.
 - `x.denied` is an error where `x` is an enum with that variant and also a variable, a type parameter or a module with a function `denied`. In a pattern only a type can stand there, so a variable or a module does not disturb it.
-- `option` and `result` are built with `some`, `none`, `ok` and `err` alone.
+- **What a file calls so goes first.** A function, a constant or a struct of a file wins over a variant of the same name of an enum from elsewhere, the library's included, also where that enum is wanted: beside a function `refused` of your own, `fail refused` means the function and does not fit, and the variant is `net_err.refused`. So an enum may gain a variant and no program changes its meaning. A pattern names only variants, so there the bare name stays the variant.
+- Beside an enum of the same file such a function or constant is refused where the second of them is defined (`E0102`). A struct may share the name of a variant, as in `circle(circle)`, and the wanted type decides.
+- `option` and `result` are built with `some`, `none`, `ok` and `err` alone, so nothing else that is called or stands as a value has one of these names, or that of a type of numbers (`E0102`).
 
 ```lang
 type tree = enum { leaf(string), branch(box[tree], box[tree]) }
@@ -2002,7 +2004,7 @@ pub fn main() needs { alloc, io.term } {
 | `folders` | `new_walk`, `next` and `skip` go through all that lies below a folder, and `make` makes a folder with those around it, see Folders and what is in them below | A walk keeps the names beside the way to where it is, not the whole tree |
 | `dates` | Days, with `new_day`, `parts`, `weekday`, `days_in`, `days_between`, `add_days` and `add_months`; times of day, with `new_time` and `parts_of_time`; `utc`, `moment_at` and `moment_of` between them and a `clock.moment`; `rfc3339`, `rfc3339_at`, `read_rfc3339`, `http_date` and `read_http_date`; zones, with `load_zone`, `read_zone`, `in_zone`, `short_name`, `moments` and `only`, see Dates below | A day is one number. To ask a zone takes a search in its list of changes |
 | `pattern` | Regular expressions: `new` and `new_within` make a `pattern`; `is_in`, `find`, `all_in` and `replaced` use it on a text; `part_of`, `place_of` and `count_parts` are for the parts of a match, and `quoted` makes a pattern of any text. See Patterns below | At most the text times the pattern, for one search |
-| `flags` | What a program is asked to do: a `program` with its `rows`, which are `yes`, `number`, `needed_number`, `choice`, `value`, `needed`, `maybe`, `some_of` and `at_least_one`; `read` the arguments, `tell` why the program stops, `wrong` for a mistake of its own; then `has`, `number`, `text`, `maybe` and `texts` by name. See Flags below | Looks through the rows for each argument and each question |
+| `flags` | What a program is asked to do: a `program` with its `rows`, which are `yes`, `number`, `needed_number`, `choice`, `value`, `needed`, `maybe`, `some_of` and `at_least_one`; `read` the arguments, `tell` why the program stops, `wrong` for a mistake of its own; then `has`, `number_of`, `text`, `maybe_text` and `texts` by name. See Flags below | Looks through the rows for each argument and each question |
 | `log` | A `logger` by `new(least, form)`, and `with_fields`; `say`, which writes a line, `line`, which gives it, and `is_on`; the fields `field`, `number`, `fraction` and `truth`, see Logs below | A line looks through the names in it for each of its fields. What a level costs that is off stands there too |
 | `lines` | A `reader` for lines out of parts, with a longest line that is always said: `new_reader`, `give`, `next`, then `text`, `raw` or `raw_with_end`, and `number`; `rest` and `skip` for what is not made of lines, see Lines below | Grows with the length, however it is cut. A reader keeps up to about twice the longest line, and the last part |
 | `csv` | Rows of a table out of parts: a `reader` by `new_reader(most, separator)`, `give` and `next`, then `count`, `field`, `fields` and `line`; `put` writes a row, and `is_separator` says what may stand between fields, see Tables as text below | Grows with the length. 30 MB took 75 ms, where Python's `csv`, written in C, took 340 |
@@ -2178,7 +2180,7 @@ fn finder() -> flags.program needs { alloc } {
 
 pub fn main(args: vec[string]) -> u8 needs { io.term, alloc } {
     let asked = flags.read(finder(), args) catch why { return flags.tell(why) }
-    term.print("{flags.text(asked, "TEXT")} in {len(flags.texts(asked, "PATH"))} places, {flags.number(asked, "jobs")} at once")
+    term.print("{flags.text(asked, "TEXT")} in {len(flags.texts(asked, "PATH"))} places, {flags.number_of(asked, "jobs")} at once")
     0
 }
 ```
