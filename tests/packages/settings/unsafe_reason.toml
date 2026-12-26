@@ -1,0 +1,7 @@
+# E0810 the reason is a text
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+unsafe = { "1.3.0" = true }

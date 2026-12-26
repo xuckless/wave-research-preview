@@ -1,10 +1,10 @@
 //! What a newer version of a dependency would change for this program, before anything is changed.
 
 use crate::context;
-use crate::deps::{Consent, Not, Own, listed, quoted, replaced, solve};
+use crate::deps::{Consent, Not, Own, listed, quoted, replaced, solve, with_row};
 use crate::diag::Diag;
 use crate::git::{self, Address};
-use crate::package::{Dep, Manifest, Version};
+use crate::package::{Manifest, Version};
 use crate::project::Project;
 use crate::promise::{self, Names, Promises, compare};
 use crate::source::Source;
@@ -23,25 +23,36 @@ pub enum Reach {
 /// `wave update NAME`, and with `--major`.
 pub fn update(name: &str, reach: Reach, consent: &Consent) -> Result<String, Not> {
     let own = Own::here()?;
-    let (dep, git, now) = locked(&own, name)?;
+    let InUse { git, now, label, needs: listed_needs } = in_use(&own, name)?;
     let all = git::versions(&git)?;
     let Some(next) = all.iter().copied().rfind(|v| reach == Reach::Major || v.line() == now.line()).filter(|v| *v > now) else {
         return Ok(format!("`{name}` {now} is the newest version{}", further(&all, now)));
     };
     let before = Project::with(own.draft(own.text().into())?, &own.store)?;
+    let at = |p: &Project| {
+        let direct = p.packages[0].uses.iter().find(|u| u.0 == name).map(|u| u.1);
+        direct.or_else(|| p.packages.iter().position(|p| p.label == label)).expect("it is in the program")
+    };
+    let needs = listed_needs.clone().unwrap_or_else(|| before.asks(at(&before)));
+    // One that another package brings along gets a row of its own, which asks for more.
+    let settings = |needs: &[String]| {
+        let row = row(name, &git, next, needs);
+        if listed_needs.is_some() { replaced(own.text(), name, &row) } else { with_row(own.text(), &row) }
+    };
     // What it asks for is known once all that it brings along is.
-    let settings = |needs: &[String]| replaced(own.text(), name, &row(dep, &git, next, needs));
-    let store = Store::new(solve(own.draft(settings(&dep.needs))?, &own.store)?);
-    let after = Project::with(own.draft(settings(&dep.needs))?, &store)?;
+    let store = Store::new(solve(own.draft(settings(&needs))?, &own.store)?);
+    let after = Project::with(own.draft(settings(&needs))?, &store)?;
 
-    let at = |p: &Project| p.packages[0].uses.iter().find(|u| u.0 == name).expect("it is a dependency").1;
     let mut out = format!("{name} {now} -> {next}\n");
-    let have = Consent { given: true, allowed: dep.needs.clone() };
+    let have = Consent { given: true, allowed: needs.clone() };
     let new = have.lacks(&after.asks(at(&after)));
-    let needs: Vec<String> = dep.needs.iter().chain(&new).cloned().collect();
+    let needs: Vec<String> = needs.iter().chain(&new).cloned().collect();
     // From here on as if they were allowed, to see what else there is.
     let after = Project::with(own.draft(settings(&needs))?, &store)?;
     out += &new.iter().map(|e| format!("  effects   {e} is new, and above the ceiling\n")).collect::<String>();
+    if listed_needs.is_none() {
+        out += "  it is brought along by another package, and gets a row of its own under `[deps]`\n";
+    }
     let old = tried(&before)?;
     out += &report(&before, at(&before), &after, at(&after), &old);
     // What it brings along changes with it.
@@ -79,21 +90,40 @@ pub fn update(name: &str, reach: Reach, consent: &Consent) -> Result<String, Not
     if consent.given { Err(Not::Said(out)) } else { Ok(out) }
 }
 
-/// The dependency with that name, where it is from and which version is in use.
-fn locked<'a>(own: &'a Own, name: &str) -> Result<(&'a Dep, Address, Version), String> {
+/// A package of the program that was fetched.
+struct InUse {
+    git: Address,
+    now: Version,
+    /// Its name in `wave.lock`.
+    label: String,
+    /// What its row under `[deps]` allows, if it has one.
+    needs: Option<Vec<String>>,
+}
+
+/// The package with that name, by its row under `[deps]`, or else by what is locked.
+fn in_use(own: &Own, name: &str) -> Result<InUse, String> {
     let Some(dep) = own.manifest.deps.iter().find(|d| d.name == name) else {
-        let along = own.store.locked.iter().any(|l| l.label.starts_with(&format!("{name}@")));
-        return Err(if along { format!("`{name}` is brought along by another dependency, which says the version. A row of its own under `[deps]` can ask for a higher one") } else { format!("there is no `{name}` under `[deps]`") });
+        let along: Vec<_> = own.store.locked.iter().filter(|l| l.label.starts_with(&format!("{name}@"))).collect();
+        return match along[..] {
+            [] => Err(format!("there is no `{name}` under `[deps]`")),
+            [l] => Ok(InUse { git: l.git.clone(), now: l.version, label: l.label.clone(), needs: None }),
+            _ => Err(format!("several packages called `{name}` are brought along by others, so a row of its own under `[deps]` has to say which one is meant")),
+        };
     };
     let (Some(git), Some(version), None) = (&dep.git, dep.version, &dep.path) else {
         return Err(format!("`{name}` is taken from its `path`, so whatever is there is used"));
     };
     let row = own.store.find(git, version).ok_or(format!("`{LOCK}` has no `{name}` yet; `wave update` brings it up to date"))?;
-    Ok((dep, git.clone(), row.version))
+    Ok(InUse { git: git.clone(), now: row.version, label: row.label.clone(), needs: Some(dep.needs.clone()) })
 }
 
-fn row(dep: &Dep, git: &Address, version: Version, needs: &[String]) -> String {
-    format!("{} = {{ git = \"{}\", version = \"{version}\", needs = {} }}", dep.name, git.text(), quoted(needs))
+fn row(name: &str, git: &Address, version: Version, needs: &[String]) -> String {
+    format!("{name} = {{ git = \"{}\", version = \"{version}\", needs = {} }}", git.text(), quoted(needs))
+}
+
+/// What a stranger wrote, as a part of one line.
+pub fn one_line(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(200).collect()
 }
 
 fn further(all: &[Version], now: Version) -> String {
@@ -207,10 +237,11 @@ fn implements(def: &str, name: &str) -> bool {
 /// `wave outdated`.
 pub fn outdated() -> Result<String, Not> {
     let own = Own::here()?;
-    let mut out = String::new();
+    let (mut out, mut harm) = (String::new(), false);
     for l in &own.store.locked {
         let all = git::versions(&l.git)?;
         let newest = all.iter().rfind(|v| v.line() == l.version.line()).filter(|v| **v > l.version);
+        let mut reason = None;
         let mut says = newest.map_or(String::new(), |v| format!(" -> {v}"));
         if let Some(v) = all.last().filter(|v| v.line() != l.version.line() && **v > l.version) {
             says += &format!("; {v} is of a later line");
@@ -218,14 +249,23 @@ pub fn outdated() -> Result<String, Not> {
         // Whoever withdraws a version says so in a later one.
         for version in newest.into_iter().chain(all.last()).filter(|v| **v > l.version) {
             let (_, folder) = store::fetch(&l.git, *version)?;
-            if Manifest::beside(&folder)?.and_then(|m| m.about).is_some_and(|a| a.withdrawn.contains(&l.version)) {
+            let told = Manifest::beside(&folder)?.and_then(|m| m.about).and_then(|a| a.withdrawn.into_iter().find(|w| w.0 == l.version));
+            if let Some((_, why)) = told {
                 says += "; WITHDRAWN by its author, so do not use it any longer";
+                if let Some(why) = &why {
+                    says += &format!(". It is UNSAFE: {}", one_line(why));
+                }
+                reason = why;
                 break;
             }
         }
+        store::learn(&l.git, l.version, reason.as_deref())?;
+        harm |= reason.is_some();
         if !says.is_empty() {
             out += &format!("{} {}{says}\n", l.label, l.version);
         }
     }
-    Ok(if out.is_empty() { "every dependency is the newest version there is".into() } else { out.trim_end().into() })
+    let out = if out.is_empty() { "every dependency is the newest version there is".into() } else { out.trim_end().to_string() };
+    // A job that runs at night has to notice.
+    if harm { Err(Not::Said(out)) } else { Ok(out) }
 }

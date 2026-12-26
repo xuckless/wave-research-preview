@@ -52,8 +52,8 @@ pub struct About {
     pub needs: Vec<String>,
     /// What others can import, as they write it. The front is among them.
     pub public: Vec<String>,
-    /// Versions that nobody should use any more.
-    pub withdrawn: Vec<Version>,
+    /// Versions that nobody should use any more, and why where somebody can be harmed by them.
+    pub withdrawn: Vec<(Version, Option<String>)>,
 }
 
 /// A row of `[deps]`.
@@ -174,11 +174,12 @@ fn about(s: &Section, folder: &Path, diags: &mut Vec<Diag>) -> Option<About> {
         }
     }
     let mut withdrawn = Vec::new();
-    for (text, at) in s.list("withdrawn").unwrap_or_default() {
+    let plain = s.list("withdrawn").unwrap_or_default().iter().map(|(text, at)| (text.as_str(), *at, None));
+    for (text, at, why) in plain.chain(s.reasons("unsafe").map(|(text, at, why)| (text, at, Some(why.to_string())))) {
         if Version::read(text).is_none_or(|v| v.to_string() != *text || Some(v) == read) {
-            diags.push(Diag::new("E0810", *at, format!("`{text}` is no other version of this package, such as \"1.4.2\"")));
+            diags.push(Diag::new("E0810", at, format!("`{text}` is no other version of this package, such as \"1.4.2\"")));
         }
-        withdrawn.extend(Version::read(text));
+        withdrawn.extend(Version::read(text).map(|v| (v, why)));
     }
     (diags.len() == before).then(|| About { name: name.unwrap().0.into(), version: read.unwrap(), needs, public, withdrawn })
 }
