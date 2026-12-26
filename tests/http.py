@@ -298,6 +298,31 @@ def many(server, rng, pool):
     return []
 
 
+def ends(server):
+    """It is asked to end: who has begun is answered, nobody new gets in, and who says nothing is waited for only so long."""
+    last = GET.replace(b"\r\n\r\n", b"\r\nConnection: close\r\n\r\n")
+    with server.connect() as busy, server.connect() as idle:
+        for c in (busy, idle):
+            c.sendall(GET)
+            assert c.recv(4096) == answers(GET)
+        busy.sendall(last[:20])
+        start = time.monotonic()
+        server.process.terminate()
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", server.port), PATIENCE).close()
+            except ConnectionRefusedError:
+                break
+            except ConnectionResetError:
+                pass  # it came just when the listener was closed
+            assert time.monotonic() < start + 3, "it still takes connections"
+            time.sleep(0.05)
+        busy.sendall(last[20:])
+        assert (got := read_on(busy)) == answers(last), got
+        assert idle.recv(1) == b"" and 4 < time.monotonic() - start < 9, "the silent one was not sent away in time"
+    assert (code := server.process.wait(PATIENCE)) == 0 and not server.said(), f"code {code}, {server.said()[:1500]}"
+
+
 # How the server is built, or nothing when it is interpreted.
 WAYS = {"machines": ["--sanitize"], "threads": ["--sanitize", "--threads"], "run": None}
 ATTACKS = [known, split, randomly, resets, slow, many, known]
@@ -323,6 +348,10 @@ def main():
             if server.process.poll() is not None or server.said():
                 wrong.append(f"the server ended or complained: {server.process.poll()} {server.said()[:1500]}")
             size = subprocess.run(["ps", "-o", "rss=", "-p", str(server.process.pid)], capture_output=True, text=True).stdout.strip()
+            try:
+                ends(server)
+            except (AssertionError, OSError, subprocess.TimeoutExpired) as why:
+                wrong.append(f"ends: {type(why).__name__} {why}")
             print(f"{way}: {server.opened} connections, {len(wrong)} wrong, {int(size or 0) // 1024} MiB at the end", *wrong[:5], sep="\n  ")
         finally:
             server.stop()
