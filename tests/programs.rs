@@ -569,7 +569,7 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("shop", &["facts", "shop.shuffle"], &[r#"{"trap": "index", "text": "swap(mut b, i, 0)", "nth": [1]}"#, r#"{"trap": "overlap", "text": "pair(mut b, i, 1)", "nth": [1]}"#]),
     ("shop", &["facts", "shop.steps"], &[r#"{"trap": "stack", "path": ["shop.steps"]}"#, r#""stack": {"why": "`steps` calls itself"}"#]),
     ("shop", &["facts", "shop.nested"], &[r#""stack": {"why": "copying, comparing"#]),
-    // Boxes in boxes are freed a few at a time, and so are lists in lists.
+    // Boxes in boxes are freed by a loop, and so are lists in lists.
     ("shop", &["facts", "shop.freed"], &[r#""stack": {"bytes": "#]),
     ("shop", &["facts", "shop.felled"], &[r#""stack": {"bytes": "#]),
     // Loops: one that becomes a call of the runtime, one that Clang widens, one it does not, and one in an `iter fn`.
@@ -1007,7 +1007,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/tasks/par_inner", &[], "120\n", 0),
     ("tests/tasks/par_files", &[], "7 of 7 have one\n", 0),
     ("tests/tasks/par_away", &[], "60 of 60\n", 0),
-    ("tests/tasks/par_across", &[], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\n", 0),
+    ("tests/tasks/par_across", &[], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\none of 6\none of 6\none of 6\none of 6\none of 6\none of 6\n", 0),
     ("tests/tasks/sorted", &[], "5 true\n399 true\n400 true\n3001 true\n", 0),
     ("examples/ledger/ledger", &[JOURNAL], "work      2100.00\nfood       -19.55\nbooks      -30.10\n          2050.35\n", 0),
     ("examples/ledger/ledger", &[JOURNAL, "food"], "2026-03-02      -12.50  lunch with Sam\n2026-03-04       -7.05\n                -19.55\n", 0),

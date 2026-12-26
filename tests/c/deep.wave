@@ -1,0 +1,113 @@
+// Freeing takes no memory: work that may use just as much as its values need still ends well when they are dropped.
+import isolate
+import map
+import pool
+import ringbuf
+import term
+
+interface weight { fn weigh(w: self) -> i64 needs {} }
+
+impl weight for nest {
+    fn weigh(w: nest) -> i64 needs {} { match w { end => 0, _ => 1 } }
+}
+
+// What holds itself in every way there is, with something in front and behind.
+type nest = enum {
+    end,
+    boxed(string, box[nest], i64),
+    either(box[nest], box[nest]),
+    list(vec[nest]),
+    names(map[string, nest]),
+    live(pool[nest]),
+    ring(ringbuf[nest]),
+    unknown(string, dyn[weight]),
+}
+
+type small = struct { list: vec[small] }
+
+fn one(inside: move nest, how: i64) -> nest needs { alloc } {
+    match how {
+        0 => boxed("a text in front, too long to lie in the value", box (move inside), how),
+        1 => either(box end, box (move inside)),
+        2 => {
+            // More rows than words that the way back takes, with this one in the middle.
+            var v: vec[nest] = [list([]), one(end, 0), one(end, 6)]
+            push(mut v, move inside)
+            push(mut v, list([end, boxed("behind", box end, 1)]))
+            list(move v)
+        },
+        3 => {
+            var m = map.new[string, nest]()
+            insert(mut m, "gone", end)
+            insert(mut m, "inside", move inside)
+            insert(mut m, "behind", list([end]))
+            _ = remove(mut m, "gone")
+            names(move m)
+        },
+        4 => {
+            var p = pool.new[nest]()
+            let gone = add(mut p, end)
+            _ = add(mut p, move inside)
+            _ = remove(mut p, gone)
+            live(move p)
+        },
+        5 => {
+            // The first lies at the end of the block, and those behind it at the start.
+            var r = ringbuf.new[nest](4)
+            push_front(mut r, list([end]))
+            push_back(mut r, move inside)
+            push_back(mut r, one(end, 1))
+            ring(move r)
+        },
+        _ => unknown("behind", dyn[weight](move inside)),
+    }
+}
+
+fn mixed(n: i64) -> nest needs { alloc } {
+    var inside = end
+    for i in 0..n { inside = one(move inside, (i * 5 + i / 7) % 7) }
+    inside
+}
+
+fn chain(n: i64) -> small needs { alloc } {
+    var inside = small(list: [])
+    for _ in 0..n { inside = small(list: [move inside]) }
+    inside
+}
+
+fn held(what: i64, n: i64, ends: bool) -> i64 needs { alloc } {
+    match what {
+        0 => {
+            let v = mixed(n)
+            assert ends
+            match v { end => 0, _ => 1 }
+        },
+        _ => {
+            let v = chain(n)
+            assert ends
+            len(v.list)
+        },
+    }
+}
+
+// The first argument is how deep.
+fn main(args: vec[string]) needs { alloc, io.clock, io.term } {
+    let deep = unwrap_or(parse_i64(args[1]), 0)
+    for what in 0..2 {
+        // The least that is enough to make it. Work with less ends with `too_much`, and with enough by the `assert`.
+        var few = 0
+        var enough = 1 << 13
+        while enough - few > 1 {
+            let half = (few + enough) / 2
+            _ = isolate.run(half << 16, sec(100), held, what, deep, false) catch e {
+                match e {
+                    trapped => { enough = half },
+                    too_much | too_late | no_place => { few = half },
+                }
+                0
+            }
+        }
+        let n = isolate.run(enough << 16, sec(100), held, what, deep, true) catch _ { -1 }
+        term.print("{what} is dropped in the memory that it has: {n}")
+    }
+}

@@ -110,10 +110,12 @@ fn waits_for_caller(n: i64, sends: bool) needs { par, suspend, alloc, io.clock, 
             await clock.sleep(ms(30))
             if sends { for i in 0..n { await give(tx, i) catch _ { } } }
         })
-        await par for _i in 0..n { match await recv(rx) {
-            some(x) => { _ = add(sum, x) },
-            none => { },
-        } }
+        await par for _i in 0..n {
+            match await recv(rx) {
+                some(x) => { _ = add(sum, x) },
+                none => { },
+            }
+        }
     }
     term.print("late {load(sum)}")
 }
@@ -144,7 +146,7 @@ fn busy(time: i64) needs { io.clock } {
     while clock.now() - start < time { }
 }
 
-// Each thread drops what lies boxes deep, and has room of its own for those that wait.
+// Each thread drops what lies boxes deep.
 type chain = struct { value: i64, next: option[box[chain]] }
 fn boxes(n: i64) needs { par, suspend, alloc, io.clock, io.term } {
     let sum = atomic.new(0)
@@ -155,6 +157,15 @@ fn boxes(n: i64) needs { par, suspend, alloc, io.clock, io.term } {
         _ = add(sum, c.value)
     }
     term.print("boxes {load(sum)}")
+}
+
+// Each thread has room of its own for the line it puts together. All print the same one, for their order is open.
+fn lines(n: i64) needs { par, suspend, alloc, io.clock, io.term } {
+    await par for _i in 0..n {
+        busy(1_000_000)
+        await clock.sleep(ms(1))
+        term.print("one of {n}")
+    }
 }
 
 fn one_traps(n: i64) needs { par, suspend, alloc, io.clock } {
@@ -176,6 +187,7 @@ fn main(args: vec[string]) needs { par, suspend, alloc, io } {
             await waits_for_caller(100, true)
             await called_off(40)
             await boxes(80)
+            await lines(6)
         },
     }
 }

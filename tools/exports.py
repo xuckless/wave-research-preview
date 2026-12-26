@@ -344,7 +344,7 @@ def changed(old, new): return lambda c: re.sub(old, new, c)
 MISTAKES = [
     ("a negative length is taken", {"spoil": changed(r"\w+_len < 0\)", "false)")}), ("a null pointer is taken", {"spoil": changed(r"if \(UNLIKELY\(!p\d\)\)", "if (false)")}),
     ("nobody looks at the place of the result", {"spoil": changed(r"if \(UNLIKELY\(!out\)\)", "if (false)")}), ("errors count from 0", {"spoil": changed(r"ret\.err\.tag \+ 1", "ret.err.tag")}),
-    ("what a box holds is not dropped", {"spoil": changed(r"(static void wave_drop_box\(void \*p[^{]*\{)", r"\1 return;")}), ("a number is another one", {"expect": changed(r"SAME\((g\d+),", r"SAME(\1 + 1,")}),
+    ("what a box holds is not dropped", {"spoil": changed(r"(static void wave_drop_deep\([^{]*\{)", r"\1 return;")}), ("a number is another one", {"expect": changed(r"SAME\((g\d+),", r"SAME(\1 + 1,")}),
 ]
 
 

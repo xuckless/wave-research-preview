@@ -647,8 +647,8 @@ impl Measured {
     }
 }
 
-/// What the runtime frees values with that may nest.
-const QUEUES: &[&str] = &["wave_drop_box", "wave_drop_held"];
+/// How the name begins of what tells `wave_drop_deep` how to look through a kind of block.
+const KIND: &str = "kind$";
 
 /// Who calls whom in what Clang left, by C name.
 #[derive(Default)]
@@ -657,8 +657,8 @@ struct Calls {
     direct: HashMap<String, Vec<String>>,
     /// Functions whose address is passed on, and which may be called from there.
     lent: HashMap<String, Vec<String>>,
-    /// Those that free what a box or a list holds. Only `emit::NEAR` run inside each other, however deep the boxes nest.
-    queued: HashMap<String, Vec<String>>,
+    /// Those that look through a block that is freed. A loop calls them, never one inside another.
+    looks: Vec<String>,
 }
 
 impl Calls {
@@ -676,10 +676,12 @@ impl Calls {
             if l.starts_with("define") || l.starts_with(['!', '}']) {
                 continue;
             }
-            let queues = QUEUES.iter().any(|q| l.contains(&format!("@{q}(")));
             for (name, called) in names {
-                let kind = if called { &mut out.direct } else if queues { &mut out.queued } else { &mut out.lent };
-                let to = kind.entry(inside.clone()).or_default();
+                if name.starts_with(KIND) {
+                    continue;
+                }
+                let kind = if called { &mut out.direct } else { &mut out.lent };
+                let to = if inside.starts_with(KIND) { &mut out.looks } else { kind.entry(inside.clone()).or_default() };
                 if !to.contains(&name) {
                     to.push(name);
                 }
@@ -690,14 +692,12 @@ impl Calls {
 
     /// An upper bound for the stack under any of `copies`, without what the C library uses.
     fn deepest(&self, copies: &[String]) -> Result<u64, String> {
-        let (mut known, mut freed) = (HashMap::new(), 0);
-        for name in copies.iter().chain(self.queued.values().flatten()) {
+        let mut known = HashMap::new();
+        for name in copies.iter().chain(&self.looks) {
             self.under(name, &mut known, &mut vec![])?;
         }
-        for name in self.queued.values().flatten() {
-            freed = freed.max(known[name] + QUEUES.iter().filter_map(|q| self.frames.get(*q)).max().unwrap_or(&0));
-        }
-        Ok(copies.iter().map(|c| known[c]).max().unwrap_or(0) + freed * emit::NEAR)
+        let most = |names: &[String]| names.iter().map(|n| known[n]).max().unwrap_or(0);
+        Ok(most(copies) + most(&self.looks))
     }
 
     fn under<'c>(&'c self, name: &'c str, known: &mut HashMap<String, u64>, open: &mut Vec<&'c str>) -> Result<u64, String> {

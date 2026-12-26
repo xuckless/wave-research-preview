@@ -310,58 +310,107 @@ static void wave_append(wave_list *v, const void *from, int64_t count, size_t si
 /// Drops what owns nothing, where a function is asked for.
 static void wave_nothing(void *p) { (void)p; }
 
-/// Boxes, lists, maps and pools of a type that holds itself are dropped where they are found, up to NEAR of them inside
-/// each other. Deeper ones wait here, so that a long chain is freed by a loop.
-enum { NEAR = 16 };
-typedef struct { void *p; void (*drop)(void *); size_t size; } wave_dropped;
-static WAVE_OWN struct wave_drops { wave_dropped *data; int64_t len, cap, depth; } wave_drops;
+// What may nest is freed by a loop, which takes neither a stack nor memory, however deep it goes. A block is looked through
+// once: what is in it and cannot nest is dropped, and for each block that hangs in it a row is written to its start, over
+// what was looked at already. A row is never longer than the box, list, map, pool or `dyn` that it is for, so it never
+// reaches what still counts. Then the loop goes into the blocks of the rows, one after the other. The way back is written
+// over the row for the block that it goes into.
 
-__attribute__((noinline)) static void wave_drop_later(void *p, void (*drop)(void *), size_t size) {
-  if (wave_drops.len == wave_drops.cap) {
-    int64_t cap = wave_drops.cap ? wave_drops.cap * 2 : 16;
-    wave_drops.data = wave_drops.cap ? wave_resize(wave_drops.data, wave_drops.cap, cap, sizeof(wave_dropped)) : wave_alloc(cap, sizeof(wave_dropped));
-    wave_drops.cap = cap;
-  }
-  wave_drops.data[wave_drops.len++] = (wave_dropped){p, drop, size};
-}
-/// Only the outermost one looks for those that wait, and dropping one of them may bring more.
-static inline void wave_drop_waiting(void) {
-  while (UNLIKELY(wave_drops.len > 0) && wave_drops.depth == 1) {
-    wave_dropped next = wave_drops.data[--wave_drops.len];
-    next.drop(next.p);
-    wave_free(next.p, 1, next.size);
-  }
-  wave_drops.depth--;
-#ifdef WAVE_LIBRARY
-  // Nothing tells that this thread ends.
-  if (UNLIKELY(wave_drops.cap) && !wave_drops.depth) wave_free(wave_drops.data, wave_drops.cap, sizeof(wave_dropped)), wave_drops.cap = 0;
+/// How the blocks of one kind are looked through: it writes the rows and gives the place behind them.
+typedef uint64_t *wave_sift(void *data, int64_t len, uint64_t *found);
+/// How many words a row has. The last one holds this too, in its two lowest bits. For a `dyn` it points to the table that
+/// says the rest, and for all that have a length it is how many elements the block has room for.
+enum { BOX_ROW = 1, DYN_ROW, LIST_ROW };
+typedef struct { wave_sift *look; size_t size; int64_t words; } wave_kind;
+typedef struct { size_t size; wave_sift *look; } wave_dyn_kind;
+/// The linker puts all of them together, so that the lowest bits of an address tell which one it is. They stand above the
+/// 48 bits that an address has, and the three below it are free too.
+#ifdef __APPLE__
+#define WAVE_KIND __attribute__((section("__DATA,wave_kinds"), aligned(32), no_sanitize("address")))
+#else
+#define WAVE_KIND __attribute__((section("wave_kinds"), aligned(32), no_sanitize("address")))
 #endif
+static WAVE_KIND wave_kind wave_any_kind = {NULL, 0, DYN_ROW};
+enum { LAST_ROW = 4 };
+#define WAVE_ADDRESS(word) ((void *)(uintptr_t)((word) & 0xFFFFFFFFFFF8))
+static inline uint64_t wave_kind_bits(const wave_kind *k) { return (uint64_t)((uintptr_t)k >> 5) << 48; }
+static inline const wave_kind *wave_kind_of(uint64_t word) {
+  uintptr_t near = (uintptr_t)&wave_any_kind;
+  return (const wave_kind *)(near + (uintptr_t)((int64_t)(int16_t)((uint16_t)(word >> 48) - (uint16_t)(near >> 5)) * 32));
 }
-static inline void wave_drop_deeper(void) {
-  wave_drops.depth++;
+static inline uint64_t wave_row(const wave_kind *k, const void *p) {
+  // A program with more than 32,768 of them would need another way.
+  if (UNLIKELY(wave_kind_of(wave_kind_bits(k)) != k)) wave_trap(0, "this program has too many types that nest");
 #ifdef WAVE_CHECKED
-  if (wave_drops.depth > NEAR) wave_trap(0, "a mistake in `wave`: values are dropped too deep");
+  if ((uintptr_t)p & ~(uintptr_t)0xFFFFFFFFFFF8) wave_trap(0, "a mistake in `wave`: an address does not fit into a row");
 #endif
+  return (uintptr_t)p | wave_kind_bits(k);
 }
-/// `used`, or Clang makes a copy of it for each `drop`, and `wave facts` could not tell how deep they go.
-__attribute__((noinline, used)) static void wave_drop_box(void *p, void (*drop)(void *), size_t size) {
-  if (!p) return;
-  if (UNLIKELY(wave_drops.depth == NEAR)) return wave_drop_later(p, drop, size);
-  wave_drop_deeper();
-  drop(p);
-  wave_put_back(p, size);
-  wave_drop_waiting();
+static inline uint64_t *wave_found_box(uint64_t *found, const wave_kind *k, const void *p) {
+  *found = wave_row(k, p) | BOX_ROW;
+  return found + BOX_ROW;
 }
-/// The same for a list, a map or a pool. It lies in its owner, which is gone when it is its turn, so it moves to wait.
-__attribute__((noinline, used)) static void wave_drop_held(void *x, void (*drop)(void *), size_t size) {
-  if (UNLIKELY(wave_drops.depth == NEAR)) {
-    void *p = wave_alloc(1, size);
-    memcpy(p, x, size);
-    return wave_drop_later(p, drop, size);
+static inline uint64_t *wave_found_dyn(uint64_t *found, const void *self, const void *of) {
+  found[0] = wave_row(&wave_any_kind, self), found[1] = (uintptr_t)of | DYN_ROW;
+  return found + DYN_ROW;
+}
+static inline uint64_t *wave_found_list(uint64_t *found, const wave_kind *k, const void *data, int64_t len, int64_t cap) {
+  found[0] = wave_row(k, data), found[1] = (uint64_t)len, found[2] = (uint64_t)cap << 2 | LIST_ROW;
+  return found + LIST_ROW;
+}
+
+/// Where the row ends whose block the loop went into.
+static inline const uint64_t *wave_behind_row(const uint64_t *in) { return in + (in[0] & 3 ? in[0] & 3 : in[1]); }
+/// Frees a block, whose row ends before `row_end`. That of a box says nothing more, and nobody asks for its end.
+static inline void wave_free_found(const wave_kind *kind, void *data, const uint64_t *row_end) {
+  size_t bytes = kind->size;
+  if (kind->words != BOX_ROW) bytes = kind->words == DYN_ROW ? ((const wave_dyn_kind *)WAVE_ADDRESS(row_end[-1]))->size : bytes * (size_t)(row_end[-1] >> 2);
+  wave_put_back(data, bytes);
+}
+/// Frees the block of the only row in `own`, and all that hangs in it.
+///
+/// The first word of a block that was left has where it hangs, its kind, whether its last row was reached, and which word
+/// is behind that row. This is 1 or 2, or else the second word says it, which then belongs to no row any more.
+__attribute__((noinline)) static void wave_drop_deep(uint64_t *own) {
+  uint64_t *in = own, back = 0, row = own[0] | LAST_ROW;
+  const wave_kind *around = NULL;
+  int64_t at = 0;
+  while (true) {
+    const wave_kind *kind = wave_kind_of(row);
+    uint64_t *data = WAVE_ADDRESS(row);
+    bool last = row & LAST_ROW;
+    at += kind->words;
+    wave_sift *look = kind->look;
+    int64_t len = 1;
+    if (kind->words == LIST_ROW) len = (int64_t)in[at - 2];
+    else if (kind->words == DYN_ROW) look = ((const wave_dyn_kind *)WAVE_ADDRESS(in[at - 1]))->look;
+    uint64_t *end = look(data, len, data);
+    if (end != data) {
+      if (at == BOX_ROW && last && in != own) {
+        // Nothing is left here, and a box needs no row to be freed, so it takes the place of this block. A chain is freed
+        // from its beginning on.
+        wave_free_found(around, in, around->words == BOX_ROW ? NULL : wave_behind_row(WAVE_ADDRESS(back)));
+      } else {
+        if (at > 2) in[1] = (uint64_t)at;
+        in[0] = back | (last ? LAST_ROW : 0) | (uint64_t)(at > 2 ? 0 : at);
+        back = (uintptr_t)in;
+      }
+      back = (uintptr_t)WAVE_ADDRESS(back) | wave_kind_bits(kind);
+      in = data, around = kind, at = 0;
+      if (end == data + 1) row = data[0] | LAST_ROW;
+      else end[-(int64_t)(end[-1] & 3)] |= LAST_ROW, row = data[0];
+      continue;
+    }
+    while (true) {
+      wave_free_found(kind, data, in + at);
+      if (!last) break;
+      if (in == own) return;
+      kind = around, data = in, in = WAVE_ADDRESS(back);
+      back = in[0] & ~(uint64_t)7, last = in[0] & LAST_ROW, at = wave_behind_row(in) - in;
+      around = wave_kind_of(back);
+    }
+    row = in[at];
   }
-  wave_drop_deeper();
-  drop(x);
-  wave_drop_waiting();
 }
 
 #define WAVE_LEAST(a, b) ((a) < (b) ? (a) : (b))
@@ -619,6 +668,12 @@ static inline void index_natural(int64_t i, int64_t len, wave_at at) {
 /// Where the element with `i` before it is in a `ringbuf`: from `first` on, and from the start again after the last place.
 #define RING(R, I) ring_place((R).first, (R).cap, I)
 static inline int64_t ring_place(int64_t first, int64_t cap, int64_t i) { return i < cap - first ? first + i : i - (cap - first); }
+/// Moves what lies behind the free places of a `ringbuf` in front of them, and so the last elements before the first ones.
+/// Only for one that is dropped, where nobody asks for the order any more.
+#define WAVE_FROM_START(R) do { \
+    int64_t behind = (R)->cap - (R)->first, moved = (R)->len < behind ? (R)->len : behind; \
+    if ((R)->first) memmove((R)->data + ((R)->len - moved), (R)->data + (R)->first, (size_t)moved * sizeof *(R)->data); \
+  } while (0)
 /// At the start of a turn, for a number that `behind` in emit.rs has shown to lie from `start` to `i`, the loop's own: it is
 /// below `end` too. Then Clang drops the same checks for it. A tested build looks.
 static inline void wave_behind(int64_t n, int64_t start, int64_t i, int64_t end, wave_at at) {
@@ -1491,17 +1546,11 @@ enum { LONG_LINE = 0 };
 #else
 enum { LONG_LINE = 1 << 16 };
 #endif
-static void wave_line_over(void) { string_drop(&wave_printed), wave_printed = string_empty; }
-/// Frees what a thread keeps for itself: the room for its lines, and that for its boxes which wait to be dropped.
-static void wave_thread_over(void) {
-  wave_line_over();
-  if (wave_drops.cap) wave_free(wave_drops.data, wave_drops.cap, sizeof(wave_dropped));
-  wave_drops.cap = 0;
-}
+/// Frees what a thread keeps for itself.
+static void wave_thread_over(void) { string_drop(&wave_printed), wave_printed = string_empty; }
 #ifdef WAVE_SURVIVES
-/// What the thread was about to drop or to print is lost with the rest.
+/// What the thread was about to print is lost with the rest.
 COLD static void wave_goes_back(void) {
-  wave_drops.len = wave_drops.depth = 0;
   wave_thread_over();
   _longjmp(wave_way_back->at, 1);
 }
@@ -1531,7 +1580,7 @@ static void term_print_line(void) {
   if (UNLIKELY(fwrite(wave_printed.data, 1, (size_t)wave_printed.len, stdout) < (size_t)wave_printed.len)) wave_lose();
 #endif
   wave_printed.len = 0;
-  if (wave_printed.cap > LONG_LINE) wave_line_over();
+  if (wave_printed.cap > LONG_LINE) wave_thread_over();
 }
 static void term_print_error(str s) {
   WAVE_HEARD;

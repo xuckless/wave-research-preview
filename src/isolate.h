@@ -1,8 +1,7 @@
 // How a program goes into an isolate and out again, copied behind the rest of the runtime. The memory of one is in alloc.h.
 //
 // `Emit::isolated` writes the function that calls this. A trap jumps back into it, so it must not have returned, and whatever
-// a thread keeps for itself between two calls must be from outside: `wave_drops` and `wave_printed` are changed for others
-// meanwhile. No code of the runtime traps while it holds a lock.
+// a thread keeps for itself between two calls must be from outside: `wave_printed` is changed for another meanwhile. No code of the runtime traps while it holds a lock.
 #include <pthread.h>
 
 // ---- time
@@ -205,7 +204,6 @@ WAVE_SELDOM static void wave_deep_or_late(wave_deep depth, const char *name, wav
 typedef struct {
   wave_isolate own;
   int64_t due; // of those around it
-  struct wave_drops drops;
   string printed;
 #ifndef WAVE_CHECKED
   wave_shelves shelves, *before;
@@ -229,7 +227,6 @@ static void wave_isolate_in(wave_work *w, int64_t most, int64_t within) {
   own->outer = wave_in, own->most = ((size_t)most + 0xFFFF) & ~(size_t)0xFFFF, own->used = 0;
   own->held.prev = own->held.next = &own->held;
   own->slabs = NULL, own->foreign = NULL, own->why = 0;
-  w->drops = wave_drops, wave_drops = (struct wave_drops){0};
   w->printed = wave_printed, wave_printed = string_empty;
 #ifdef WAVE_CHECKED
   wave_cut_next();
@@ -243,7 +240,6 @@ static void wave_isolate_in(wave_work *w, int64_t most, int64_t within) {
 static void wave_isolate_out(wave_work *w) {
   atomic_store_explicit(&wave_mine_watched->due, w->due, memory_order_relaxed);
   wave_in = w->own.outer;
-  wave_drops = w->drops;
   wave_printed = w->printed;
 #ifndef WAVE_CHECKED
   wave_mine = w->before;

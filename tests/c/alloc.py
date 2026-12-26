@@ -123,7 +123,7 @@ def wrong_sizes(c):
     """The program once for each thing that frees something, which says twice the size there."""
     seen = set()
     c = re.sub(r"wave_free\(ROOM\(([^()]*)\)\)", r"wave_free((\1).data, (\1).cap, sizeof *(\1).data)", c)
-    for call in re.finditer(r"\b(?:wave_free|wave_drop_box)(?=\()", c):
+    for call in re.finditer(r"\b(?:wave_free|wave_found_list)(?=\()", c):
         at, deep, last = call.end(), 0, 0
         while True:
             deep += {"(": 1, ")": -1}.get(c[at], 0)
@@ -132,9 +132,10 @@ def wrong_sizes(c):
             at += 1
         said = c[call.start():at + 1]
         # Where it is defined, and what only a `test` has.
-        if said.startswith(("wave_free(void", "wave_drop_box(void", "wave_free(f,")) or said in seen: continue
+        if said.startswith(("wave_free(void", "wave_found_list(uint64_t", "wave_free(f,")) or said in seen: continue
         seen.add(said)
         yield f"twice the size in {said}", c.replace(said, f"{c[call.start():last]} 2 * ({c[last:at]}))")
+    for row in set(re.findall(r"WAVE_KIND wave_kind kind\S+ = .*", c)): yield f"twice the size in {row}", c.replace(row, row.replace("sizeof", "2 * sizeof"))
 
 
 def main():
@@ -149,6 +150,13 @@ def main():
             (headers / header).write_text(changed(right, was, now))
             if not wrong(build(room, how, headers), ISOLATES if how in IN else ROWS): notices.append(f"not noticed: {what}")
             (headers / header).write_text(right)
+        # What nests a million deep is freed. With a sanitizer, which has memory of its own, it is less.
+        for how, deep in ((), 1_000_000), (("--sanitize",), 50_000):
+            code, said = run([WAVE, "build", HERE / "deep.wave", *how, "-o", room / "deep"])
+            if code: sys.exit(said)
+            code, said = run([room / "deep", deep])
+            told = [l for l in said.splitlines() if "is dropped in the memory that it has: " in l]
+            if code or len(told) != 2 or any(l.endswith("-1") for l in told): notices.append(f"deep.wave: exit {code}, {said[-1500:]}")
         lines, memory = emitted(room, HERE / "lines.wave"), emitted(room, HERE.parent / "run/memory.wave")
         sizes = list(wrong_sizes(memory))
         planted = [("", lines), ("", memory), *((what, changed(lines, was, now)) for what, was, now in IN_A_PROGRAM), *sizes]

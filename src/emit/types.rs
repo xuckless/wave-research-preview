@@ -14,6 +14,10 @@ const NAMED: &[(&str, &str)] = &[
     ("c_long", "c_long"), ("c_ulong", "c_ulong"), ("c_longlong", "c_longlong"), ("c_ulonglong", "c_ulonglong"), ("c_size", "c_size"),
 ];
 
+/// Frees what a map and a pool have beside their elements.
+const FREE_PLACES: &str = "wave_free(x->places, 2 * x->cap, sizeof *x->places)";
+const FREE_SLOTS: &str = "if (x->free.cap) wave_free(x->free.data, x->free.cap, sizeof *x->free.data);";
+
 /// What takes part in a channel, and how it stops doing so.
 const ENDS: &[(&str, &str)] = &[("channel.sender", "wave_sender_drop(*x);"), ("channel.receiver", "wave_receiver_drop(*x);"), ("channel.slot", "wave_slot_drop(x);")];
 
@@ -79,6 +83,8 @@ enum Shape {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Glue {
     Drop,
+    /// Drops what cannot nest in a value, and writes rows for the blocks that hang in it, see `wave_drop_deep`.
+    Find,
     /// Gives the senders in a value to a task.
     Hold,
     Copy,
@@ -355,7 +361,7 @@ impl<'a> Emit<'a> {
                     let (ret, params) = self.fn_parts(&f);
                     rows.push_str(&format!(" {ret} (*m_{method}[2])({params});"));
                 }
-                format!("struct {name}_table {{ size_t size; void (*drop)(void *); void *(*copy)(const void *);{rows} }};\nstruct {name} {{ void *self; const struct {name}_table *of; }};\n")
+                format!("struct {name}_table {{ size_t size; wave_sift *look; void *(*copy)(const void *);{rows} }};\nstruct {name} {{ void *self; const struct {name}_table *of; }};\n")
             }
         })
     }
@@ -430,6 +436,7 @@ impl<'a> Emit<'a> {
     fn write_glue(&mut self, what: Glue, ty: &Ty, c: &str, name: &str) {
         let head = match what {
             Glue::Drop => format!("static void {name}(void *at)"),
+            Glue::Find => format!("static uint64_t *{name}({c} *x, uint64_t *found)"),
             Glue::Hold => format!("static void {name}(void *at, uint64_t who)"),
             Glue::Copy => format!("static {c} {name}(const {c} *x)"),
             Glue::Eq => format!("static bool {name}(const {c} *x, const {c} *y)"),
@@ -438,15 +445,8 @@ impl<'a> Emit<'a> {
             Glue::Hash => format!("static uint64_t {name}(uint64_t h, const {c} *x)"),
         };
         let body = match what {
-            Glue::Drop => match self.shape(ty) {
-                // Lists in lists are freed as boxes in boxes are, without a stack as deep as they nest.
-                Shape::List(held, Kept::Grows | Kept::Fixed | Kept::Round) | Shape::Map(_, held) | Shape::Pool(held) if self.reaches(&held, &|t| *t == held, &mut vec![]) => {
-                    let (inside, body) = (format!("{name}$inside"), self.drop_body(ty));
-                    self.function(&inside, &format!("static void {inside}(void *at)"), &format!("{c} *x = at; {body}\n"));
-                    format!("{c} *x = at; if (x->cap) wave_drop_held(x, {inside}, sizeof *x);")
-                }
-                _ => format!("{c} *x = at; {}", self.drop_body(ty)),
-            },
+            Glue::Drop => format!("{c} *x = at; {}", self.drop_body(ty)),
+            Glue::Find => self.find_body(ty) + "\nreturn found;",
             Glue::Hold => format!("{c} *x = at; {}", self.hold_body(ty)),
             Glue::Copy => self.copy_body(ty, c),
             Glue::Eq => self.eq_body(ty),
@@ -454,7 +454,10 @@ impl<'a> Emit<'a> {
             Glue::Show => self.show_body(ty, Shown::Parts),
             Glue::Hash => self.hash_body(ty),
         };
-        let down = self.goes_down(ty);
+        let down = match what {
+            Glue::Drop | Glue::Find => "",
+            Glue::Hold | Glue::Copy | Glue::Eq | Glue::Order | Glue::Show | Glue::Hash => self.goes_down(ty),
+        };
         self.function(name, &head, &format!("{down}{body}\n"));
     }
 
@@ -508,8 +511,18 @@ impl<'a> Emit<'a> {
         if arms.is_empty() { arms } else { format!("switch ({tag}) {{ {arms}}}") }
     }
 
+    /// Whether something in a value of this type may lie in itself, at any depth, so that a loop has to free it.
+    fn nests(&self, ty: &Ty) -> bool {
+        let mut under = vec![ty.clone()];
+        self.reaches(ty, &|_| false, &mut under);
+        under.iter().any(|t| matches!(self.shape(t), Shape::Dyn(_)) || self.reaches(t, &|p| p == t, &mut vec![]))
+    }
+
     fn drop_body(&mut self, ty: &Ty) -> String {
         match self.shape(ty) {
+            Shape::Box(_) | Shape::Map(..) | Shape::Pool(_) | Shape::List(_, Kept::Grows | Kept::Fixed | Kept::Round) | Shape::Dyn(_) if self.nests(ty) => {
+                format!("uint64_t own[LIST_ROW]; if ({}(x, own) != own) wave_drop_deep(own);", self.glue(Glue::Find, ty))
+            }
             Shape::Text => "string_drop(x);".into(),
             Shape::List(_, Kept::Shared) => "if (x->copies && !COUNT_DOWN(x->copies)) wave_free(x->copies, 8 + x->len, 1);".into(),
             Shape::List(elem, kept) => {
@@ -517,31 +530,90 @@ impl<'a> Emit<'a> {
                 let each = if each.is_empty() { each } else { format!("for (int64_t i = 0; i < x->len; i++) {each} ") };
                 format!("{each}if (x->cap) wave_free(ROOM(*x));")
             }
-            Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.drop_of(&elem, "x->at[i]")),
-            Shape::Struct(fields) => fields.iter().map(|(n, t)| self.drop_of(t, &format!("x->f_{n}"))).collect(),
-            Shape::Enum(variants) => Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| tys.iter().enumerate().map(|(k, t)| self.drop_of(t, &format!("x->as.v{i}._{k}"))).collect()),
-            Shape::OneOf(tys) => {
-                let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
-                Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| self.drop_of(&tys[0], &format!("x->as.e{i}")))
-            }
-            Shape::Box(inner) if self.reaches(&inner, &|t| *t == inner, &mut vec![]) => format!("wave_drop_box(*x, {}, sizeof **x);", self.glue(Glue::Drop, &inner)),
+            Shape::Array(..) | Shape::Struct(_) | Shape::Enum(_) | Shape::OneOf(_) => self.each_part(ty, Self::drop_of),
             Shape::Box(inner) => {
                 let inside = self.drop_of(&inner, "**x");
                 format!("if (*x) {{ {inside} wave_free(*x, 1, sizeof **x); }}")
             }
-            // It may hold anything, also another one of these.
-            Shape::Dyn(_) => "if (x->self) wave_drop_box(x->self, x->of->drop, x->of->size);".into(),
             Shape::End(drop) => drop.into(),
             Shape::Map(k, v) => {
                 let each = self.drop_of(&k, "x->data[i].key") + &self.drop_of(&v, "x->data[i].value");
-                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(ROOM(*x)), wave_free(x->places, 2 * x->cap, sizeof *x->places);")
+                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(ROOM(*x)), {FREE_PLACES};")
             }
             Shape::Pool(elem) => {
                 let each = self.drop_of(&elem, "x->data[i].value");
-                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(ROOM(*x)); if (x->free.cap) wave_free(x->free.data, x->free.cap, sizeof *x->free.data);")
+                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(ROOM(*x)); {FREE_SLOTS}")
             }
+            Shape::Dyn(_) => unreachable!("anything may be in it, also another one"),
             Shape::Scalar | Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) => unreachable!("nothing to drop"),
         }
+    }
+
+    /// What `one` writes for each part that lies in the value itself, in the order in which they lie there.
+    fn each_part(&mut self, ty: &Ty, one: fn(&mut Self, &Ty, &str) -> String) -> String {
+        match self.shape(ty) {
+            Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {{ {} }}", one(self, &elem, "x->at[i]")),
+            Shape::Struct(fields) => fields.iter().map(|(n, t)| one(self, t, &format!("x->f_{n}"))).collect(),
+            Shape::Enum(variants) => Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| tys.iter().enumerate().map(|(k, t)| one(self, t, &format!("x->as.v{i}._{k}"))).collect()),
+            Shape::OneOf(tys) => {
+                let variants: Vec<_> = tys.iter().map(|t| (String::new(), vec![t.clone()])).collect();
+                Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| one(self, &tys[0], &format!("x->as.e{i}")))
+            }
+            Shape::Text | Shape::List(..) | Shape::Box(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Dyn(_) | Shape::End(_) | Shape::Scalar | Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_)
+            | Shape::Chunks(_) | Shape::Fn(_) => unreachable!("not made of parts"),
+        }
+    }
+
+    /// A statement that drops what `place` holds but for the blocks that may nest, which get rows.
+    fn find_of(&mut self, ty: &Ty, place: &str) -> String {
+        if self.nests(ty) { format!("found = {}(&{place}, found);", self.glue(Glue::Find, ty)) } else { self.drop_of(ty, place) }
+    }
+
+    /// A row may be written over `x` itself, so everything is read before.
+    fn find_body(&mut self, ty: &Ty) -> String {
+        match self.shape(ty) {
+            Shape::Array(..) | Shape::Struct(_) | Shape::Enum(_) | Shape::OneOf(_) => self.each_part(ty, Self::find_of),
+            Shape::Dyn(_) => "if (x->self) found = wave_found_dyn(found, x->self, x->of);".into(),
+            Shape::Box(inner) => {
+                let c = self.c(&inner);
+                let kind = self.kind_of_block(&c, "BOX_ROW", |cx| cx.find_of(&inner, "x[i]"));
+                format!("if (*x) found = wave_found_box(found, &{kind}, *x);")
+            }
+            Shape::List(elem, kept) => {
+                let c = self.c(&elem);
+                let kind = self.kind_of_block(&c, "LIST_ROW", |cx| cx.find_of(&elem, "x[i]"));
+                format!("if (x->cap) {{ {}found = wave_found_list(found, &{kind}, x->data, x->len, x->cap); }}", if kept == Kept::Round { "WAVE_FROM_START(x); " } else { "" })
+            }
+            Shape::Map(k, v) => {
+                let c = format!("{}_entry", self.c(ty));
+                let kind = self.kind_of_block(&c, "LIST_ROW", |cx| format!("if (x[i].live) {{ {}{} }}", cx.find_of(&k, "x[i].key"), cx.find_of(&v, "x[i].value")));
+                format!("if (x->cap) {{ {FREE_PLACES}; found = wave_found_list(found, &{kind}, x->data, x->len, x->cap); }}")
+            }
+            Shape::Pool(elem) => {
+                let c = format!("{}_slot", self.c(ty));
+                let kind = self.kind_of_block(&c, "LIST_ROW", |cx| format!("if (x[i].live) {{ {} }}", cx.find_of(&elem, "x[i].value")));
+                format!("{FREE_SLOTS} if (x->cap) found = wave_found_list(found, &{kind}, x->data, x->len, x->cap);")
+            }
+            Shape::Text | Shape::End(_) | Shape::Scalar | Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) => unreachable!("it cannot nest"),
+        }
+    }
+
+    /// What `wave_drop_deep` has to know of the blocks with elements of the C type `c`. `each` drops the one at `x[i]`.
+    fn kind_of_block(&mut self, c: &str, row: &str, each: impl FnOnce(&mut Self) -> String) -> String {
+        let (look, name) = (self.looks_through(c, each), known("kind", &format!("{row} {c}")));
+        self.data(&name, format!("static WAVE_KIND wave_kind {name} = {{{look}, sizeof({c}), {row}}};\n"));
+        name
+    }
+
+    fn looks_through(&mut self, c: &str, each: impl FnOnce(&mut Self) -> String) -> String {
+        let name = known("look", c);
+        if self.glued.insert(name.clone()) {
+            self.writing(&name, None, |cx| {
+                let each = each(cx);
+                cx.function(&name, &format!("static uint64_t *{name}(void *data, int64_t len, uint64_t *found)"), &format!("{c} *x = data; (void)x;\nfor (int64_t i = 0; i < len; i++) {{ {each} }}\nreturn found;\n"));
+            });
+        }
+        name
     }
 
     /// A copy of the value at the pointer `from`.
@@ -840,8 +912,8 @@ impl<'a> Emit<'a> {
         let (d, c, copy) = (self.c(dynamic), self.c(ty), known("copy", &format!("copy {ty:?}")));
         let one = self.copy_of(ty, &format!("(const {c} *)x"));
         self.function(&copy, &format!("static void *{copy}(const void *x)"), &format!("{c} *y = wave_alloc(1, sizeof *y);\n*y = {one};\nreturn y;\n"));
-        let drop = if self.needs_drop(ty) { self.glue(Glue::Drop, ty) } else { "wave_nothing".into() };
-        let mut row = format!("sizeof({c}), {drop}, {copy}");
+        let look = self.looks_through(&c, |cx| cx.find_of(ty, "x[i]"));
+        let mut row = format!("sizeof({c}), {look}, {copy}");
         // The function that first needs the table may be one where contracts rest.
         let rests = std::mem::take(&mut self.bare);
         for (sig, (method, to)) in self.w.interfaces[&interface].clone().iter().zip(self.slots(&interface)) {
