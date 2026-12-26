@@ -1,0 +1,18 @@
+// E0715 the function is outside of the isolate in `outer` and inside of the one in `f`, and a trap there would leave its task
+import clock
+import isolate
+
+fn inner(ask: fn(i64) -> i64 needs { suspend }) -> i64 needs { suspend } { await ask(1) }
+
+fn outer(n: i64) -> i64 needs { suspend, par, io.clock, alloc } {
+    await isolate.run(mb(1), ms(100), inner, isolate.outside(fn(i: i64) {
+        await nursery tasks {
+            spawn(tasks, fn() { await clock.sleep(ms(50)) })
+            await clock.sleep(ms(1))
+            assert i > n
+        }
+        i
+    })) catch _ { 0 }
+}
+
+fn f() -> i64 needs { suspend, par, io.clock, alloc } { await isolate.run(mb(2), ms(100), outer, 5) catch _ { 0 } }

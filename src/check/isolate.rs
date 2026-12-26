@@ -227,8 +227,8 @@ impl Cx<'_> {
 }
 
 /// Every call and block that the program may come to from `body`, however far down, with the function that it is in. What work
-/// asks of a function outside is done there, so without `with_asked` that is left out. Then `body` is such work, and what it
-/// calls was made in there too, but for pointers.
+/// asks of a function outside is done there, so without `with_asked` that of `body` is left out. Then `body` is such work, and
+/// what it calls was made in there too, but for pointers.
 fn reached<'a>(p: &'a Program, body: &'a hir::Block, with_asked: bool, see: &mut dyn FnMut(&str, &[&'a Ex], &[&'a hir::St])) {
     let fns = by_name(p);
     let known = |f: &str| called(&fns, apart(f).1, |of| of == apart(f).0).map(|f| f.0).collect::<Vec<_>>();
@@ -237,7 +237,8 @@ fn reached<'a>(p: &'a Program, body: &'a hir::Block, with_asked: bool, see: &mut
     let (mut seen, mut todo) = (vec![false; p.fns.len()], vec![(String::new(), body)]);
     while let Some((of, b)) = todo.pop() {
         let (mut all, mut statements) = (b.exprs(), b.statements());
-        if !with_asked {
+        // One further down is outside of an isolate within this one, and so still in here.
+        if !with_asked && std::ptr::eq(b, body) {
             let apart: Vec<Span> = all.iter().filter_map(|e| asked(e)).map(|f| f.at).collect();
             let here = |at: Span| !apart.iter().any(|a| a.start <= at.start && at.end <= a.end);
             all.retain(|e| here(e.at));
