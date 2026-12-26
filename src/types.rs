@@ -384,6 +384,18 @@ pub fn library() -> &'static File {
 /// among its files.
 const WRITTEN: &[(&str, &str)] = &[("bytes", include_str!("std/bytes.wave")), ("deque", include_str!("std/deque.wave")), ("heap", include_str!("std/heap.wave")), ("lists", include_str!("std/lists.wave"))];
 
+/// Two types of `ordered` whose order is not that of their part. It is told here, since Wave cannot say one.
+pub const DOWN: &str = "ordered.down";
+pub const FLOAT: &str = "ordered.float";
+
+/// What to do about a fraction where something goes by the order of its type.
+pub fn orderless(ty: &Ty, bound: &str) -> Option<&'static str> {
+    match ty {
+        Ty::Named(down, of) if down == DOWN => orderless(&of[0], bound),
+        _ => (is_float(ty) && DERIVES.contains(&bound)).then_some("an `f64` has its place in every order as an `ordered.float`, also where it is not a number: `import ordered`"),
+    }
+}
+
 pub fn written(module: &str) -> Option<&'static str> {
     WRITTEN.iter().find(|w| w.0 == module).map(|w| w.1)
 }
@@ -675,7 +687,11 @@ impl World {
             let bound = Path { at: d.at, parts: vec![d.text.clone()] };
             let generics: Vec<Generic> = t.generics.iter().map(|g| Generic { bounds: vec![bound.clone()], ..g.clone() }).collect();
             if let Some(part) = self.parts(&self.mine(&t.name)).iter().find(|p| !self.meets(p, &d.text, &generics)) {
-                diags.push(Diag::new("E0113", d.at, format!("`{}` holds a `{part}`, which has no `{}`", t.name.text, d.text)));
+                let mut found = Diag::new("E0113", d.at, format!("`{}` holds a `{part}`, which has no `{}`", t.name.text, d.text));
+                if let Some(way) = orderless(part, &d.text) {
+                    found.hint(way);
+                }
+                diags.push(found);
             }
         }
         for item in files.iter().flat_map(|f| &f.items) {

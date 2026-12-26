@@ -5,7 +5,7 @@ use crate::ast::{BinOp, FnKind, Mode, Span};
 use crate::check::impl_types;
 use crate::crew::Turn;
 use crate::hir::*;
-use crate::types::{Class, INTS, ShapeTy, Ty, World, bind_args, impl_module, int_range, width};
+use crate::types::{Class, DOWN, INTS, ShapeTy, Ty, World, bind_args, impl_module, int_range, width};
 use crate::memory::held;
 use crate::size::Sizes;
 use crate::source::{apart, by_name};
@@ -1222,8 +1222,11 @@ impl<'a> Interp<'a> {
                 (Value::Unit, Value::Unit) => Ordering::Equal,
                 (Value::Int(x, _), Value::Int(y, _)) => x.cmp(y),
                 (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+                // The parts of an `ordered.float`.
+                (Value::Float(x, _), Value::Float(y, _)) => library::total(*x, *y),
                 (Value::Id(x), Value::Id(y)) => x.cmp(y),
                 (Value::Handle(x, g), Value::Handle(y, h)) => (x, g).cmp(&(y, h)),
+                (Value::Struct(m, x), Value::Struct(n, y)) if **m == *DOWN && m == n => self.order_all(y, x),
                 (Value::Struct(m, x), Value::Struct(n, y)) => by_name(m, n).then_with(|| self.order_all(x, y)),
                 (Value::Struct(m, _), Value::Variant(n, ..)) | (Value::Variant(m, ..), Value::Struct(n, _)) => by_name(m, n),
                 (Value::Variant(m, i, x), Value::Variant(n, j, y)) => by_name(m, n).then_with(|| i.cmp(j)).then_with(|| self.order_all(x, y)),

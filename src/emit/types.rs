@@ -593,6 +593,7 @@ impl<'a> Emit<'a> {
             }
             Shape::List(elem, _) => format!("if (x->len != y->len) return false; {}", list(self, &elem, "data", "x->len")),
             Shape::Array(elem, n) => list(self, &elem, "at", &n.to_string()),
+            Shape::Struct(_) if ty.is(FLOAT) => "return wave_total(x->f_value) == wave_total(y->f_value);".into(),
             Shape::Struct(fields) => format!("return {};", all(fields.iter().map(|(n, t)| self.eq_of(t, &format!("x->f_{n}"), &format!("y->f_{n}"))).collect())),
             Shape::Enum(variants) => format!(
                 "if ({} != {}) return false; {} return true;",
@@ -626,6 +627,8 @@ impl<'a> Emit<'a> {
                 return format!("for (int64_t i = 0; i < x->len && i < y->len; i++) {{ int c = {each}; if (c) return c; }} return (x->len > y->len) - (x->len < y->len);");
             }
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", first(vec![self.order_of(&elem, "x->at[i]", "y->at[i]")])),
+            Shape::Struct(_) if ty.is(FLOAT) => return "int64_t a = wave_total(x->f_value), b = wave_total(y->f_value); return (a > b) - (a < b);".into(),
+            Shape::Struct(fields) if ty.is(DOWN) => return format!("return {};", self.order_of(&fields[0].1, "y->f_value", "x->f_value")),
             Shape::Struct(fields) => first(fields.iter().map(|(n, t)| self.order_of(t, &format!("x->f_{n}"), &format!("y->f_{n}"))).collect()),
             Shape::Enum(variants) => format!(
                 "if ((c = (int){} - (int){})) return c < 0 ? -1 : 1; {}",
@@ -752,6 +755,7 @@ impl<'a> Emit<'a> {
             Shape::Text => return "return hash_text(h, str_of(*x));".into(),
             Shape::List(elem, _) => format!("h = wave_mix(h, (uint64_t)x->len); for (int64_t i = 0; i < x->len; i++) {}", self.hash_of(&elem, "x->data[i]")),
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.hash_of(&elem, "x->at[i]")),
+            Shape::Struct(_) if ty.is(FLOAT) => "h = wave_mix(h, (uint64_t)wave_total(x->f_value));".into(),
             Shape::Struct(fields) => fields.iter().map(|(n, t)| self.hash_of(t, &format!("x->f_{n}"))).collect(),
             Shape::Enum(variants) => format!("h = wave_mix(h, {}); {}", self.tag(ty, "(*x)"), Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| tys.iter().enumerate().map(|(k, t)| self.hash_of(t, &format!("x->as.v{i}._{k}"))).collect())),
             Shape::OneOf(tys) => {

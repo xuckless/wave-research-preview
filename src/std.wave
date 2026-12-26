@@ -28,6 +28,8 @@ type fs.dir_entry = struct { pub name: string, pub kind: fs.entry_kind } derives
 type channel[t: any] = struct { pub tx: channel.sender[t], pub rx: channel.receiver[t] }
 // Wide enough that no two of them share a line of any cache.
 type atomic.padded[t: any] = struct { pub value: t }
+type ordered.down[t] = struct { pub value: t } derives eq, hash, order, show
+type ordered.float = struct { pub value: f64 } derives eq, hash, order, show
 type channel.closed = enum { closed } derives eq, show
 // What `poll` found: the oldest item, nothing for now, or nothing ever again.
 type channel.next[t: any] = enum { item(t), empty, over }
@@ -175,6 +177,15 @@ interface array {
     fn filled[t, n: int](x: t) -> array[t, n] needs {}
     fn len[t: any, n: int](a: array[t, n]) -> i64 needs {}
     fn drain[t: any, n: int](c: move array[t, n], f: mut fn(move t)) needs { await f }
+}
+interface ordered {
+    // Values with another order than their own, for `sort`, `heap`, `lists`, `<` and whatever else goes by the order of a
+    // type. As each is a type, no two places can order one list in two ways, and no comparison is a call by a pointer.
+    // A `down` is the other way round: the largest is the least.
+    // A `float` has its place also where `<` says nothing about an `f64`: -0.0 is before 0.0, and what is not a number
+    // comes last. Two are equal where neither is before the other, so it can be a key of a `map` too.
+    // Several keys go into a struct, in the order in which they decide:
+    // `type job = struct { due: ordered.down[i64], weight: ordered.float, name: string } derives eq, order`.
 }
 interface math {
     fn sqrt(x: f64) -> f64 needs {}

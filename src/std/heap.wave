@@ -1,8 +1,8 @@
 // A queue that gives out the least first, whatever the order in which things went in.
 //
 // The order is that of the type. A struct that `derives order` is compared by its fields in turn, so what
-// decides stands first: `type job = struct { due: i64, name: string } derives eq, order`. For the largest first, keep
-// `~n` in place of a whole number `n`, and take `~` of what comes out: that turns the order round and never overflows.
+// decides stands first: `type job = struct { due: i64, name: string } derives eq, order`. `ordered`
+// has the types for the largest first and for an `f64`: `heap.new[ordered.down[i64]]()`.
 
 // Each element is at most as large as the two below it, at `2 * i + 1` and `2 * i + 2`.
 pub type heap[t] = struct { items: vec[t] }

@@ -286,7 +286,7 @@ The type system has structs, tagged enums and generics with interface bounds. Th
 - Integers are written in decimal, hex (`0xff`) or binary (`0b1010`), with `_` allowed between two digits. Nowhere else: `5_`, `0x_1`, `1__0` and `1.5_0` are refused (`E0002`).
 - A number with a fraction or an exponent is an `f64` unless an `f32` is wanted, and stands for the nearest that the type has. It is refused where that would be infinity, or zero although a digit of it is not (`E0106`): `1e999` and `1e-999`, and `1e60` as an `f32`.
 - Integers trap on overflow. Wrapping arithmetic is `+%`, `-%`, `*%`.
-- Floating point is strict IEEE with no fused operations, and the compiler never reorders a written loop. The library's `sum` and `dot` add in eight fixed lanes, so they vectorise and still return the same bits on every chip. NaNs are canonicalised when their bits are observed, and `min` and `max` place NaN after every number, whatever its sign. Floats do not derive `eq`, `hash` or `order`.
+- Floating point is strict IEEE with no fused operations, and the compiler never reorders a written loop. The library's `sum` and `dot` add in eight fixed lanes, so they vectorise and still return the same bits on every chip. NaNs are canonicalised when their bits are observed, and `min` and `max` place NaN after every number, whatever its sign. Floats do not derive `eq`, `hash` or `order`; an `ordered.float` does.
 - `checked_add(a, b)`, `checked_sub` and `checked_mul` return an `option`. Use them on numbers that come from outside, where overflow is bad input and not a bug.
 - `i64(x)` is a checked conversion; `trunc[u8](x)` discards bits on purpose.
 - `string` is owned UTF-8 text and `str` a view of it. A literal is a `string` that owns nothing.
@@ -1668,6 +1668,7 @@ const usage: str = r##"usage: raw FILE
 | `term` | `print`, `print_error`, `read_line`; `write` gives out bytes as they are, with no line end, and says whether anybody may still read them. It is false once the other end of a pipe was closed, which may show only at a later call. `print` does not notice that, and what it prints is lost. If it is lost for another reason, such as a full disk, the program says so on standard error once `main` has ended, and its exit code is 1 unless `main` gave one that is not 0 |
 | `simd` | `load`, `splat`, `equal`, `either`, `first`, see Vector code |
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |
+| `ordered` | Two types with another order than what they hold, see Other orders below: `down` and `float` |
 | `buf` | `new`, `from_vec`, `push`, `pop`, `push_front`, `pop_front`, `swap`, `pair`, `cap`, `len`. What it holds lies side by side with free places at both ends: `before` tells how many are in front, and `shift` moves all to leave a given number there, which is how a new one gets any. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
 | `fs` | `open`, `create_temp`, `read`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[fs.dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `read` and `read_all`: see Reading a file below. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
 | `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `finish`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text`, `too_much` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
@@ -1682,6 +1683,23 @@ const usage: str = r##"usage: raw FILE
 | `proc` | `command`, `run`, `start`, `read`, `wait`, `stop`, and for a `test` also `pretend`, see Other programs below. `proc_err` is `not_found`, `denied`, `no_directory`, `bad_text`, `exhausted`, `too_much` or `io_failed` with the system's number |
 
 **Types of a module.** This holds for the library and for the files of a program. A type of the library is written with its module, such as `fs.file`, `net.conn` or `clock.duration`, so a program may have a type `file` of its own. Three kinds have nothing in front: a type with the name of its module, such as `channel` or `map`; one called like its module with `_err` behind it, such as `fs_err`; and what belongs to the language, which includes `handle` and `timed_out`. Where the module is forgotten and one type of that name is there, `check --fix` adds it. In `a.b(…)` with a module `a`, `b` is the function of that name if there is one, and otherwise the constructor of the type. So `rand.repeatable(7)` calls the function, and there is no other way to make one. A variant may be written with the whole name of its type, also in a pattern: `proc.ending.exited(0)`. The short `exited(0)` is enough where the type is known from elsewhere, as in `f.ending == exited(0)`. Where nothing tells the type, a short name is only ever one of the program's own. A variable called `proc` hides the module.
+
+**Other orders.** `sort`, `heap`, `lists` and `<` go by the order of the type, which only `derives order` gives. For another order there is another type, so a list that is in order for one function is in order for all:
+
+```lang
+import ordered
+
+type offer = struct { stars: ordered.down[i64], price: ordered.float, name: string } derives eq, order
+
+fn best_first(offers: mut vec[offer]) needs { alloc } {
+    push(mut offers, offer(stars: ordered.down(value: 4), price: ordered.float(value: 9.5), name: "tea"))
+    sort(mut offers)     // most stars first, among those the cheapest, among those by name
+}
+```
+
+- `ordered.down[t]` turns the order of any `t` round. `eq`, `hash` and `show` are those of `t`.
+- `ordered.float` gives every `f64` a place: `-0.0` before `0.0`, and NaN after every number, whatever its sign, as `min` and `max` have it. Its `==` agrees with that, so NaN equals NaN and `-0.0` is not `0.0`, and it can be a key of a `map`.
+- Both hold one public field, `value`, and take no more room than it. `sort` is as fast on a `down[i64]` as on an `i64`. For an order that is needed in one place only, there is `sort_by`.
 
 **Random numbers.** `rand` has two kinds, and only what is called `secret_` is fit for keys, passwords, tokens and codes.
 
@@ -1840,7 +1858,7 @@ pub fn main() needs { alloc, io.term } {
 | Go | Here already | To be written |
 |---|---|---|
 | `container/heap`, `container/list` | `heap`, `deque`. A list whose elements are taken out from the middle is a `pool` | |
-| `sort`, `slices` | `sort`, `sort_by`, `split`, `chunks`, `insert_at`, `remove_at`, `count`, `==`, `lists` | `reverse`, `min_of`, `max_of`, `find` and `any` with a function, the few least of many, a sort that keeps the order of equals |
+| `sort`, `slices` | `sort`, `sort_by`, `ordered`, `split`, `chunks`, `insert_at`, `remove_at`, `count`, `==`, `lists` | `reverse`, `min_of`, `max_of`, `find` and `any` with a function, the few least of many, a sort that keeps the order of equals |
 | `math/bits` | Shifts, `&`, `\|`, `^`, `~`, and `checked_` arithmetic | Ones, leading and trailing zeros, rotation. `simd` and the next maps count with them |
 | `bytes` | `same_bytes`, `find_bytes`, `find_byte`, `find_any` | `trim`, `split` and `fields` on bytes, the last place of something |
 | `unicode/utf8` | `string.from_bytes` checks, `string.from_code` makes a character | Going through the characters of a `str`, how many there are, and the same check on lanes |

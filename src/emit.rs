@@ -9,7 +9,7 @@ use crate::hir::*;
 use crate::interp::{Files, Interp, Value};
 use crate::size::Sizes;
 use crate::source::apart;
-use crate::types::{Class, FnTy, INTS, ShapeTy, Sig, Ty, WAITS, World, impl_module, int_range, is_float, passed, pauses, unit, varies, width};
+use crate::types::{Class, DOWN, FLOAT, FnTy, INTS, ShapeTy, Sig, Ty, WAITS, World, impl_module, int_range, is_float, passed, pauses, unit, varies, width};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;

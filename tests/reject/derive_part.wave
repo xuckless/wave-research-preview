@@ -1,2 +1,2 @@
 // E0113 a type derives only what all its parts have
-type point = struct { x: f64, y: f64 } derives show, eq
+type stop = struct { name: string, far: f64 } derives show, order

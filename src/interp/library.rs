@@ -964,8 +964,7 @@ impl Interp<'_> {
 
     fn order_numbers(&self, args: &[Value]) -> Ordering {
         match (self.own(args[0].clone()), self.own(args[1].clone())) {
-            // The sign of what is not a number depends on the chip.
-            (Value::Float(x, _), Value::Float(y, _)) => x.is_nan().cmp(&y.is_nan()).then(x.total_cmp(&y)),
+            (Value::Float(x, _), Value::Float(y, _)) => total(x, y),
             (x, y) => self.order(&x, &y),
         }
     }
@@ -992,4 +991,9 @@ impl Interp<'_> {
         };
         items.try_fold(zero, |sum, v| self.binary(BinOp::Add, &sum, &v?, e.at))
     }
+}
+
+/// The order in which every fraction has a place. The sign of what is not a number depends on the chip, so it says nothing.
+pub(super) fn total(x: f64, y: f64) -> Ordering {
+    x.is_nan().cmp(&y.is_nan()).then(if x.is_nan() { Ordering::Equal } else { x.total_cmp(&y) })
 }

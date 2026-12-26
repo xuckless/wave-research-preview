@@ -558,16 +558,26 @@ impl Emit<'_> {
         }
         self.item(Part::Methods, &name, methods);
         self.instances.insert(key.clone(), name.clone());
-        let Some((unsigned, flip)) = by.is_none().then(|| whole_number(ty)).flatten() else { return name };
+        let Some((unsigned, place)) = by.is_none().then(|| place_of(ty, "x")).flatten() else { return name };
         let numbers = known("numbers", &format!("numbers {key}"));
         let (takes, gives) = if tasks { ("task *t, ", "t, ") } else { ("", "") };
         let methods = format!(
-            "WAVE_SORT_NUMBERS(long_{numbers}, {c}, {unsigned}, {flip})\n\
+            "static INLINE inline {unsigned} place_{numbers}({c} x) {{ return {place}; }}\nWAVE_SORT_NUMBERS(long_{numbers}, {c}, {unsigned}, place_{numbers})\n\
              static void {numbers}({c} *v, int64_t n, char f, {takes}int64_t depth) {{ if (!long_{numbers}(v, n)) {name}(v, n, f, {gives}depth); }}\n"
         );
         self.item(Part::Methods, &numbers, methods);
         self.instances.insert(key, numbers.clone());
         numbers
+    }
+}
+
+/// For what has its place among whole numbers of at most eight bytes, their type without a sign and the place of `x`.
+fn place_of(ty: &Ty, x: &str) -> Option<(&'static str, String)> {
+    let part = format!("{x}.f_value");
+    match ty {
+        Ty::Named(n, _) if n == FLOAT => Some(("uint64_t", format!("(uint64_t)wave_total({part}) ^ (uint64_t)INT64_MIN"))),
+        Ty::Named(n, of) if n == DOWN => place_of(&of[0], &part).map(|(unsigned, place)| (unsigned, format!("({unsigned})~({place})"))),
+        _ => whole_number(ty).map(|(unsigned, flip)| (unsigned, format!("({unsigned}){x} ^ ({unsigned}){flip}"))),
     }
 }
 

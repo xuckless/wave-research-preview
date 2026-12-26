@@ -2749,6 +2749,8 @@ impl Cx<'_> {
             for b in unmet {
                 let hint = if let Some(c) = closed_bound(&b) {
                     c.2.into()
+                } else if let Some(way) = orderless(&ty, &b) {
+                    way.into()
                 } else if matches!(&ty, Ty::Named(d, of) if d == "dyn" && of[0].is(&b)) {
                     format!("a call through a `dyn` takes its frame from the heap, so each method of `{b}` that may pause has to say `alloc`")
                 } else { format!("add `derives {b}` or an `impl {b} for {ty}`") };
