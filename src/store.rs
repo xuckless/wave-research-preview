@@ -154,8 +154,8 @@ pub fn keep(files: &Files) -> Result<(String, PathBuf), String> {
     content::write(files, through).map_err(|e| format!("{}: {e}", through.display()))?;
     let folder = place::cache()?.join("packages").join(&content);
     match std::fs::rename(through, &folder) {
-        // Two builds at once bring the same.
-        Err(_) if kept(&content)?.is_some() => {}
+        // Two builds at once bring the same, and the later one throws its own away.
+        Err(_) if kept(&content)?.is_some() => std::fs::remove_dir_all(through).map_err(|e| format!("{}: {e}", through.display()))?,
         done => done.map_err(|e| format!("{}: {e}", folder.display()))?,
     }
     Ok((content, folder))

@@ -180,21 +180,22 @@ fn what_is_locked_stays_and_needs_no_network() {
     assert!(std::fs::read_dir(world.0.join("cache/packages")).unwrap().all(|e| !e.unwrap().file_name().to_str().unwrap().starts_with('.')));
 }
 
-/// Two builds at once fetch the same, and both have it whole.
+/// Several builds at once fetch the same. All have it whole, and nothing else stays behind.
 #[test]
-fn two_may_fetch_at_once() {
+fn several_may_fetch_at_once() {
     let world = World::new("at_once");
     world.release("low", "1.0.0", &[]);
     world.program(&["low 1.0"]);
     holds(&world.wave("app", &["update", "--accept"]), true, &[]);
-    for _ in 0..5 {
+    for _ in 0..20 {
         std::fs::remove_dir_all(world.0.join("cache")).unwrap();
         std::thread::scope(|s| {
-            let both = [(); 2].map(|()| s.spawn(|| world.wave("app", &["run"])));
-            for one in both {
+            let all = [(); 8].map(|()| s.spawn(|| world.wave("app", &["run"])));
+            for one in all {
                 assert_eq!(one.join().unwrap(), (true, "100\n".into()));
             }
         });
+        assert_eq!(std::fs::read_dir(world.0.join("cache/packages")).unwrap().count(), 1);
     }
 }
 
