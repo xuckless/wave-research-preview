@@ -21,19 +21,64 @@ pub fn crc_32(data: slice[u8]) -> u32 needs {}
 pub fn crc_32_on(before: u32, data: slice[u8]) -> u32 needs {} {
     var c = ~before
     var at = 0
+    // A chip looks up more at once than one number can use, as each step needs the one before. So there are five of them,
+    // and each has every fifth eight bytes.
+    if len(data) >= 160 {
+        var c1: u32 = 0
+        var c2: u32 = 0
+        var c3: u32 = 0
+        var c4: u32 = 0
+        while at <= len(data) - 80 {
+            let part = data[at..at + 40]
+            c = after(FAR, binary.u64_at(part, 0, little), c)
+            c1 = after(FAR, binary.u64_at(part, 8, little), c1)
+            c2 = after(FAR, binary.u64_at(part, 16, little), c2)
+            c3 = after(FAR, binary.u64_at(part, 24, little), c3)
+            c4 = after(FAR, binary.u64_at(part, 32, little), c4)
+            at += 40
+        }
+        // The next forty bytes bring them together.
+        let part = data[at..at + 40]
+        c = after(TABLE, binary.u64_at(part, 0, little), c)
+        c = after(TABLE, binary.u64_at(part, 8, little), c ^ c1)
+        c = after(TABLE, binary.u64_at(part, 16, little), c ^ c2)
+        c = after(TABLE, binary.u64_at(part, 24, little), c ^ c3)
+        c = after(TABLE, binary.u64_at(part, 32, little), c ^ c4)
+        at += 40
+    }
     while at <= len(data) - 8 {
-        let eight = data[at..at + 8]
-        let x = c ^ binary.u32_at(eight, 0, little)
-        c = TABLE[1792 + i64(x & 255)] ^ TABLE[1536 + i64(x >> 8 & 255)] ^ TABLE[1280 + i64(x >> 16 & 255)] ^ TABLE[1024 + i64(x >> 24)] ^
-            TABLE[768 + i64(eight[4])] ^ TABLE[512 + i64(eight[5])] ^ TABLE[256 + i64(eight[6])] ^ TABLE[i64(eight[7])]
+        let part = data[at..at + 8]
+        c = after(TABLE, binary.u64_at(part, 0, little), c)
         at += 8
     }
     for b in data[at..len(data)] { c = TABLE[i64((c ^ u32(b)) & 255)] ^ c >> 8 }
     ~c
 }
 
+// What eight bytes do to the number `c`, by a table for each of them.
+fn after(t: array[u32, 2048], eight: u64, c: u32) -> u32 needs {} {
+    let x = trunc[u32](eight) ^ c
+    t[1792 + i64(x & 255)] ^ t[1536 + i64(x >> 8 & 255)] ^ t[1280 + i64(x >> 16 & 255)] ^ t[1024 + i64(x >> 24)] ^
+        t[768 + i64(eight >> 32 & 255)] ^ t[512 + i64(eight >> 40 & 255)] ^ t[256 + i64(eight >> 48 & 255)] ^ t[i64(eight >> 56)]
+}
+
 // What each byte does to the number, and behind that what it does with 1 to 7 bytes after it. So eight go in at once.
 const TABLE: array[u32, 2048] = table()
+// The same with 32 bytes more after it.
+const FAR: array[u32, 2048] = far()
+
+fn far() -> array[u32, 2048] needs {} {
+    let near = TABLE
+    var t = near
+    for i in 0..2048 {
+        // What a byte does is what each of its bits does, taken together.
+        let others = i & 255 & ((i & 255) - 1)
+        if others > 0 { t[i] = t[i - others] ^ t[i & ~255 | others] } else {
+            for _ in 0..8 { t[i] = near[768 + i64(t[i] & 255)] ^ near[512 + i64(t[i] >> 8 & 255)] ^ near[256 + i64(t[i] >> 16 & 255)] ^ near[i64(t[i] >> 24)] }
+        }
+    }
+    t
+}
 
 fn table() -> array[u32, 2048] needs {} {
     var t = array.filled[u32, 2048](0)
@@ -456,6 +501,13 @@ test "the other kinds, with and without a key, against those of Python" {
     assert encodings.to_hex(hmac_sha_1(array.filled[u8, 131](0xaa), bytes("Hi There"))) == "9b450131cedefbc328e7951e314218e3b40ca252"
     assert encodings.to_hex(hmac_sha_384(array.filled[u8, 131](0xaa), bytes("Hi There"))) == "3472f081784b727a899df1fc12a47997359ccdd46f6c759d48f5c185e2a855dc41450da351b7a086293e382296928d60"
     assert encodings.to_hex(hmac_sha_512(array.filled[u8, 131](0xaa), bytes("Hi There"))) == "99635ea99c1b5fedb74477836d88565c11692a32cdd1a35c556c3be62fa62db2d30241a8c90707eba27817cd7f42b9514e178dc08972948fefd80a4ce56f5b99"
+}
+
+test "a CRC-32 is the same whether five numbers go side by side or one alone" {
+    // As zlib has it. There are five from 160 bytes on.
+    let text = repeat("abcdefghijklmnopqrstuvwxyz", 13)
+    let all_of = bytes(text)
+    for cut in 0..len(all_of) + 1 { assert crc_32_on(crc_32(all_of[0..cut]), all_of[cut..len(all_of)]) == 0xbfb5af35 }
 }
 
 test "an Adler-32 does not run over with many large bytes" {
