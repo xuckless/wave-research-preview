@@ -30,8 +30,20 @@ pub enum Kept {
     Grows,
     /// This list, which never moves: `buf`.
     Fixed,
+    /// The same, and the first may lie anywhere, with the last ones in front of it: `ringbuf`.
+    Round,
     /// All copies together: `blob`. The count of them lies in front of the elements.
     Shared,
+}
+
+impl Kept {
+    /// Where the element `i` of the list at `x` is.
+    fn nth(self) -> &'static str {
+        match self {
+            Kept::Round => "x->data[RING(*x, i)]",
+            Kept::Lent | Kept::Grows | Kept::Fixed | Kept::Shared => "x->data[i]",
+        }
+    }
 }
 
 /// How a type is laid out. Names that start with `$` are made here and never come from a program.
@@ -126,6 +138,7 @@ impl<'a> Emit<'a> {
             "vec" => Shape::List(args[0].clone(), Kept::Grows),
             "store" => Shape::List(args[1].clone(), Kept::Grows),
             "buf" => Shape::List(args[0].clone(), Kept::Fixed),
+            "ringbuf" => Shape::List(args[0].clone(), Kept::Round),
             "blob" => Shape::List(Ty::named("u8"), Kept::Shared),
             "slice" => Shape::List(args[0].clone(), Kept::Lent),
             "items" if !args[0].is("str") => Shape::Chunks(args[0].clone()),
@@ -262,10 +275,9 @@ impl<'a> Emit<'a> {
                 }
                 let more = match kept {
                     Kept::Lent => "",
-                    Kept::Grows => ", cap",
-                    // `data` is the first element, and `before` places are free in front of it. In this order, no two
-                    // that change at different times are read as one.
-                    Kept::Fixed => ", before, cap",
+                    Kept::Grows | Kept::Fixed => ", cap",
+                    // In this order, no two that change at different times are read as one.
+                    Kept::Round => ", first, cap",
                     Kept::Shared => ", *copies",
                 };
                 format!("struct {name} {{ {c} *data; int64_t len{more}; }};\n")
@@ -376,7 +388,7 @@ impl<'a> Emit<'a> {
     /// Whether `ty` holds a type that `is` one somewhere below.
     fn reaches(&self, ty: &Ty, is: &dyn Fn(&Ty) -> bool, seen: &mut Vec<Ty>) -> bool {
         let parts = match self.shape(ty) {
-            Shape::List(t, Kept::Grows | Kept::Fixed) | Shape::Array(t, _) | Shape::Box(t) | Shape::Pool(t) => vec![t],
+            Shape::List(t, Kept::Grows | Kept::Fixed | Kept::Round) | Shape::Array(t, _) | Shape::Box(t) | Shape::Pool(t) => vec![t],
             Shape::Struct(fields) => fields.into_iter().map(|f| f.1).collect(),
             Shape::Enum(variants) => variants.into_iter().flat_map(|v| v.1).collect(),
             Shape::OneOf(tys) => tys,
@@ -460,7 +472,7 @@ impl<'a> Emit<'a> {
     fn hold_body(&mut self, ty: &Ty) -> String {
         match self.shape(ty) {
             Shape::End(_) => "wave_sender_hold(*x, who);".into(),
-            Shape::List(elem, _) => format!("for (int64_t i = 0; i < x->len; i++) {}", self.hold_of(&elem, "x->data[i]", "who")),
+            Shape::List(elem, kept) => format!("for (int64_t i = 0; i < x->len; i++) {}", self.hold_of(&elem, kept.nth(), "who")),
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.hold_of(&elem, "x->at[i]", "who")),
             Shape::Struct(fields) => fields.iter().map(|(n, t)| self.hold_of(t, &format!("x->f_{n}"), "who")).collect(),
             Shape::Enum(variants) => Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| tys.iter().enumerate().map(|(k, t)| self.hold_of(t, &format!("x->as.v{i}._{k}"), "who")).collect()),
@@ -489,10 +501,9 @@ impl<'a> Emit<'a> {
             Shape::Text => "string_drop(x);".into(),
             Shape::List(_, Kept::Shared) => "if (x->copies && !COUNT_DOWN(x->copies)) wave_free(x->copies, 8 + x->len, 1);".into(),
             Shape::List(elem, kept) => {
-                let each = self.drop_of(&elem, "x->data[i]");
+                let each = self.drop_of(&elem, kept.nth());
                 let each = if each.is_empty() { each } else { format!("for (int64_t i = 0; i < x->len; i++) {each} ") };
-                let start = if kept == Kept::Fixed { "x->data - x->before" } else { "x->data" };
-                format!("{each}if (x->cap) wave_free({start}, x->cap, sizeof *x->data);")
+                format!("{each}if (x->cap) wave_free(x->data, x->cap, sizeof *x->data);")
             }
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.drop_of(&elem, "x->at[i]")),
             Shape::Struct(fields) => fields.iter().map(|(n, t)| self.drop_of(t, &format!("x->f_{n}"))).collect(),
@@ -545,12 +556,13 @@ impl<'a> Emit<'a> {
             Shape::Text => return "return string_copy(str_of(*x));".into(),
             Shape::List(_, Kept::Shared) => "if (x->copies) COUNT_UP(x->copies);".into(),
             Shape::List(elem, kept) => {
-                let (plain, each) = (!self.needs_drop(&elem), self.copy_of(&elem, "&x->data[i]"));
+                let (plain, each) = (!self.needs_drop(&elem) && kept != Kept::Round, self.copy_of(&elem, &format!("&{}", kept.nth())));
                 let elem = self.c(&elem);
                 // In a loop Clang would have to expect that each element changes `y`.
                 let all = if plain { format!("memcpy(y.data, x->data, (size_t)x->len * sizeof({elem}));") } else { format!("for (int64_t i = 0; i < x->len; i++) y.data[i] = {each};") };
-                if kept == Kept::Fixed {
-                    return format!("{c} y = *x; if (!y.cap) return y; y.data = ({elem} *)wave_alloc(y.cap, sizeof({elem})) + y.before; {all} return y;");
+                if kept == Kept::Fixed || kept == Kept::Round {
+                    let first = if kept == Kept::Round { "y.first = 0; " } else { "" };
+                    return format!("{c} y = *x; if (!y.cap) return y; {first}y.data = wave_alloc(y.cap, sizeof({elem})); {all} return y;");
                 }
                 return format!("{c} y = {{(void *)wave_nowhere, x->len, x->len}}; if (!y.cap) return y; y.data = wave_alloc(y.cap, sizeof({elem})); {all} return y;");
             }

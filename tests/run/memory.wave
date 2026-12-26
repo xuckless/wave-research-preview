@@ -149,7 +149,7 @@ fn handed_over() -> i64 needs { alloc } {
             for i in 0..size { push(mut v, i) }
             while len(v) > left { _ = pop(mut v) }
             var room = buf.from_vec(move v)
-            if left == size { sum += buf.pop_front(mut room) }
+            if left == size { sum += pop(mut room) }
             var back = vec.from_buf(move room)
             push(mut back, size)
             for x in back { sum += x }

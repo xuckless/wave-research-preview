@@ -23,7 +23,7 @@ const SIZES: &[(&str, u128, u128)] = &[
     ("i64", 8, 8), ("u64", 8, 8), ("f32", 4, 4), ("f64", 8, 8), ("handle", 8, 4), ("clock.duration", 8, 8),
     ("c_char", 1, 1), ("c_short", 2, 2), ("c_ushort", 2, 2), ("c_int", 4, 4), ("c_uint", 4, 4), ("c_long", 8, 8),
     ("c_ulong", 8, 8), ("c_longlong", 8, 8), ("c_ulonglong", 8, 8), ("c_size", 8, 8),
-    ("string", 24, 8), ("vec", 24, 8), ("store", 24, 8), ("buf", 32, 8), ("blob", 24, 8), ("map", 48, 8), ("pool", 56, 8),
+    ("string", 24, 8), ("vec", 24, 8), ("store", 24, 8), ("buf", 24, 8), ("ringbuf", 32, 8), ("blob", 24, 8), ("map", 48, 8), ("pool", 56, 8),
     ("box", 8, 8), ("cptr", 8, 8), ("dyn", 16, 8), ("str", 16, 8), ("cstr", 16, 8), ("slice", 16, 8),
     ("fs.file", 48, 8), ("fs.temp_file", 24, 8), ("net.reading", 4, 4), ("net.writing", 4, 4), ("net.listener", 4, 4),
     ("rand.repeatable", 32, 8), ("simd.u8x16", 16, 8), ("proc.child", 8, 8), ("signal", 24, 8),

@@ -1,43 +1,43 @@
 // A list that grows and shrinks at both ends, such as a queue: first in, first out.
 
-// The elements lie side by side, with free places before and behind. When an end has none left, all of them move
-// at once, and that makes enough room for many more, so each push and pop takes the same time on the whole.
-pub type deque[t: any] = struct { items: buf[t] }
+// Its last places come before its first ones once the end is reached, so nothing moves until all are taken. Then the room
+// becomes twice as large, so each push and pop takes the same time on the whole.
+pub type deque[t: any] = struct { items: ringbuf[t] }
 
 pub fn new[t: any]() -> deque[t] needs { alloc } {
-    deque(items: buf.new[t](0))
+    deque(items: ringbuf.new[t](0))
 }
 
 pub fn len[t: any](d: deque[t]) -> i64 needs {} {
-    buf.len(d.items)
+    ringbuf.len(d.items)
 }
 
 pub fn push_back[t: any](d: mut deque[t], x: move t) needs { alloc }
     audit ensures len(d) == old(len(d)) + 1
 {
-    if buf.before(d.items) + len(d) == buf.cap(d.items) { make_room(mut d, false) }
-    buf.push(mut d.items, move x)
+    if len(d) == ringbuf.cap(d.items) { grow(mut d) }
+    ringbuf.push_back(mut d.items, move x)
 }
 
 pub fn push_front[t: any](d: mut deque[t], x: move t) needs { alloc }
     audit ensures len(d) == old(len(d)) + 1
 {
-    if buf.before(d.items) == 0 { make_room(mut d, true) }
-    buf.push_front(mut d.items, move x)
+    if len(d) == ringbuf.cap(d.items) { grow(mut d) }
+    ringbuf.push_front(mut d.items, move x)
 }
 
 pub fn pop_back[t: any](d: mut deque[t]) -> t needs {}
     requires len(d) > 0
     audit ensures len(d) == old(len(d)) - 1
 {
-    buf.pop(mut d.items)
+    ringbuf.pop_back(mut d.items)
 }
 
 pub fn pop_front[t: any](d: mut deque[t]) -> t needs {}
     requires len(d) > 0
     audit ensures len(d) == old(len(d)) - 1
 {
-    buf.pop_front(mut d.items)
+    ringbuf.pop_front(mut d.items)
 }
 
 // The element that has `i` before it.
@@ -62,21 +62,12 @@ pub iter fn each[t: any](d: deque[t]) -> t from d needs {} {
 // Hands every element to `f`, the first one first.
 pub fn drain[t: any](d: move deque[t], f: mut fn(move t)) needs { await f } {
     let deque(items) = move d
-    await buf.drain(move items, mut f)
+    await ringbuf.drain(move items, mut f)
 }
 
-// Leaves three of four free places at the end that ran out of them, and one at the other. When fewer places are free
-// than taken, there will be twice as many first.
-fn make_room[t: any](d: mut deque[t], front: bool) needs { alloc } {
-    let n = len(d)
-    let grows = buf.cap(d.items) - n <= n
-    let free = if grows { n + 8 } else { buf.cap(d.items) - n }
-    let before = if front { free - free / 4 } else { free / 4 }
-    if not grows { return buf.shift(mut d.items, before) }
-    var larger = buf.new[t](n + free)
-    buf.shift(mut larger, before)
-    let full = replace(mut d.items, move larger)
-    buf.drain(move full, fn[mut d](x: move t) { buf.push(mut d.items, move x) })
+fn grow[t: any](d: mut deque[t]) needs { alloc } {
+    let full = replace(mut d.items, ringbuf.new[t](2 * len(d) + 4))
+    ringbuf.drain(move full, fn[mut d](x: move t) { ringbuf.push_back(mut d.items, move x) })
 }
 
 test "both ends hold what a plain list would" {

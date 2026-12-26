@@ -221,43 +221,41 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             cx.whole_list(&place(0)).extend(more);
             Value::Unit
         }
-        ("buf", "new") => match index_of(&args[0]) {
-            n @ 0.. => Value::Buf(vec![], Room { all: n as usize, before: 0 }),
-            n => return cx.trap(at, format!("a `buf` cannot hold {n} values")),
+        ("buf" | "ringbuf", "new") => match index_of(&args[0]) {
+            n @ 0.. => Value::Buf(vec![], n as usize),
+            n => return cx.trap(at, format!("a `{module}` cannot hold {n} values")),
         },
         ("buf", "from_vec") => {
             let Value::List(vs) = own(cx, 0) else { unreachable!("a list was asked for") };
             let all = vs.len();
-            Value::Buf(vs, Room { all, before: 0 })
+            Value::Buf(vs, all)
         }
         ("vec", "from_buf") => {
             let Value::Buf(vs, _) = own(cx, 0) else { unreachable!("a buf was asked for") };
             Value::List(vs)
         }
-        ("buf", "push" | "push_front" | "pop_front" | "before" | "shift" | "cap") => {
-            let given = args.get(1).map(|_| own(cx, 1));
-            let Value::Buf(v, room) = cx.at_mut(&place(0)) else { unreachable!("a buf was asked for") };
-            let (all, free) = (room.all, room.all - v.len());
-            let done = match (name, given) {
-                ("push", Some(x)) if room.before < free => Ok({ v.push(x); Value::Unit }),
-                ("push", _) => Err(format!("`push` on a `buf` of {all} with no place left at its end")),
-                ("push_front", Some(x)) if room.before > 0 => Ok({ v.insert(0, x); room.before -= 1; Value::Unit }),
-                ("push_front", _) => Err(format!("`push_front` on a `buf` of {all} with no place left at its start")),
-                ("pop_front", _) if v.is_empty() => Err("`pop_front` on an empty buf".into()),
-                ("pop_front", _) => Ok({ room.before += 1; v.remove(0) }),
-                ("shift", Some(to)) => match usize::try_from(index_of(&to)).ok().filter(|to| *to <= free) {
-                    Some(to) => Ok({ room.before = to; Value::Unit }),
-                    None => Err(format!("{} places in front of what is in a `buf` with {free} free", index_of(&to))),
-                },
-                ("before", _) => Ok(whole(room.before as i128)),
-                _ => Ok(whole(all as i128)),
-            };
-            match done {
-                Ok(v) => v,
-                Err(why) => return cx.trap(at, why),
-            }
+        ("buf" | "ringbuf", "cap") => {
+            let Value::Buf(_, all) = cx.at_mut(&place(0)) else { unreachable!("a room was asked for") };
+            whole(*all as i128)
         }
-        ("vec" | "buf" | "store" | "pool" | "array", "drain") => {
+        ("buf", "push") | ("ringbuf", "push_back" | "push_front") => {
+            let x = own(cx, 1);
+            let Value::Buf(v, all) = cx.at_mut(&place(0)) else { unreachable!("a room was asked for") };
+            if v.len() == *all {
+                let why = format!("`{name}` on a `{module}` of {all} with no place left");
+                return cx.trap(at, why);
+            }
+            v.insert(if name == "push_front" { 0 } else { v.len() }, x);
+            Value::Unit
+        }
+        ("ringbuf", "pop_back" | "pop_front") => {
+            let v = cx.whole_list(&place(0));
+            if v.is_empty() {
+                return cx.trap(at, format!("`{name}` on an empty ringbuf"));
+            }
+            v.remove(if name == "pop_front" { 0 } else { v.len() - 1 })
+        }
+        ("vec" | "buf" | "ringbuf" | "store" | "pool" | "array", "drain") => {
             let [all, f] = <[Value; 2]>::try_from(args).unwrap();
             let all = match all {
                 Value::List(vs) | Value::Buf(vs, _) => vs,
@@ -399,7 +397,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             cx.whole_list(&place(0)).clear();
             Value::Unit
         }
-        ("slice" | "store" | "array" | "buf" | "blob", "len") => whole(cx.length(&args[0]) as i128),
+        ("slice" | "store" | "array" | "buf" | "ringbuf" | "blob", "len") => whole(cx.length(&args[0]) as i128),
         ("slice" | "buf", "swap") => {
             let len = cx.length(&args[0]);
             let (i, j) = (index_of(&args[1]), index_of(&args[2]));

@@ -89,6 +89,7 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("dyn", 1, Builtin::Is(Class::Owned)),
     ("vec", 1, Builtin::Holds(Class::Owned)),
     ("buf", 1, Builtin::Holds(Class::Owned)),
+    ("ringbuf", 1, Builtin::Holds(Class::Owned)),
     ("map", 2, Builtin::Holds(Class::Owned)),
     ("store", 2, Builtin::Holds(Class::Owned)),
     ("pool", 1, Builtin::Holds(Class::Owned)),

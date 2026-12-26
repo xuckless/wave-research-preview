@@ -6,7 +6,7 @@ Every pair must print the same results first. A figure is the least of ROUNDS ru
 the slowest was above it. C is compiled by the same Clang with the same CPU as `wave build` takes.
 
 What the figures do not say by themselves:
-- `queue.c` is a ring, which moves an element only when it grows. The one in Wave keeps all in one run and moves them now and then.
+- `queue.c` is a ring as well, and one that only this loop sees, so Clang keeps where it begins in a register.
 - `least.c` moves the others into the hole that is left, where Wave swaps.
 - `fixed` in `words.c` is `snprintf`.
 - Wave checks every index and every sum that it cannot prove.

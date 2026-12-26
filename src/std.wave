@@ -70,7 +70,7 @@ interface vec {
     fn insert_at[t: any](v: mut vec[t], i: i64, x: move t) needs { alloc }
     fn remove_at[t: any](v: mut vec[t], i: i64) -> t needs {}
     fn clear[t](v: mut vec[t]) needs {}
-    // With whatever places the `buf` had left. Nothing is copied, unless some were free in front: then all move there.
+    // With whatever places the `buf` had left. Nothing is copied.
     fn from_buf[t: any](b: move buf[t]) -> vec[t] needs {}
     fn drain[t: any](c: move vec[t], f: mut fn(move t)) needs { await f }
 }
@@ -101,18 +101,22 @@ interface buf {
     fn from_vec[t: any](v: move vec[t]) -> buf[t] needs { alloc }
     fn push[t: any](b: mut buf[t], x: move t) needs {}
     fn pop[t: any](b: mut buf[t]) -> t needs {}
-    // Both ends give and take, and nothing in between moves. What is taken from the front leaves a place free there.
-    fn push_front[t: any](b: mut buf[t], x: move t) needs {}
-    fn pop_front[t: any](b: mut buf[t]) -> t needs {}
-    // How many places are free in front.
-    fn before[t: any](b: buf[t]) -> i64 needs {}
-    // Moves all of them at once, until so many are.
-    fn shift[t: any](b: mut buf[t], before: i64) needs {}
     fn swap[t: any](b: mut buf[t], i: i64, j: i64) needs {}
     fn pair[t: any](b: mut buf[t], i: i64, j: i64) -> mut slice.two[t] from b needs {}
     fn len[t: any](b: buf[t]) -> i64 needs {}
     fn cap[t: any](b: buf[t]) -> i64 needs {}
     fn drain[t: any](c: move buf[t], f: mut fn(move t)) needs { await f }
+}
+// Room for `cap` elements that gives and takes at both ends without moving any. `r[i]` is the one that has `i` before it.
+interface ringbuf {
+    fn new[t: any](cap: i64) -> ringbuf[t] needs { alloc }
+    fn push_back[t: any](r: mut ringbuf[t], x: move t) needs {}
+    fn push_front[t: any](r: mut ringbuf[t], x: move t) needs {}
+    fn pop_back[t: any](r: mut ringbuf[t]) -> t needs {}
+    fn pop_front[t: any](r: mut ringbuf[t]) -> t needs {}
+    fn len[t: any](r: ringbuf[t]) -> i64 needs {}
+    fn cap[t: any](r: ringbuf[t]) -> i64 needs {}
+    fn drain[t: any](c: move ringbuf[t], f: mut fn(move t)) needs { await f }
 }
 interface map {
     fn new[k: hash + eq, v]() -> map[k, v] needs { alloc }

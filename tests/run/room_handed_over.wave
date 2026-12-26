@@ -1,4 +1,4 @@
-// A `vec` becomes a full `buf` and back. A place that is free in front of the elements comes behind them then.
+// A `vec` becomes a full `buf` and back, with the places that are free by then.
 import term
 
 type token = linear struct { n: i64 }
@@ -9,10 +9,10 @@ fn main() needs { io.term, alloc } {
         for i in 0..n { push(mut v, "item {i}") }
         var b = buf.from_vec(move v)
         let cap = cap(b)
-        let first = if n > 0 { buf.pop_front(mut b) } else { "none" }
+        let taken = if n > 0 { pop(mut b) } else { "none" }
         var back = vec.from_buf(move b)
         push(mut back, "last")
-        term.print("{first} {cap} {len(back)} {back[0]} {back[len(back) - 1]}")
+        term.print("{taken} {cap} {len(back)} {back[0]} {back[len(back) - 1]}")
     }
     // Two are left of many, so what was large becomes small.
     var few: vec[i64] = []
@@ -24,10 +24,10 @@ fn main() needs { io.term, alloc } {
     push(mut b, token(n: 1))
     var tokens = vec.from_buf(move b)
     push(mut tokens, token(n: 2))
-    // None are left, and the first three places are free.
+    // None are left, and three places are free.
     var gone = buf.from_vec(["a", "b", "c"])
-    while len(gone) > 0 { _ = buf.pop_front(mut gone) }
-    let free = buf.before(gone)
+    while len(gone) > 0 { _ = pop(mut gone) }
+    let free = cap(gone)
     var again = vec.from_buf(move gone)
     push(mut again, "d")
     term.print("{free} {again}")

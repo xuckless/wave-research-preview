@@ -1,0 +1,57 @@
+// A `ringbuf` whose elements own something, begun at every place and filled up to every length, so that what it holds goes over
+// the end of the room in every way. Copies, drops and `drain` have to find the same elements as a plain list does.
+import term
+
+type held = struct { ring: ringbuf[string], left: i64 }
+
+fn filled(start: i64, n: i64) -> ringbuf[string] needs { alloc } {
+    var r = ringbuf.new[string](5)
+    for _ in 0..start {
+        push_back(mut r, "x")
+        _ = pop_front(mut r)
+    }
+    for i in 0..n { if i % 2 == 0 { push_back(mut r, "long enough to own a block, {i}") } else { push_front(mut r, "{i}") } }
+    r
+}
+
+fn wanted(n: i64) -> vec[string] needs { alloc } {
+    var v = vec.new[string]()
+    for i in 0..n { if i % 2 == 0 { push(mut v, "long enough to own a block, {i}") } else { insert_at(mut v, 0, "{i}") } }
+    v
+}
+
+fn main() needs { alloc, io.term } {
+    var seen = 0
+    for start in 0..6 {
+        for n in 0..6 {
+            var plain = wanted(n)
+            var r = filled(start, n)
+            assert len(r) == n and cap(r) == 5
+            for i in 0..n { assert r[i] == plain[i] }
+            // The copy has blocks of its own.
+            var other = held(ring: copy r, left: n)
+            for i in 0..n { append(mut other.ring[i], "!") }
+            for i in 0..n { assert r[i] == plain[i] and other.ring[i] == "{plain[i]}!" }
+            if n == 5 {
+                // Full, and a turn round leaves the last in front.
+                push_front(mut r, pop_back(mut r))
+                insert_at(mut plain, 0, pop(mut plain))
+            }
+            var i = 0
+            drain(move r, fn[mut i, mut seen](s: move string) {
+                assert s == plain[i]
+                i += 1
+                seen += len(s)
+            })
+            assert i == n
+            // The rest is dropped where it lies.
+            for _ in 0..n / 2 { seen += len(pop_back(mut other.ring)) }
+        }
+    }
+    var none_at_all = ringbuf.new[string](0)
+    let empty = copy none_at_all
+    term.print("{seen} {len(empty)} {cap(none_at_all)}")
+    none_at_all = ringbuf.new[string](1)
+    push_front(mut none_at_all, "one")
+    term.print("{none_at_all[0]} {pop_front(mut none_at_all)} {len(none_at_all)}")
+}
