@@ -328,10 +328,160 @@ A file must be closed on every way out, and `defer` does that. Calls that wait a
 `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed(i64)`.
 Only a path needs `io.fs.read` or `io.fs.write`. A function that is given an open `mut f: file` reads it with `suspend, alloc`.
 
+## Waiting, and several things at once
+
+A function that waits, for a file, the network, the clock or another task, has `suspend` in its `needs`, and every call of it is marked
+`await`. With a failure as well, it is `try await f()` or `await f() catch e { … }`.
+
+A nursery holds tasks. Its block ends when all of them have ended, so no task is ever left behind. `spawn` starts one:
+
+```wave
+import fs
+
+fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read_all(mut f)
+}
+
+fn load_both(a: str, b: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
+    var left = ""
+    var right = ""
+    try await nursery n {
+        spawn(n, fn[mut left] { left = try await load(a) })
+        spawn(n, fn[mut right] { right = try await load(b) })
+    }
+    "{left}{right}"
+}
+```
+
+- The closure of a `spawn` lists what the task changes, `fn[mut left]`, and what it takes along, `fn[move c]`. What it only reads needs no mention.
+- A task may read and change only what was made outside of the nursery's block. Anything made inside, such as the variable of a loop, it has to
+  take: `fn[move i]`. A task that is started in a loop cannot change a variable outside; it sends what it has through a channel.
+- What a task changes or reads is held until the nursery ends.
+- A task has no result. It puts what it found into a variable or a channel.
+- When a task fails, the others are cancelled, and the nursery fails with that error. So a task that must not end the others handles its own failures.
+- `nursery n within ms(500) { … }` cancels everything in it after that time and fails with `timed_out`. It needs `io.clock`, and also stands
+  around a single slow call.
+- All tasks of a nursery take turns on one thread, so nothing happens between two `await`s. A task that computes for long holds up the others.
+- Cancelled tasks still run their `defer`s, which may wait.
+
+### Channels and signals
+
+```wave
+import channel
+import clock
+
+fn squares(count: i64, out: move channel.sender[i64]) fails channel.closed needs { suspend, io.clock } {
+    for i in 0..count {
+        await clock.sleep(ms(10))
+        with slot = try await reserve(out) { put(move slot, i * i) }
+    }
+}
+
+fn sum_of_squares(count: i64) -> i64 fails channel.closed needs { suspend, io.clock, alloc } {
+    let channel(tx, rx) = channel.new[i64](4)
+    var total = 0
+    try await nursery n {
+        spawn(n, fn[move tx] { try await squares(count, move tx) })
+        while true {
+            match await recv(rx) {
+                some(x) => { total += x },
+                none => { break },
+            }
+        }
+    }
+    total
+}
+
+test "channel" { assert (catch await sum_of_squares(4)) == ok(14) }
+```
+
+- `channel.new[t](16)` has room for 16 items. `with slot = try await reserve(tx) { put(move slot, x) }` waits for room, and fails with
+  `channel.closed` when there is no receiver any more. `offer(tx, x)` never waits: it is false, and the item is gone, when there is no room. It needs `par`.
+- `recv(rx)` gives `none` once every sender is gone. A `tx` that you still hold is one too, so give the last one away.
+- `copy tx` makes another sender. Several tasks may `recv` from one `rx`, and each item goes to one of them.
+- `let done = signal.new()` (`import signal`), `notify(done)`, `await wait(done)`: one `notify` ends one `wait`, also if it comes first.
+
+### Every core
+
+`par for x in list { … }` runs its items on all cores, and needs `par`. `await par for` does it with items that wait, and has a limited number of
+them under way. An item cannot change what is outside: use a channel, or an `atomic` (`let hits = atomic.new(0)`, `_ = add(hits, 1)`, `load(hits)`).
+
+### The network and other programs
+
+```wave
+import net
+
+fn greet(c: mut net.conn) fails net_err needs { suspend, alloc } {
+    let name = try await net.read(mut c, 100)
+    try await net.write(mut c, bytes("hello, "))
+    try await net.write(mut c, name)
+}
+
+fn visitor(c: move net.conn) needs { suspend, alloc } {
+    var conn = move c
+    defer await net.close(move conn)
+    await greet(mut conn) catch _ { }
+}
+
+fn serve(l: mut net.listener) fails net_err needs { suspend, io.net.listen, alloc } {
+    try await nursery n {
+        while true {
+            let c = try await net.accept(mut l)
+            spawn(n, fn[move c] { await visitor(move c) })
+        }
+    }
+}
+
+fn ask(addr: str, name: str) -> string fails net_err needs { suspend, io.net.connect, alloc } {
+    var c = try await net.connect(addr)
+    defer await net.close(move c)
+    try await net.write(mut c, bytes(name))
+    try await net.finish(mut c)
+    try await net.read_all(mut c, 10_000)
+}
+
+fn try_it(got: mut string) fails net_err | timed_out needs { suspend, io, alloc } {
+    var l = try await net.listen("127.0.0.1:0")
+    defer await net.close(move l)
+    let addr = "127.0.0.1:{net.port(l)}"
+    try await nursery n within sec(1) {
+        spawn(n, fn[mut l] { try await serve(mut l) })
+        got = try await ask(addr, "Ann")
+    }
+}
+
+test "greeted" {
+    var got = ""
+    await try_it(mut got) catch _ { }
+    assert got == "hello, Ann"
+}
+```
+
+- `net.conn`, `net.listener` and `fs.file` must be closed on every path. A parameter cannot be changed, so whoever is given one by `move` writes
+  `var conn = move c` first.
+- `net.read(mut c, most)` gives what is there, which may be a part of a message or several. Nothing means that the other end sends no more.
+- Two tasks can use one connection at once, one for each half: `mut c.incoming` to read and `mut c.outgoing` to write. Their types are
+  `net.reading` and `net.writing`.
+- In a `test` the network is in memory and the clock is virtual, so that ten seconds take no time. `wave run` uses the real ones.
+
+```wave
+import proc
+
+fn listing(dir: str) -> string fails proc_err needs { suspend, io.proc, alloc } {
+    var c = proc.command("ls", ["-l"])
+    c.dir = some(copy dir)
+    let f = try await proc.run(c)
+    if f.ending != exited(0) { return "" }
+    unwrap_or(string.from_bytes(f.out), "")
+}
+```
+
 ## The library
 
-Functions are called by name, `len(v)`, with no dot. Only `term`, `fs` and `math` are imported and written in front, as in
-`term.print`.
+Functions are called by name, `len(v)`, with no dot. Only `term`, `fs`, `math`, `clock`, `net`, `proc`, `rand` and `env` are imported and
+written in front, as in `term.print`. `channel`, `signal` and `atomic` are imported too, but only `new` has the name in front.
 
 | For | Functions |
 |---|---|
@@ -348,3 +498,10 @@ Functions are called by name, `len(v)`, with no dot. Only `term`, `fs` and `math
 | `math` | `math.sqrt(x)`, `math.floor(x)`, `math.round(x)`, `math.pow(x, y)` |
 | `term` | `term.print(s)` writes a line, `term.print_error(s)`, `term.read_line() -> option[string]` |
 | `fs` | `fs.open(path)`, `fs.read_all(mut f)`, `fs.close(move f)`, `fs.size(path) -> i64`, `fs.list(path)`, a `vec` of entries with a `name` and a `kind` |
+| `channel` | `channel.new[t](room)`, taken apart by `let channel(tx, rx) = …` into a `channel.sender[t]` and a `channel.receiver[t]`; `recv(rx) -> option[t]`, `with slot = try await reserve(tx) { put(move slot, x) }`, `offer(tx, x) -> bool`; `drain(move rx, f)` hands what is left to `f`, which connections in a channel need |
+| `signal` | `signal.new()`, `notify(s)`, `wait(s)`; its type is `signal` |
+| `atomic` | `atomic.new(0)`, `load(a)`, `store(a, x)`; `add(a, x)` and `max(a, x)` give back what was there before; its type is `atomic[i64]` |
+| `clock` | `clock.sleep(ms(100))`, `clock.now()` in nanoseconds; `ms(n)` and `sec(n)` need no import |
+| `net` | `net.listen(addr)`, `net.port(l)`, `net.accept(mut l)`, `net.connect(addr)`, `net.read(mut c, most) -> vec[u8]`, `net.read_all(mut c, limit) -> string`, `net.write(mut c, bytes)`, `net.finish(mut c)` says that nothing more is sent, `net.close(move c)`. `net_err` is `refused`, `disconnected`, `in_use`, `bad_address`, `unreachable` and a few more |
+| `proc` | `proc.command(program, args)` with the fields `dir`, `env`, `stdin`; `proc.run(c)` gives `ending`, which is `exited(code)` or `killed_by(signal)`, and the bytes `out` and `error`. Cancelling it kills the program. `proc_err` is `not_found`, `denied` and a few more |
+| `rand`, `env` | `rand.secret_range(from, to)`, `env.get(name) -> option[string]` |
