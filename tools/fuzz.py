@@ -177,6 +177,15 @@ class Gen:
             return r.choice([f"{v.name}.x", f"{v.name}.at[{r.randrange(3)}]"])
         return f"len({self.look('string', 1)})"
 
+    def shifted(self):
+        """A shift in a type of any width, by an amount that is written there or not. What is shifted may be written as well: of
+        that C would make an `int`."""
+        r, sign, bits = self.r, self.r.choice("iu"), self.r.choice([8, 16, 32, 64])
+        n, top = f"trunc[{sign}{bits}](n)", 1 << (bits - (sign == "i"))
+        what = r.choice([n, "1", str(r.randrange(top)), f"-{r.randrange(1, top)}" if sign == "i" else str(top - 1)])
+        by = r.choice([str(r.randrange(bits)), str(bits - 1), f"(n & {bits - 1})"])
+        return f"trunc[i64](({what} {r.choice(['<<', '>>'])} {by}) {r.choice('|^&')} {n})"
+
     def stretch(self, list):
         """A part that says its length, which the C is told (src/emit/expr.rs): most are there, some are less than nothing, and
         some end where no number is."""
@@ -573,7 +582,9 @@ class Gen:
             text += f"fn f{i}(n: i64, arg: move rec, log: mut string) -> {self.ret} fails e1 | e2 needs {{ alloc }} {{\n" + "\n".join(self.out) + "\n}\n"
             self.fns.append((f"f{i}", self.ret))
         calls = "\n".join(f'    let r{i} = catch f{i}(n, rec(name: "arg", n: n, tags: many("t", n)), mut log)\n    term.print("{{r{i}}} {{log}}")' for i in range(len(self.fns)))
-        return text + 'fn main(args: vec[string]) needs { alloc, io.term } {\n    let n = with t = parse_i64(args[1]) { match t { some(x) => x, none => 0 } }\n    var log = ""\n' + calls + "\n}\n"
+        # In front, since many of them end in a trap.
+        shifts = '    term.print("' + " ".join(f"{{{self.shifted()}}}" for _ in range(8)) + '")\n'
+        return text + 'fn main(args: vec[string]) needs { alloc, io.term } {\n    let n = with t = parse_i64(args[1]) { match t { some(x) => x, none => 0 } }\n    var log = ""\n' + shifts + calls + "\n}\n"
 
 
 def run(command, seed=None):
