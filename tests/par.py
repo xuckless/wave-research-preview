@@ -175,7 +175,7 @@ MISTAKES = [
     ("a cancel ends a wait that another thread has served", "        if (!waits) continue;\n", "", "address,undefined", "tasks/par_across"),
     ("channels have no lock", "  for (int tries = 0; atomic_exchange_explicit(l, 1, memory_order_acquire); tries++) {", "  for (int tries = 0; false; tries++) {", "address,undefined", "tasks/par_across"),
     ("a thread sleeps without another look at its inbox", "  bool more = atomic_load(&x->inbox);", "  bool more = false;", "address,undefined", "tasks/par_across"),
-    ("nobody rings", "  ratev_driver_notify(to->io.driver);\n}\n/// Does", "}\n/// Does", "address,undefined", "tasks/par_across"),
+    ("nobody rings", "  if (asleep != AWAKE) wave_ring(to);\n", "", "address,undefined", "tasks/par_across"),
     ("who was rung counts as asleep", "atomic_store(&to->asleep, AWAKE), wave_threads.awake++;", "atomic_store(&to->asleep, AWAKE);", "address,undefined", "tasks/par_across"),
     ("other threads do not hear of a cancel", "if (call && !p->was_called) ", "if (false) ", "address,undefined", "tasks/par_across"),
     ("a part ends before its cancel is answered", "if (!p->has_ended || p->was_called != p->has_answered) return;", "if (!p->has_ended) return;", "address,undefined", "tasks/par_across"),
