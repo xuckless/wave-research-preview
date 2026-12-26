@@ -34,8 +34,10 @@ SLOW = "slow to ring"
 LATE = "slow to start"
 # Each folder takes a while to list, and whoever does it stands still.
 FOLDERS = "slow folders"
-CHECKS = {**SANITIZERS, **dict.fromkeys([SLOW, LATE, FOLDERS], SANITIZERS["address,undefined"]), "none": ["-fstack-clash-protection", "-DWAVE_CHECKED", "-DWAVE_STACK=((size_t)32<<20)"], **dict.fromkeys([*STACKS, *DRIVERS], SANITIZERS["address,undefined"])}
-ONLY = {"run/par_for": [*SANITIZERS, *STACKS], **dict.fromkeys(["tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS, *DRIVERS]), "tasks/par_inner": [*SANITIZERS, SLOW, LATE], "tasks/par_folders": [*SANITIZERS, FOLDERS], "run/par_large_frames": ["none"], "run/par_traps deep": ["address,undefined"]}
+# Room for the 10,000 calls that a program may have open, and no more: one that does not count them fills it.
+DEEP = "a small stack"
+CHECKS = {**SANITIZERS, DEEP: [*SANITIZERS["address,undefined"], "-DWAVE_STACK=((size_t)128<<20)"], **dict.fromkeys([SLOW, LATE, FOLDERS], SANITIZERS["address,undefined"]), "none": ["-fstack-clash-protection", "-DWAVE_CHECKED", "-DWAVE_STACK=((size_t)32<<20)"], **dict.fromkeys([*STACKS, *DRIVERS], SANITIZERS["address,undefined"])}
+ONLY = {"run/par_for": [*SANITIZERS, *STACKS], **dict.fromkeys(["tasks/par_await", "tasks/par_across"], [*SANITIZERS, *STACKS, *DRIVERS]), "tasks/par_inner": [*SANITIZERS, SLOW, LATE], "tasks/par_folders": [*SANITIZERS, FOLDERS], "run/par_large_frames": ["none"], "run/par_traps deep": [DEEP]}
 FULL = "trap: the stack is full, in `deep`\n" if sys.platform == "darwin" else "the stack is full\n"
 # What each program is given, prints and says when it stops.
 ROWS = {
@@ -165,7 +167,7 @@ MISTAKES = [
     ("a thread keeps the room for boxes that wait", "  if (wave_drops.cap) wave_free(wave_drops.data, wave_drops.cap, sizeof(wave_dropped));\n", "", "address,undefined", "run/par_for"),
     ("a stack is reckoned with before it is there", "    if (!stack) {\n      wave_hands.most", "    if (!(stack + GUARD)) {\n      wave_hands.most", "no helper", "run/par_for"),
     ("two traps are told", "if (atomic_flag_test_and_set(&said)) while (true) pause();", "usleep(20000);", "address,undefined", "run/par_traps all"),
-    ("an item counts its calls from nothing", ".depth = depth", ".depth = 0", "address,undefined", "run/par_traps deep"),
+    ("an item counts its calls from nothing", ".depth = depth", ".depth = 0", DEEP, "run/par_traps deep"),
     ("where the stack of a helper ends is not known", "wave_helper_ends[wave_hands.started] = stack + GUARD;", "", "none", "run/par_large_frames"),
     ("a loop that is over stays on the list", "  *at = l->older;\n", "", "address,undefined", "random"),
     ("a thread with tasks keeps the room for boxes that wait", "    wave_tasks_close(&g->x);\n  }\n  wave_thread_over();", "    wave_tasks_close(&g->x);\n  }\n  wave_line_over();", "address,undefined", "tasks/par_across"),
