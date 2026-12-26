@@ -3,6 +3,7 @@ import binary
 import encodings
 import fs
 import lines
+import paths
 import term
 
 // What was cut into lines has each line with its number, and what stopped it.
@@ -56,6 +57,14 @@ fn done(f: str, a: str, b: str, raw: slice[u8]) -> string needs { alloc } {
         "numbers" => in_numbers(raw),
         "varint" => varint(raw),
         "lines" => in_lines(raw, b),
+        "join" => paths.join(a, b),
+        "name" => copy paths.name(a),
+        "folder" => paths.folder(a),
+        "ending" => copy paths.ending(a),
+        "clean" => paths.clean(a),
+        "relative" => unwrap_or(paths.relative(a, b), "none"),
+        "is_within" => "{paths.is_within(a, b)}",
+        "matches" => "{paths.matches(a, b)}",
         _ => "there is no {f}",
     }
 }
