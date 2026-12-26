@@ -166,7 +166,7 @@ MISTAKES = [
     ("a helper keeps the room for its lines", "    wave_thread_over();\n    pthread_mutex_lock", "    pthread_mutex_lock", "address,undefined", "random"),
     ("a thread keeps the room for boxes that wait", "  if (wave_drops.cap) wave_free(wave_drops.data, wave_drops.cap, sizeof(wave_dropped));\n", "", "address,undefined", "run/par_for"),
     ("a stack is reckoned with before it is there", "    if (!stack) {\n      wave_hands.most", "    if (!(stack + GUARD)) {\n      wave_hands.most", "no helper", "run/par_for"),
-    ("two traps are told", "if (atomic_flag_test_and_set(&said)) while (true) pause();", "usleep(20000);", "address,undefined", "run/par_traps all"),
+    ("two traps are told", "if (atomic_flag_test_and_set(&wave_said)) while (true) pause();", "usleep(20000);", "address,undefined", "run/par_traps all"),
     ("an item counts its calls from nothing", ".depth = depth", ".depth = 0", DEEP, "run/par_traps deep"),
     ("where the stack of a helper ends is not known", "wave_helper_ends[wave_hands.started] = stack + GUARD;", "", "none", "run/par_large_frames"),
     ("a loop that is over stays on the list", "  *at = l->older;\n", "", "address,undefined", "random"),
