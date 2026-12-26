@@ -159,8 +159,13 @@ def twice(split, files):
     return {**files, path: f"import {m}\n" + text}
 
 
+def like_the_library(split, files):
+    path, text = split.r.choice(list(files.items()))
+    return {**files, "geo/channel.wave": "pub fn one() -> i64 needs {} { 1 }\n", path: "import geo.channel\n" + text}
+
+
 # What is spoiled, and the codes that may answer it.
-SPOILS = [(without_import, {"E0101", "E0105"}), (without_pub, {"E0127"}), (bare, {"E0101"}), (circle, {"E0901"}), (twice, {"E0902"})]
+SPOILS = [(without_import, {"E0101", "E0105"}), (without_pub, {"E0127"}), (bare, {"E0101", "E0110"}), (circle, {"E0901"}), (twice, {"E0902"}), (like_the_library, {"E0902"})]
 
 
 def write(folder, files):
@@ -180,7 +185,8 @@ def plain(run):
 def source_of(seed, folder):
     """An accepted program and the arguments to run it with, or nothing."""
     if seed % 3 == 0:
-        text = re.sub(r"\bcount\b(?=\()", "counted", fuzz.Gen(seed).program())
+        # A name that is something else further out would get a module in front there too.
+        text = re.sub(r"\bwhole\b(?!\()", "entire", re.sub(r"\bcount\b(?=\()", "counted", fuzz.Gen(seed).program()))
         path = folder / f"{seed}-whole.wave"
         path.write_text(text)
         return (path, ["1"]) if told([WAVE, "check", path])[0] == 0 else None
