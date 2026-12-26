@@ -4,7 +4,7 @@ Those that only `wave build` reports are looked for with the files of tests/sett
 
 One build serves every mutant: a copy of the checker under target/ takes the place to silence from an environment variable.
 """
-import os, re, shutil, subprocess, sys
+import os, re, shutil, signal, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import cache
@@ -26,6 +26,21 @@ MUTED = ('std::env::var("MUTE").is_ok_and(|m| m == format!("{}:{}", place.0.rspl
 # The endless ones would only cost time.
 SKIP_CODES = {"nothing"}
 SKIP = {"example_endless", "example_idle", "example_idle_list", "example_idle_removed", "example_idle_copy", "example_idle_equal", "example_idle_text", "par_idle", "await_par_idle"}
+# In MB. Without a check a program may ask for memory without end, faster than the limit of time can stop it.
+MOST_MEMORY = 1000
+
+
+def watch_memory():
+    """Ends each program of ours that takes too much, which counts as noticed. macOS has no limit that a program could be given."""
+    while True:
+        rows = subprocess.run(["ps", "-axo", "pid=,ppid=,rss="], capture_output=True, text=True).stdout.splitlines()
+        for pid, parent, size in (map(int, row.split()) for row in rows):
+            if parent == os.getpid() and size > MOST_MEMORY * 1000:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        time.sleep(0.1)
 
 
 def instrument(text):
@@ -141,6 +156,7 @@ def main():
                 return True
         return False
 
+    threading.Thread(target=watch_memory, daemon=True).start()
     assert not any(noticed("nothing", of) for of in programs), "the copy must behave like the checker"
     # Such as `tools/mutate.py headers.rs`.
     sites = places(sys.argv[1:] or FILES)
