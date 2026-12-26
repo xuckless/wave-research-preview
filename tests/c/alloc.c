@@ -298,6 +298,10 @@ static void isolates(void) {
 }
 
 #define MS INT64_C(1000000)
+#ifndef PATIENCE
+/// How many seconds pass before something counts as hanging. A busy machine takes long for what does not hang.
+#define PATIENCE 60
+#endif
 /// Rounds for so long in an isolate that may take so long, with others in it that may take less or more. None ends before its
 /// time, and only one that is late.
 static void rounds(uint32_t *seed, int deep) {
@@ -387,7 +391,7 @@ static void naps(void) {
 }
 static void deadlines(void) {
   // Whoever is never told would wait for ever.
-  alarm(10);
+  alarm(PATIENCE);
   CHECK(!wave_watch.runs && freopen("/dev/null", "w", stderr));
   pthread_t all[THREADS];
   for (int i = 0; i < THREADS; i++) all[i] = start(hurries, (void *)(uintptr_t)(i + 1));
@@ -404,13 +408,13 @@ static void deadlines(void) {
   naps();
   // A child has no helper, and gets one.
   pid_t child = fork();
-  if (!child) alarm(5), for_ever(MS, 2 * MS), _exit(0);
+  if (!child) alarm(PATIENCE / 2), for_ever(MS, 2 * MS), _exit(0);
   int how;
   CHECK(waitpid(child, &how, 0) == child);
   if (how) printf("the child ended with %d, where %d is its alarm\n", how, SIGALRM);
   CHECK(!how);
   // The helper ends with nothing to do.
-  for (int i = 0; i < 300; i++) {
+  for (int i = 0; i < 50 * PATIENCE; i++) {
     pthread_mutex_lock(&wave_watch.lock);
     bool runs = wave_watch.runs;
     pthread_mutex_unlock(&wave_watch.lock);

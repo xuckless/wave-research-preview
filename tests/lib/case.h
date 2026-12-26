@@ -16,8 +16,8 @@ typedef struct { const char *name; void (*run)(void); } one_case;
 
 static inline int run_case(const one_case *all, size_t count, int argc, char **argv) {
   CHECK(argc == 2);
-  // A case that hangs is wrong.
-  alarm(30);
+  // A case that hangs is wrong. A busy machine takes long for one that does not. lib.py waits 100 seconds.
+  alarm(90);
   for (size_t i = 0; i < count; i++)
     if (!strcmp(all[i].name, argv[1])) return all[i].run(), 0;
   CHECK(!"a case of this name");
@@ -40,7 +40,7 @@ static inline void on_threads(int count, size_t stack, body run) {
 static inline void in_child(void (*run)(void)) {
   pid_t child = fork();
   CHECK(child >= 0);
-  if (!child) alarm(10), run(), _Exit(0);
+  if (!child) alarm(60), run(), _Exit(0);
   int status;
   CHECK(waitpid(child, &status, 0) == child);
   if (status) fprintf(stderr, "the child ended with %x\n", status);

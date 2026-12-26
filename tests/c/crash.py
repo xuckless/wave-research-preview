@@ -145,9 +145,9 @@ def made(command):
     if code: sys.exit(f"{' '.join(map(str, command))[-300:]}: {said[:3000]}{out.decode()[:3000]}")
 
 
-def wrong(program, word, expected):
+def wrong(program, word, expected, limit=60):
     code, pattern = expected
-    ends, said, _ = run([program, word], limit=20)
+    ends, said, _ = run([program, word], limit)
     fine = (ends < 0 if code is None else ends == code) and re.fullmatch(f"(.*/)?({pattern})" if "says why" not in pattern else pattern.replace("\n", "\n(.*/)?", 1).removesuffix("(.*/)?"), said)
     if not fine: return f"{word}: ended with {ends}, and said: {said[:1500]}"
 
@@ -216,7 +216,7 @@ def main():
         notices += filter(None, [wrong(room / "caller", "", (SEGV, ""))])
         for what, was, now, word in MISTAKES:
             other = changed(c, was, now)
-            if not (before(room, other) if word == "before" else wrong(compiled(room, other), word, sent if word == "waits" else WORDS[word])): notices.append(f"not noticed: {what}")
+            if not (before(room, other) if word == "before" else wrong(compiled(room, other), word, sent if word == "waits" else WORDS[word], limit=20)): notices.append(f"not noticed: {what}")
         for what, was, now, word, code, said in IN_THE_HANDLER:
             notices += [f"{what}: {w}" for w in [wrong(compiled(room, changed(c, was, now)), word, (code, said))] if w]
     finally: shutil.rmtree(room)

@@ -90,9 +90,9 @@ def changed(text, right, wrong):
     return text.replace(right, wrong)
 
 
-def build(room, how, headers=SOURCE):
+def build(room, how, headers=SOURCE, more=()):
     out = room / f"alloc-{how}"
-    code, said = run(["clang", *FLAGS, *BUILDS[how], "-I", headers, HERE / "alloc.c", "-lm", "-o", out])
+    code, said = run(["clang", *FLAGS, *BUILDS[how], *more, "-I", headers, HERE / "alloc.c", "-lm", "-o", out])
     if code: sys.exit(said)
     return out
 
@@ -148,7 +148,8 @@ def main():
             header = "alloc.h" if was in (SOURCE / "alloc.h").read_text() else "isolate.h"
             right = (SOURCE / header).read_text()
             (headers / header).write_text(changed(right, was, now))
-            if not wrong(build(room, how, headers), ISOLATES if how in IN else ROWS): notices.append(f"not noticed: {what}")
+            # Some of them hang, and nobody needs to wait long for that.
+            if not wrong(build(room, how, headers, ["-DPATIENCE=10"]), ISOLATES if how in IN else ROWS): notices.append(f"not noticed: {what}")
             (headers / header).write_text(right)
         # What nests a million deep is freed. With a sanitizer, which has memory of its own, it is less.
         for how, deep in ((), 1_000_000), (("--sanitize",), 50_000):
