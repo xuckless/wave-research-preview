@@ -23,9 +23,9 @@ MODULES = ["qa", "geo.qb", "geo.far.qc"]
 BASE = [m.split(".")[-1] for m in MODULES]
 WORD = re.compile(r"[A-Za-z_]\w*")
 # What this tool cannot cut, since it knows names and not what they mean: a field or a variable with the name of a function,
-# two things of one name, C, or a clause about what is public then. The two with large
+# two things of one name, C, or a clause about what is public then. Those with large
 # frames need more stack under a sanitizer.
-WHOLE = set("""accessors account blink blocks calls_c clauses closures contracts c_pointers c_traps date dyn dyn_methods
+WHOLE = set("""accessors account blink blocks calls_c child_large_frames clauses closures contracts c_pointers c_traps date dyn dyn_methods
     errdefer_again filled_elsewhere flow generics given_on_one_path given_renamed http interfaces jq json large_frames
     library library_impls lifted match_fresh may_pause null_boxes once one_name_by_type own_names par_large_frames pieces
     place_in_loop pushed_in_loops qsort raw_text routes search shapes show_own sorted_map tally text_in_place traps types usage
