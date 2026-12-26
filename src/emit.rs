@@ -1832,7 +1832,7 @@ impl<'a> Emit<'a> {
             let c = self.c(&ty);
             let under = if matches!(from.kind, ExKind::Int(0..)) { self.length_of(to) } else { None };
             let numbers = Numbers::All { i: &i, from: &a, end: &b };
-            let quick = if ty.is("i64") { self.quick(Turn { at: seq.at, bind: binds[0], list: None, under, numbers, body }) } else { None };
+            let quick = if ty.is("i64") { self.quick(Turn { at: seq.at, bind: binds[0], place: None, list: None, under, numbers, body }) } else { None };
             if quick.is_none() {
                 self.make_room(body, binds[0], &format!("WAVE_ROUNDS({a}, {b})"));
             }
@@ -1863,8 +1863,9 @@ impl<'a> Emit<'a> {
             "items" | "map" => self.value(seq, &ty, How::Lend(mutable)),
             _ => return drop(self.refuse(seq.at, format!("a loop over a `{ty}` that is not written out"))),
         };
+        let (place, own) = binds.split_at(usize::from(place_of(binds, seq).is_some()));
         // Its own copy: `items` is used up on the way, and C may not see that the others stay as they are.
-        let (over, mut quick) = (self.name("over"), None);
+        let (over, mut number, mut quick) = (self.name("over"), i.clone(), None);
         let (head, places) = match kind.as_str() {
             "items" => {
                 let (c, piece) = (self.c(&ty), self.c(&args[0]));
@@ -1872,20 +1873,27 @@ impl<'a> Emit<'a> {
                 self.line(format!("{declared} = {v};"));
                 self.declare(&piece, &i);
                 let next = if args[0].is("str") { format!("next_piece(&{over}, &{i})") } else { format!("WAVE_NEXT_CHUNK({over}, {i})") };
-                (format!("for ({piece} {i}; {next};) "), vec![i.clone()])
+                let mut count = String::new();
+                if let [_] = place {
+                    number = self.name("at");
+                    let declared = self.declare("int64_t", &number);
+                    self.line(format!("{declared} = 0;"));
+                    count = format!("{number}++");
+                }
+                (format!("for ({piece} {i}; {next}; {count}) "), vec![i.clone()])
             }
             "map" => (format!("for ({} = 0; {i} < {v}->len; {i}++) if ({v}->data[{i}].live) ", self.declare("int64_t", &i)), vec![format!("{v}->data[{i}].key"), format!("{v}->data[{i}].value")]),
             _ => {
                 let c = self.c(&list);
                 let declared = self.declare(&c, &over);
                 self.line(format!("{declared} = {v};"));
-                if let Some((total, at)) = self.adds_up(binds[0], body) {
+                if let Some((total, at)) = self.adds_up(own[0], body) {
                     let total = self.local(total);
                     return self.line(format!("{} {total} = total_i64({total}, {over}.data, {over}.len, {at});", self.marked(mark(seq.at))));
                 }
                 let (data, end) = (format!("{over}.data"), format!("{over}.len"));
                 let numbers = Numbers::All { i: &i, from: "0", end: &end };
-                quick = self.quick(Turn { at: seq.at, bind: binds[0], list: Some((seq, &data)), under: None, numbers, body });
+                quick = self.quick(Turn { at: seq.at, bind: own[0], place: place.first().copied(), list: Some((seq, &data)), under: Some(seq), numbers, body });
                 if quick.is_none() {
                     self.make_room(body, binds[0], &format!("(uint64_t){end}"));
                 }
@@ -1893,7 +1901,8 @@ impl<'a> Emit<'a> {
             }
         };
         let ((), code) = self.nested(|cx| cx.scoped(Kind::Block, |cx| {
-            for (b, place) in binds.iter().zip(&places) {
+            place.iter().for_each(|b| cx.bind(*b, &number, cx.scopes.len() - 1));
+            for (b, place) in own.iter().zip(&places) {
                 let ty = cx.local_type(*b);
                 let How::Lend(mutable) = cx.bound(*b) else { unreachable!("a loop lends its elements") };
                 let v = if cx.by_pointer(&ty, mutable) { format!("&{place}") } else { place.clone() };
@@ -2012,7 +2021,16 @@ fn naturals(f: &Func, bare: bool) -> HashSet<usize> {
                 all.insert(binds[0]);
                 writes.push((binds[0], from));
             }
-            StKind::Assign(_, e, _) | StKind::For { seq: e, .. } | StKind::Par { seq: e, .. } | StKind::AwaitPar { seq: e, .. } => lent.push(e),
+            StKind::Par { seq, item } => {
+                let ExKind::Closure { params, .. } = &item.kind else { unreachable!("the checker made one") };
+                all.extend(place_of(params, seq));
+                lent.push(seq);
+            }
+            StKind::For { binds, seq, .. } => {
+                all.extend(place_of(binds, seq));
+                lent.push(seq);
+            }
+            StKind::Assign(_, e, _) | StKind::AwaitPar { seq: e, .. } => lent.push(e),
             StKind::Destructure(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::While(..) | StKind::Yield(_) => {}
         }
     }

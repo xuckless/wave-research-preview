@@ -1,0 +1,7 @@
+// E0114 what a loop takes out of a list has no place in it
+fn f(names: move vec[string], all_of: mut vec[string]) needs { alloc } {
+    for i, x in move names {
+        _ = i
+        push(mut all_of, move x)
+    }
+}

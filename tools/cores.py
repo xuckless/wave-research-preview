@@ -222,7 +222,7 @@ def lines(body, pad):
                     yield from lines(other, pad + "    ")
             else:
                 over, item, inner, waits = rest
-                yield f"{pad}{'await ' * waits}par for " + {"range": "{0} in {3}..{4} {{", "list": "{0} in {2} {{", "each": "mut {0} in {2} {{", "chunks": "mut {0} in chunks(mut {2}, {3}) {{", "cells": "mut cell in {2} {{"}[over[0]].format(item, *over)
+                yield f"{pad}{'await ' * waits}par for " + {"range": "{0} in {3}..{4} {{", "list": "{0} in {2} {{", "each": "mut {0} in {2} {{", "chunks": "n{0}, mut {0} in chunks(mut {2}, {3}) {{", "cells": "mut cell in {2} {{"}[over[0]].format(item, *over)
                 if over[0] == "cells":
                     yield f"{pad}    let {item} = cell.n"
                 yield from lines(inner, pad + "    ")

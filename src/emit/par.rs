@@ -46,7 +46,7 @@ impl<'a> Emit<'a> {
         let ExKind::Closure { captures, params, body, .. } = &item.kind else { unreachable!("the checker made one") };
         let Ty::Fn(f) = self.real(&item.ty) else { unreachable!("a closure is a function") };
         let mutable = f.params.iter().any(|p| p.0 == Mode::Mut);
-        let Some(over) = self.over(seq, mutable, ["over", "i", "piece"]) else { return };
+        let Some(over) = self.over(params, seq, mutable, ["over", "i", "piece"]) else { return };
         if self.state.dead {
             return;
         }
@@ -144,7 +144,7 @@ impl<'a> Emit<'a> {
             let (_, binds, seq, _) = St::shared(run);
             let mutable = binds.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });
             let (name, count) = (self.name("over"), self.name("count"));
-            let Some(over) = self.over(seq, mutable, [&name, "", ""]) else { return };
+            let Some(over) = self.over(binds, seq, mutable, [&name, "", ""]) else { return };
             let declared = self.declare("int64_t", &count);
             self.line(format!("{declared};"));
             self.braces("", format!("{} {name} = {}; (void){name};\n{count} = {};\n", over.c, over.value, over.count));
@@ -159,7 +159,7 @@ impl<'a> Emit<'a> {
         let ExKind::Local(next) = next.kind else { unreachable!("the checker made it") };
         let mutable = binds.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });
         let (name, i, piece, count) = (self.name("over"), self.name("i"), self.name("piece"), self.name("count"));
-        let Some(over) = self.over(seq, mutable, [&name, &i, &piece]) else { return };
+        let Some(over) = self.over(binds, seq, mutable, [&name, &i, &piece]) else { return };
         let next = self.local(next);
         for (c, name, value) in [(over.c.as_str(), &name, over.value), ("int64_t", &count, over.count), ("int64_t", &i, "0".into())] {
             let declared = self.declare(c, name);
@@ -187,7 +187,7 @@ impl<'a> Emit<'a> {
     }
 
     /// `o`, `i` and `piece` are the names of what it goes over, of the number and of the item.
-    fn over(&mut self, seq: &'a Ex, mutable: bool, [o, i, piece]: [&str; 3]) -> Option<Over> {
+    fn over(&mut self, binds: &[usize], seq: &'a Ex, mutable: bool, [o, i, piece]: [&str; 3]) -> Option<Over> {
         if let ExKind::Range(a, b) = &seq.kind {
             let ty = self.real(&a.ty);
             let (a, b) = (self.value(a, &ty, How::Own), self.value(b, &ty, How::Own));
@@ -200,7 +200,7 @@ impl<'a> Emit<'a> {
         let Ty::Named(kind, args) = &ty else { return None };
         let how = How::Lend(mutable);
         let list = Ty::of("slice", args[0].clone());
-        Some(match kind.as_str() {
+        let mut over = match kind.as_str() {
             "vec" | "slice" | "array" | "buf" => {
                 let value = self.value(seq, &list, how);
                 Over { c: self.c(&list), value, count: format!("{o}.len"), gap: None, piece: None, places: vec![format!("{o}.data[{i}]")] }
@@ -217,6 +217,10 @@ impl<'a> Emit<'a> {
                 Over { c: self.c(&carried), value, count: format!("{o}->len"), gap: Some(format!("!{o}->data[{i}].live")), piece: None, places }
             }
             _ => unreachable!("the checker allows no other"),
-        })
+        };
+        if place_of(binds, seq).is_some() {
+            over.places.insert(0, i.into());
+        }
+        Some(over)
     }
 }

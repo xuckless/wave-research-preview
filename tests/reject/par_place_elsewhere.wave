@@ -1,0 +1,4 @@
+// E0710 the place of an item opens no other list
+fn f(v: slice[i64], out: mut slice[i64]) needs { par } {
+    par for i, x in v { out[i] = x }
+}

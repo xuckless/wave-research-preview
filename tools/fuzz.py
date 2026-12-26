@@ -394,7 +394,12 @@ class Gen:
         if k == 7 and (v := self.pick("vec[string]")):
             x, m = self.fresh(), self.loop
             self.loop = 1
-            self.lending(f"for {x} in {v.name} {{", [Var(x, "string", False, self.depth + 1, False)], 2)
+            item = Var(x, "string", False, self.depth + 1, False)
+            if r.random() < .5:
+                i = self.fresh()
+                self.lending(f"for {i}, {x} in {v.name} {{", [Var(i, "i64", False, self.depth + 1), item], 2)
+            else:
+                self.lending(f"for {x} in {v.name} {{", [item], 2)
             self.loop = m
             return
         if k == 8 and r.random() < .3:
