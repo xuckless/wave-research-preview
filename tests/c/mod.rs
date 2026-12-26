@@ -153,8 +153,9 @@ fn examples_hear_of_c() {
 /// What the linker says comes first and whole, and then where the name comes from: an `extern`, or a file of C.
 #[test]
 fn what_the_linker_misses_has_a_place() {
-    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("missed");
     all_of(&[&[][..], &["--sanitize"]], |how| {
+        // Both run at once, and what is built for one processor lies beside the program.
+        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("missed{}", how.len()));
         let done = Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave("tests/c/missed/missed")).arg("-o").arg(&out).args(*how).output().unwrap();
         let (said, ours) = (String::from_utf8_lossy(&done.stderr), String::from_utf8_lossy(&done.stdout));
         let places: Vec<&str> = ours.lines().filter(|l| l.contains(": E0814 ")).collect();
