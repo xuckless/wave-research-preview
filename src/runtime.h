@@ -367,6 +367,8 @@ static inline void sure_in(int64_t i, int64_t len, bool *sure) { if ((uint64_t)i
 /// Says at the end of a block whether every number was from -2^50 to 2^50 - 1, as `wave_adds` does.
 static inline int64_t sure_small(int64_t n, uint64_t *bits) { *bits |= (uint64_t)n + (1ull << 50); return n; }
 #define SURE_SMALL(bits) (!((bits) >> 51))
+/// What a block of src/emit/quick.rs has changed, as it was. No two blocks need it at the same time on one thread.
+static WAVE_OWN uint64_t wave_old[1024];
 /// Whether a counter may still go 2^62 either way.
 static inline bool sure_room(int64_t n) { return (uint64_t)n + (1ull << 62) < 1ull << 63; }
 
