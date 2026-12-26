@@ -166,11 +166,14 @@ fn main() needs { par, alloc, io.term } {
         var list = vec.new[i64]()
         append(mut list, v)
         let channel(tx, rx) = channel.new[i64](4)
-        opened(mut list, i, move tx, vec.new[i64](), rx)
+        // What is on the heap shows a drop that is missing, since a checked build counts what is left.
+        var spare = vec.new[i64]()
+        push(mut spare, i)
+        opened(mut list, i, move tx, move spare, rx)
         var m = map.new[string, string]()
         if i == 1 { insert(mut m, "k", "found") }
         let channel(tx2, rx2) = channel.new[i64](4)
-        found(m, move tx2, "a", rx2)
+        found(m, move tx2, "spare {i}", rx2)
         v[0] = 2
     }
     for c in [true, false] {
