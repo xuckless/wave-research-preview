@@ -208,7 +208,8 @@ def source_of(seed, folder):
     """An accepted program and the arguments to run it with, or nothing."""
     if seed % 3:
         path = folder / f"{seed}-real.wave"
-        path.write_text(unbound(REAL[seed % len(REAL)].read_text()))
+        # Drawn, since counting on by the seed would leave out every third program where their number is a multiple of 3.
+        path.write_text(unbound(random.Random(seed).choice(REAL).read_text()))
         return path, []
     if seed % 2:
         # A name that is something else further out would get a module in front there too.
