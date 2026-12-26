@@ -706,6 +706,8 @@ const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
 
 /// Program, arguments, what it prints, and its exit code.
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
+    ("tests/run/box_taken_apart", &[], "1 token 1\nl 0\n3 token 3\n5 token 4 of note\ntoken 0\ntoken 0\ntoken 1!\nno 2\n", 0),
+    ("tests/run/limits_reached", &[], "5 1\n1e-45 3.4028235e38 5e-324 1.7976931348623157e308 0.0 0.0001\nnone\n", 0),
     ("tests/run/par_errors", &[], "big 30\nsmall 40\nsmall 40\nbig(78)\n", 0),
     ("tests/run/par_for", &[], "0 256000\n10 17\n14984\nodd 201\n", 0),
     ("tests/run/modules/modules", &[], "point(x: 3, tag: own)\nshapes.point(x: 4, y: 5)\nown bad 7\ntheir bad x\nbusy\nfine\n20 5 10\na point 3 their point 20\n20 8 true\na\nb\n2\n4 tree(value: 0, kids: [tree(value: 3, kids: []), tree(value: 1, kids: [])])\n6\nsq9\n", 0),

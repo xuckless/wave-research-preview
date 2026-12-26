@@ -920,8 +920,9 @@ impl Cx<'_> {
             StmtKind::Destructure { mutable, path, names, value } => {
                 let mut value = self.expr(value, None);
                 self.own(&mut value, false);
-                let fields = self.w.fields(&value.ty).unwrap_or_default();
-                if let Some(module) = self.w.sealed(&value.ty) {
+                let of = peel(&value.ty);
+                let fields = self.w.fields(of).unwrap_or_default();
+                if let Some(module) = self.w.sealed(of) {
                     self.say("E0117", path.at, format!("only `{module}` takes a `{}` apart", value.ty)).hint("close it");
                 } else if value.ty != Ty::Never && (self.w.whole(&path.text, path.at).is_none_or(|p| !value.ty.is(&p)) || fields.len() != names.len()) {
                     self.say("E0110", path.at, format!("a `{}` with {} fields does not open as `{}` with {}", value.ty, fields.len(), path.text, names.len()));

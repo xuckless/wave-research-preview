@@ -1,0 +1,8 @@
+// E0214 taking what is in a box apart ends the box
+type tok = linear struct { n: i64 }
+
+fn both(b: move box[tok]) -> i64 needs {} {
+    let tok(n) = move b
+    let tok(m) = move b
+    n + m
+}

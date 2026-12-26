@@ -1,0 +1,45 @@
+// `let … = move b` looks into a `box`, as a `match` does. The box ends there, and what was in it goes on.
+import term
+
+type tok = linear struct { n: i64, name: string }
+type pair = struct { left: string, right: vec[string] }
+type two = linear struct { first: box[tok], second: box[box[tok]], note: string }
+
+fn new_tok(n: i64) -> box[tok] needs { alloc } { box (tok(n: n, name: "token {n}")) }
+
+fn end(b: move box[tok]) needs { alloc, io.term } {
+    let tok(n, name) = move b
+    term.print("{n} {name}")
+}
+
+fn drop_name(b: move box[tok]) needs {} { let tok(_, _) = move b }
+
+fn risky(n: i64) -> box[tok] fails string needs { alloc } {
+    if n > 1 { fail "no {n}" }
+    new_tok(n)
+}
+
+fn either(n: i64) -> string fails string needs { alloc, io.term } {
+    let tok(had, name) = try risky(n)
+    if had == 0 { return move name }
+    for i in 0..3 {
+        let tok(_, inner) = new_tok(i)
+        if i == 1 { break }
+        term.print(inner)
+    }
+    "{name}!"
+}
+
+fn main() needs { alloc, io.term } {
+    end(new_tok(1))
+    drop_name(new_tok(2))
+    let pair(left, right) = box (pair(left: "l", right: vec.new[string]()))
+    term.print("{left} {len(right)}")
+    let two(first, second, note) = box (two(first: new_tok(3), second: box new_tok(4), note: "note"))
+    end(move first)
+    var tok(n, name) = move second
+    n += 1
+    append(mut name, " of {note}")
+    term.print("{n} {name}")
+    for i in 0..3 { term.print(either(i) catch e { "{e}" }) }
+}

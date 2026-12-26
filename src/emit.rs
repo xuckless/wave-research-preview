@@ -1497,10 +1497,11 @@ impl<'a> Emit<'a> {
                 self.bind(*i, &v, around);
             }
             StKind::Destructure(names, e) => {
-                let ty = self.real(&e.ty);
+                // Out of its box, if it is in one, which ends here.
+                let ty = peel(&self.real(&e.ty)).clone();
                 let v = self.value(e, &ty, How::Own);
                 self.take(&v);
-                let fields = self.w.fields(peel(&ty)).unwrap_or_default();
+                let fields = self.w.fields(&ty).unwrap_or_default();
                 for (i, (field, _)) in names.iter().zip(fields) {
                     self.bind(*i, &format!("{v}.f_{field}"), around);
                 }

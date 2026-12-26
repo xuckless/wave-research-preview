@@ -1,0 +1,10 @@
+// E0402 a linear part of what was in a box is used up like any other
+type tok = linear struct { n: i64 }
+type two = linear struct { a: tok, b: tok }
+
+fn end(t: move tok) needs {} { let tok(_) = move t }
+
+fn half(b: move box[two]) needs {} {
+    let two(a, b2) = move b
+    end(move a)
+}
