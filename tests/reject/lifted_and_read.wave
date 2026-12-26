@@ -1,0 +1,2 @@
+// E0312 `v` is held, so it cannot be read here
+fn f(v: mut slice[i64]) -> i64 needs {} { with _ = lift(mut v, 0) { v[0] } }

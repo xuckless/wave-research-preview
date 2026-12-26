@@ -1,0 +1,22 @@
+// A `mut fn` in a variable is passed on with `mut`, as often as one likes.
+import term
+
+fn on(f: mut fn(i64)) needs { f } { f(3) }
+
+fn two(f: mut fn(i64), g: mut fn(i64)) needs { f, g } {
+    f(1)
+    g(2)
+}
+
+fn main() needs { io.term, alloc } {
+    var sum = 0
+    if sum == 0 {
+        var add: mut fn(i64) needs {} = fn[mut sum](x: i64) { sum += x }
+        add(1)
+        for _ in 0..3 { on(mut add) }
+        var plain: mut fn(i64) needs { io.term, alloc } = fn(x: i64) { term.print("{x}") }
+        on(mut plain)
+        two(mut add, mut plain)
+    }
+    term.print("{sum}")
+}

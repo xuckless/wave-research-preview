@@ -89,6 +89,7 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("dyn", 1, Builtin::Is(Class::Owned)),
     ("vec", 1, Builtin::Holds(Class::Owned)),
     ("buf", 1, Builtin::Holds(Class::Owned)),
+    ("ringbuf", 1, Builtin::Holds(Class::Owned)),
     ("map", 2, Builtin::Holds(Class::Owned)),
     ("store", 2, Builtin::Holds(Class::Owned)),
     ("pool", 1, Builtin::Holds(Class::Owned)),
@@ -96,6 +97,8 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("slice", 1, Builtin::Is(Class::View)),
     ("items", 1, Builtin::Is(Class::View)),
     ("slice.two", 1, Builtin::Is(Class::View)),
+    // What `lift` lends. It must not be exchanged for another one, which `swap_places` would do to an owned value.
+    ("slice.gap", 1, Builtin::Is(Class::View)),
     ("map.view", 1, Builtin::Is(Class::View)),
     ("atomic", 1, Builtin::Is(Class::Owned)),
     ("signal", 0, Builtin::Is(Class::Owned)),
@@ -129,7 +132,7 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
 const SHARED: &[(&str, bool, bool)] = &[("channel.sender", true, true), ("channel.receiver", false, true), ("signal", false, true), ("atomic", false, false), ("hook", false, false)];
 
 /// Library functions that lend to the block of a `with`, as an `access fn` does.
-const OPENED: &[(&str, &str)] = &[("channel", "reserve"), ("hook", "state")];
+const OPENED: &[(&str, &str)] = &[("channel", "reserve"), ("hook", "state"), ("slice", "lift")];
 
 /// What 0.2 does with an effect.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -161,7 +164,7 @@ pub fn has(effect: &str) -> Option<Has> {
 }
 
 const LATER_MODULES: &[&str] = &["board"];
-const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
+pub const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones and `OPENED_BY`. `int` marks a whole-number parameter.
 /// An `atomic.value` can be in an `atomic`, and an `atomic.bits` has bits to set there.
 const BOUNDS: &[&str] = &["any", "int", "number", "atomic.value", "atomic.bits"];
@@ -382,7 +385,7 @@ pub fn library() -> &'static File {
 
 /// The modules of the library that are written in Wave, each in a file of `std/`. A program that imports one has it
 /// among its files.
-const WRITTEN: &[(&str, &str)] = &[("bytes", include_str!("std/bytes.wave")), ("deque", include_str!("std/deque.wave")), ("heap", include_str!("std/heap.wave")), ("lists", include_str!("std/lists.wave"))];
+const WRITTEN: &[(&str, &str)] = &[("bits", include_str!("std/bits.wave")), ("bytes", include_str!("std/bytes.wave")), ("deque", include_str!("std/deque.wave")), ("heap", include_str!("std/heap.wave")), ("lists", include_str!("std/lists.wave")), ("numbers", include_str!("std/numbers.wave")), ("text", include_str!("std/text.wave")), ("utf8", include_str!("std/utf8.wave"))];
 
 /// Two types of `ordered` whose order is not that of their part. It is told here, since Wave cannot say one.
 pub const DOWN: &str = "ordered.down";

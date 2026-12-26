@@ -1,0 +1,7 @@
+// E0203 cannot be a type argument
+fn swap_two[t: any](a: mut t, b: mut t) needs {} { }
+fn f(v: mut slice[i64], w: mut slice[i64]) needs {} {
+    with mut a = lift(mut v, 0) {
+        with mut b = lift(mut w, 0) { swap_two(mut a, mut b) }
+    }
+}

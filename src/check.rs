@@ -22,7 +22,9 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("vec", &["vec", "slice"]),
     ("array", &["array", "slice"]),
     ("buf", &["buf"]),
+    ("ringbuf", &["ringbuf"]),
     ("slice", &["slice"]),
+    ("slice.gap", &["slice"]),
     ("map", &["map"]),
     ("store", &["store"]),
     ("pool", &["pool"]),
@@ -47,7 +49,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("proc.child", &["proc"]),
 ];
 /// These hold types and need no import.
-const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob", "items", "channel", "signal", "atomic", "hook"];
+const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "ringbuf", "blob", "items", "channel", "signal", "atomic", "hook"];
 
 /// A `defer` runs while its block is already being left.
 const STAYS: &str = "a deferred statement cannot leave, declare or defer";
@@ -65,7 +67,7 @@ const GROWS: &[(&str, &str)] = &[
     ("str", "trim"), ("str", "find"), ("str", "contains"), ("str", "starts_with"), ("str", "ends_with"), ("str", "parse_i64"), ("str", "parse_f64"),
     ("str", "replace_all"), ("str", "repeat"), ("str", "ascii_upper"), ("str", "ascii_lower"),
     ("rand", "shuffle"), ("rand", "secret_bytes"), ("proc", "command"), ("isolate", "run"),
-    ("string", "append"), ("string", "from_bytes"), ("string", "from_c"), ("blob", "new"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("buf", "shift"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
+    ("string", "append"), ("string", "from_bytes"), ("string", "from_c"), ("blob", "new"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("ringbuf", "drain"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
 ];
 
 /// Why evaluating `e` takes longer for bigger input, if it does. `open` holds the functions being looked at.
@@ -964,6 +966,7 @@ impl Cx<'_> {
                 }
                 let origin = match value.lends(self.w) {
                     _ if ty.changes_hands() => Origin::Owned { mutable: *mutable },
+                    _ if matches!(&ty, Ty::Fn(f) if f.mode == Mode::Mut) => Origin::Ref { mutable: *mutable },
                     Some(m) => Origin::Ref { mutable: m && *mutable },
                     None if view || inside => Origin::Ref { mutable: false },
                     None => Origin::Owned { mutable: *mutable },
@@ -1447,17 +1450,22 @@ impl Cx<'_> {
             ExKind::Index(base, _) if peel(&base.ty).is("string") || peel(&base.ty).is("str") => {
                 self.say("E0205", e.at, "text is not changed byte by byte, since it could stop being UTF-8".into());
             }
+            // The free place still shows an element that lies elsewhere by now, and a change would free it a second time.
+            ExKind::Index(base, _) if peel(&base.ty).is("slice.gap") => {
+                self.say("E0205", e.at, "while an element is lifted out, `pull` alone changes the list".into()).hint("change it before `lift`, or after the block");
+            }
             ExKind::Field(base, _) | ExKind::Index(base, _) => self.writable(base),
             ExKind::Local(i) => {
                 let l = &self.locals[*i];
                 if let Origin::Owned { mutable: false } | Origin::Ref { mutable: false } = l.origin {
                     let (name, first) = (l.name.clone(), l.at);
                     let (origin, start) = (l.origin, self.lets.get(&first.start).copied());
+                    let changing = matches!(&l.ty, Ty::Fn(f) if f.mode == Mode::Mut);
                     let d = self.say("E0205", e.at, format!("`{name}` cannot be changed"));
                     d.because.push((first, "it is declared here".into()));
                     match (origin, start) {
-                        (Origin::Owned { .. }, Some(start)) => d.fix(Fixer::Semantic, format!("declare it with `var {name}`"), vec![Edit::Replace(start, "var".into())]),
-                        (Origin::Owned { .. }, None) => d.hint(format!("declare it with `var {name}`")),
+                        (_, Some(start)) if changing || matches!(origin, Origin::Owned { .. }) => d.fix(Fixer::Semantic, format!("declare it with `var {name}`"), vec![Edit::Replace(start, "var".into())]),
+                        (Origin::Owned { .. }, _) => d.hint(format!("declare it with `var {name}`")),
                         (Origin::Ref { .. }, _) => d.hint(format!("take it as `mut`: `{name}: mut …`, or `mut {name}` in a `with`, `for` or `match mut`")),
                     };
                 }
@@ -1938,6 +1946,8 @@ impl Cx<'_> {
         let int = Ty::named("i64");
         let (key_ty, elem, slice) = match n.as_str() {
             "vec" | "slice" | "array" | "buf" => (int, args[0].clone(), Some(Ty::of("slice", args[0].clone()))),
+            // Its elements need not lie side by side.
+            "ringbuf" | "slice.gap" => (int, args[0].clone(), None),
             "string" | "str" => (int, Ty::named("u8"), Some(Ty::named("str"))),
             "store" => (args[0].clone(), args[1].clone(), None),
             "pool" => (Ty::of("handle", args[0].clone()), args[0].clone(), None),
@@ -2781,7 +2791,16 @@ impl Cx<'_> {
                     way.into()
                 } else if matches!(&ty, Ty::Named(d, of) if d == "dyn" && of[0].is(&b)) {
                     format!("a call through a `dyn` takes its frame from the heap, so each method of `{b}` that may pause has to say `alloc`")
-                } else { format!("add `derives {b}` or an `impl {b} for {ty}`") };
+                } else {
+                    // Only what has an interface can be written by hand, and that beside the type.
+                    let by_hand = self.w.interfaces.contains_key(&b);
+                    match &ty {
+                        Ty::Param(p) => format!("ask for it where `{p}` is declared: `[{p}: {b}]`"),
+                        Ty::Named(n, _) if DERIVES.contains(&b.as_str()) && self.types.contains_key(n) => format!("add `derives {b}` to `{n}`{}", if by_hand { format!(" or an `impl {b} for {ty}`") } else { String::new() }),
+                        _ if DERIVES.contains(&b.as_str()) => format!("nothing gives `{ty}` that; use a part of it that has `{b}`"),
+                        _ => format!("add an `impl {b} for {ty}`"),
+                    }
+                };
                 self.say("E0113", at, format!("`{name}` needs a type with `{b}`, and `{ty}` has none")).hint(hint);
             }
             let class = self.w.class_in(&ty, &self.generics);

@@ -26,12 +26,26 @@ pub fn named(ty: &str) -> Option<&'static str> {
 pub enum Kept {
     /// Somebody else.
     Lent,
+    /// The same, while one of them is taken out: `slice.gap`.
+    Lifted,
     /// This list, which grows when it is full.
     Grows,
     /// This list, which never moves: `buf`.
     Fixed,
+    /// The same, and the first may lie anywhere, with the last ones in front of it: `ringbuf`.
+    Round,
     /// All copies together: `blob`. The count of them lies in front of the elements.
     Shared,
+}
+
+impl Kept {
+    /// Where the element `i` of the list at `x` is.
+    fn nth(self) -> &'static str {
+        match self {
+            Kept::Round => "x->data[RING(*x, i)]",
+            Kept::Lent | Kept::Lifted | Kept::Grows | Kept::Fixed | Kept::Shared => "x->data[i]",
+        }
+    }
 }
 
 /// How a type is laid out. Names that start with `$` are made here and never come from a program.
@@ -126,6 +140,7 @@ impl<'a> Emit<'a> {
             "vec" => Shape::List(args[0].clone(), Kept::Grows),
             "store" => Shape::List(args[1].clone(), Kept::Grows),
             "buf" => Shape::List(args[0].clone(), Kept::Fixed),
+            "ringbuf" => Shape::List(args[0].clone(), Kept::Round),
             "blob" => Shape::List(Ty::named("u8"), Kept::Shared),
             "slice" => Shape::List(args[0].clone(), Kept::Lent),
             "items" if !args[0].is("str") => Shape::Chunks(args[0].clone()),
@@ -133,6 +148,7 @@ impl<'a> Emit<'a> {
             "box" => Shape::Box(args[0].clone()),
             "$ref" | "cptr" => Shape::Ref(args[0].clone()),
             "$out" => Shape::Out(args[0].clone(), args[1].clone()),
+            "slice.gap" => Shape::List(args[0].clone(), Kept::Lifted),
             "slice.two" => Shape::Two(args[0].clone()),
             "atomic" => Shape::Struct(vec![("value".into(), args[0].clone())]),
             "map" => Shape::Map(args[0].clone(), args[1].clone()),
@@ -261,12 +277,12 @@ impl<'a> Emit<'a> {
                     self.item(Part::Methods, name, format!("WAVE_VEC({name}, {c})\n"));
                 }
                 let more = match kept {
-                    Kept::Lent => "",
-                    Kept::Grows => ", cap",
-                    // `data` is the first element, and `before` places are free in front of it. In this order, no two
-                    // that change at different times are read as one.
-                    Kept::Fixed => ", before, cap",
-                    Kept::Shared => ", *copies",
+                    Kept::Lent => "".into(),
+                    Kept::Lifted => format!(", *at; {c} *lifted"),
+                    Kept::Grows | Kept::Fixed => ", cap".into(),
+                    // In this order, no two that change at different times are read as one.
+                    Kept::Round => ", first, cap".into(),
+                    Kept::Shared => ", *copies".into(),
                 };
                 format!("struct {name} {{ {c} *data; int64_t len{more}; }};\n")
             }
@@ -360,7 +376,7 @@ impl<'a> Emit<'a> {
             }
             match self.shape(&ty) {
                 Shape::Text if ty.is("string") => return true,
-                Shape::List(_, kept) if kept != Kept::Lent => return true,
+                Shape::List(_, Kept::Grows | Kept::Fixed | Kept::Round | Kept::Shared) => return true,
                 Shape::Box(_) | Shape::Map(..) | Shape::Pool(_) | Shape::Dyn(_) | Shape::End(_) => return true,
                 Shape::Array(elem, _) => todo.push(elem),
                 Shape::Struct(fields) => todo.extend(fields.into_iter().map(|f| f.1)),
@@ -376,12 +392,12 @@ impl<'a> Emit<'a> {
     /// Whether `ty` holds a type that `is` one somewhere below.
     fn reaches(&self, ty: &Ty, is: &dyn Fn(&Ty) -> bool, seen: &mut Vec<Ty>) -> bool {
         let parts = match self.shape(ty) {
-            Shape::List(t, Kept::Grows | Kept::Fixed) | Shape::Array(t, _) | Shape::Box(t) | Shape::Pool(t) => vec![t],
+            Shape::List(t, Kept::Grows | Kept::Fixed | Kept::Round) | Shape::Array(t, _) | Shape::Box(t) | Shape::Pool(t) => vec![t],
             Shape::Struct(fields) => fields.into_iter().map(|f| f.1).collect(),
             Shape::Enum(variants) => variants.into_iter().flat_map(|v| v.1).collect(),
             Shape::OneOf(tys) => tys,
             Shape::Map(k, v) => vec![k, v],
-            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::List(_, Kept::Lent | Kept::Shared) | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) | Shape::Dyn(_) | Shape::End(_) => vec![],
+            Shape::Scalar | Shape::Text | Shape::Opaque | Shape::List(_, Kept::Lent | Kept::Lifted | Kept::Shared) | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) | Shape::Dyn(_) | Shape::End(_) => vec![],
         };
         parts.into_iter().any(|p| {
             let new = !seen.contains(&p);
@@ -460,7 +476,7 @@ impl<'a> Emit<'a> {
     fn hold_body(&mut self, ty: &Ty) -> String {
         match self.shape(ty) {
             Shape::End(_) => "wave_sender_hold(*x, who);".into(),
-            Shape::List(elem, _) => format!("for (int64_t i = 0; i < x->len; i++) {}", self.hold_of(&elem, "x->data[i]", "who")),
+            Shape::List(elem, kept) => format!("for (int64_t i = 0; i < x->len; i++) {}", self.hold_of(&elem, kept.nth(), "who")),
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.hold_of(&elem, "x->at[i]", "who")),
             Shape::Struct(fields) => fields.iter().map(|(n, t)| self.hold_of(t, &format!("x->f_{n}"), "who")).collect(),
             Shape::Enum(variants) => Self::switch(&self.tag(ty, "(*x)"), &variants, |i, _, tys| tys.iter().enumerate().map(|(k, t)| self.hold_of(t, &format!("x->as.v{i}._{k}"), "who")).collect()),
@@ -489,10 +505,9 @@ impl<'a> Emit<'a> {
             Shape::Text => "string_drop(x);".into(),
             Shape::List(_, Kept::Shared) => "if (x->copies && !COUNT_DOWN(x->copies)) wave_free(x->copies, 8 + x->len, 1);".into(),
             Shape::List(elem, kept) => {
-                let each = self.drop_of(&elem, "x->data[i]");
+                let each = self.drop_of(&elem, kept.nth());
                 let each = if each.is_empty() { each } else { format!("for (int64_t i = 0; i < x->len; i++) {each} ") };
-                let start = Self::front(kept, "x");
-                format!("{each}if (x->cap) wave_free({start}, x->cap, sizeof *x->data);")
+                format!("{each}if (x->cap) wave_free(ROOM(*x));")
             }
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {}", self.drop_of(&elem, "x->at[i]")),
             Shape::Struct(fields) => fields.iter().map(|(n, t)| self.drop_of(t, &format!("x->f_{n}"))).collect(),
@@ -511,11 +526,11 @@ impl<'a> Emit<'a> {
             Shape::End(drop) => drop.into(),
             Shape::Map(k, v) => {
                 let each = self.drop_of(&k, "x->data[i].key") + &self.drop_of(&v, "x->data[i].value");
-                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(x->data, x->cap, sizeof *x->data), wave_free(x->places, 2 * x->cap, sizeof *x->places);")
+                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(ROOM(*x)), wave_free(x->places, 2 * x->cap, sizeof *x->places);")
             }
             Shape::Pool(elem) => {
                 let each = self.drop_of(&elem, "x->data[i].value");
-                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(x->data, x->cap, sizeof *x->data); if (x->free.cap) wave_free(x->free.data, x->free.cap, sizeof *x->free.data);")
+                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each} }} if (x->cap) wave_free(ROOM(*x)); if (x->free.cap) wave_free(x->free.data, x->free.cap, sizeof *x->free.data);")
             }
             Shape::Scalar | Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) => unreachable!("nothing to drop"),
         }
@@ -526,21 +541,15 @@ impl<'a> Emit<'a> {
         if self.needs_drop(ty) { format!("{}({from})", self.glue(Glue::Copy, ty)) } else { format!("*{from}") }
     }
 
-    /// Where the block of the list `x` starts. A `buf` may have free places in front of its first element.
-    fn front(kept: Kept, x: &str) -> String {
-        if kept == Kept::Fixed { format!("{x}->data - {x}->before") } else { format!("{x}->data") }
-    }
-
     /// What the work gave, for the caller to own. A large list of plain values changes its owner, and all else is copied.
     pub fn taken_out(&mut self, ty: &Ty, from: &str) -> String {
         let copy = self.copy_of(ty, from);
-        let x = format!("({from})");
-        let (start, size) = match self.shape(ty) {
-            Shape::Text => (format!("{x}->data"), "1".into()),
-            Shape::List(elem, kept @ (Kept::Grows | Kept::Fixed)) if !self.needs_drop(&elem) => (Self::front(kept, &x), format!("sizeof({})", self.c(&elem))),
+        match self.shape(ty) {
+            Shape::Text => {}
+            Shape::List(elem, Kept::Grows | Kept::Fixed | Kept::Round) if !self.needs_drop(&elem) => {}
             _ => return copy,
-        };
-        format!("wave_let_out({start}, (size_t){x}->cap * {size}) ? *{x} : {copy}")
+        }
+        format!("wave_let_out(ROOM(*({from}))) ? *({from}) : {copy}")
     }
 
     /// Starts from the same bytes, and replaces what is owned.
@@ -549,12 +558,13 @@ impl<'a> Emit<'a> {
             Shape::Text => return "return string_copy(str_of(*x));".into(),
             Shape::List(_, Kept::Shared) => "if (x->copies) COUNT_UP(x->copies);".into(),
             Shape::List(elem, kept) => {
-                let (plain, each) = (!self.needs_drop(&elem), self.copy_of(&elem, "&x->data[i]"));
+                let (plain, each) = (!self.needs_drop(&elem) && kept != Kept::Round, self.copy_of(&elem, &format!("&{}", kept.nth())));
                 let elem = self.c(&elem);
                 // In a loop Clang would have to expect that each element changes `y`.
                 let all = if plain { format!("memcpy(y.data, x->data, (size_t)x->len * sizeof({elem}));") } else { format!("for (int64_t i = 0; i < x->len; i++) y.data[i] = {each};") };
-                if kept == Kept::Fixed {
-                    return format!("{c} y = *x; if (!y.cap) return y; y.data = ({elem} *)wave_alloc(y.cap, sizeof({elem})) + y.before; {all} return y;");
+                if kept == Kept::Fixed || kept == Kept::Round {
+                    let first = if kept == Kept::Round { "y.first = 0; " } else { "" };
+                    return format!("{c} y = *x; if (!y.cap) return y; {first}y.data = wave_alloc(y.cap, sizeof({elem})); {all} return y;");
                 }
                 return format!("{c} y = {{(void *)wave_nowhere, x->len, x->len}}; if (!y.cap) return y; y.data = wave_alloc(y.cap, sizeof({elem})); {all} return y;");
             }

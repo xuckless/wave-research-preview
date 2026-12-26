@@ -1,0 +1,80 @@
+// A number that starts no later than a loop and grows by one in a turn at most stays behind it, and needs no checks of its
+// own. Only `packed`, `per_row` and `at_the_end` have such a one. The others look alike, and there the number runs past the loop.
+import term
+
+fn packed(v: mut slice[i64]) -> i64 needs {} {
+    var kept = 0
+    for i in 0..len(v) {
+        if v[i] % 3 == 0 { continue }
+        swap(mut v, kept, i)
+        kept += 1
+    }
+    kept
+}
+
+fn per_row(v: slice[i64], out: mut slice[i64]) needs {} {
+    for row in 0..3 {
+        var n = 1
+        for i in 1..4 {
+            out[n] += v[row] + n
+            if v[row] > i { n += 1 }
+        }
+    }
+}
+
+fn over_rows() -> i64 needs {} {
+    var n = 0
+    for _ in 0..3 { for i in 0..4 { if i > 0 { n += 1 } } }
+    n
+}
+
+fn inside_another() -> i64 needs {} {
+    var n = 0
+    for i in 0..4 { for _ in 0..i { n += 1 } }
+    n
+}
+
+fn in_a_condition() -> i64 needs {} {
+    var n = 0
+    for i in 0..4 {
+        while if n < 4 * i {
+            n += 1
+            true
+        } else { false } { }
+    }
+    n
+}
+
+fn starts_ahead() -> i64 needs {} {
+    var n = 2
+    for i in 0..4 { if i != 1 { n += 1 } }
+    n
+}
+
+fn times(k: i64, f: mut fn()) needs { f } { for _ in 0..k { f() } }
+
+fn in_a_closure() -> i64 needs {} {
+    var n = 0
+    for _ in 0..4 { times(3, fn[mut n]() { n += 1 }) }
+    n
+}
+
+fn at_the_end() -> i64 needs {} {
+    var n = 0
+    for _ in 0..4 { defer n += 1 }
+    n
+}
+
+pub fn main(args: vec[string]) needs { alloc, io.term } {
+    var v = [3, 1, 6, 4, 9, 7]
+    let n = packed(mut v)
+    var out = [0, 0, 0, 0]
+    per_row(v, mut out)
+    term.print("{n} {v} {out} {over_rows()} {inside_another()} {in_a_condition()} {starts_ahead()} {in_a_closure()} {at_the_end()}")
+    if len(args) > 1 {
+        // It is past the end after the last turn, and there it is looked at again.
+        var last = 0
+        for i in 0..len(v) { if v[i] > 0 { last += 1 } }
+        term.print("{v[last]}")
+    }
+}

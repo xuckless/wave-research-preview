@@ -41,8 +41,9 @@ pub fn turns(module: &str, name: &str, io: bool) -> Turns {
 /// is an expression. In a row:
 /// `$wait{…}` runs an operation that may pause, `$w` is what it waits with, and `t->gone` says whether it was cut off
 /// `$each{…|…}` gives an element to the function or block `$1`, in the loop that is in front
+/// `$keep{…|…}` declares a variable by its type and name, which the row still needs after a block that may pause
 /// `$0` `$1` `$2` the arguments, `$p0` `$p1` a pointer to one, `$r` the result, `$t` a fresh name, `$at` where, `$depth`
-/// `$T` `$U` the first type arguments, `$V` the first parameter's type, `$R` the result's, `$O` with a failure, `$E` the failure
+/// `$T` `$U` the first type arguments, `$V` the first parameter's type, `$R` the result's, `$Y` that of what a block is given, `$O` with a failure, `$E` the failure
 /// `$N` the name of a number type, `$n` an array's length
 /// `$drop` `$dropU` `$copy` `$eq` `$show` functions on pointers to a `$T` or `$U`
 /// `$dropper` `$holder` the first of these, and the one that gives its senders to a task, as pointers to functions
@@ -56,7 +57,7 @@ type Row = (&'static str, &'static str, On, &'static str);
 const FIND: &str = "uint32_t $t_h = $V_hash($key); int64_t $t_i = $V_find($0, $key, $t_h);";
 
 /// The elements go one by one, and then the room they were in.
-const DRAIN: &str = "$each{for (int64_t $t = 0; $t < $0.len; $t++) |$0.data[$t]} if ($0.cap) wave_free($0.data, $0.cap, sizeof *$0.data);";
+const DRAIN: &str = "$each{for (int64_t $t = 0; $t < $0.len; $t++) |$0.data[$t]} if ($0.cap) wave_free(ROOM($0));";
 
 /// What may take long with little to work on. It waits for others, or for as many comparisons as there are.
 const LONG: &[&str] = &["$sort(", "term_"];
@@ -86,6 +87,9 @@ const ROWS: &[Row] = &[
     ("vec", "clear", Any, "for (int64_t $t = 0; $t < $0->len; $t++) $drop(&$0->data[$t]); $0->len = 0; (void)$r;"),
     ("slice", "len", Any, "$0.len"),
     ("slice", "swap", Any, "WAVE_SWAP($T, $0, $1, $2, $at)"),
+    ("slice", "lift", Any, "index_in($1, $0.len, $at); $keep{int64_t|$t} = $1; $keep{$T|$t_lifted} = $0.data[$t]; $each{|($Y){$0.data, $0.len, &$t, &$t_lifted}} $0.data[$t] = $t_lifted;"),
+    ("slice", "lifted", Any, "$0.lifted"),
+    ("slice", "pull", Any, "index_in($1, $0.len, $at); $0.data[*$0.at] = $0.data[$1]; *$0.at = $1"),
     ("slice", "sort", Any, "$sort($0.data, $0.len, 0, $depth)"),
     ("slice", "sort_by", Any, "$sort($0.data, $0.len, $1, $depth)"),
     ("slice", "count", Any, "WAVE_COUNT($T, $r, $0, $eq(&$0.data[$t], $p1), $t)"),
@@ -104,24 +108,28 @@ const ROWS: &[Row] = &[
     ("buf", "new", Any, "if (UNLIKELY($0 < 0)) wave_trap($at, \"a `buf` cannot hold %lld values\", (long long)$0); \
         $r.data = (void *)wave_nowhere; $r.cap = $0; if ($0) $r.data = wave_alloc($0, sizeof($T));"),
     ("buf", "from_vec", Any, "wave_list $t = {(void *)$0.data, $0.len, $0.cap}; wave_fill(&$t, sizeof($T)); $r = ($R){.data = (void *)$t.data, .len = $t.len, .cap = $t.cap};"),
-    ("vec", "from_buf", Any, "$r = ($R){.data = $0.data - $0.before, .len = $0.len, .cap = $0.cap}; if ($0.before && $0.len) memmove($r.data, $0.data, (size_t)$0.len * sizeof($T));"),
-    ("buf", "push", Any, "if (UNLIKELY($0->before + $0->len == $0->cap)) wave_trap($at, \"`push` on a `buf` of %lld with no place left at its end\", (long long)$0->cap); $0->data[$0->len++] = $1"),
-    ("buf", "push_front", Any, "if (UNLIKELY(!$0->before)) wave_trap($at, \"`push_front` on a `buf` of %lld with no place left at its start\", (long long)$0->cap); $0->before--; $0->len++; *--$0->data = $1"),
-    ("buf", "pop_front", Any, "if (UNLIKELY(!$0->len)) wave_trap($at, \"`pop_front` on an empty buf\"); $0->before++; $0->len--; $r = *$0->data++;"),
-    ("buf", "before", Any, "$0->before"),
-    ("buf", "shift", Any, "int64_t $t_most = $0->cap - $0->len, $t = $1 - $0->before; \
-        if (UNLIKELY($1 < 0 || $1 > $t_most)) wave_trap($at, \"%lld places in front of what is in a `buf` with %lld free\", (long long)$1, (long long)$t_most); \
-        if ($0->len) memmove($0->data + $t, $0->data, (size_t)$0->len * sizeof($T)); $0->data += $t; $0->before = $1; (void)$r;"),
+    ("vec", "from_buf", Any, "{.data = $0.data, .len = $0.len, .cap = $0.cap}"),
+    ("buf", "push", Any, "if (UNLIKELY($0->len == $0->cap)) wave_trap($at, \"`push` on a `buf` of %lld with no place left\", (long long)$0->cap); $0->data[$0->len++] = $1"),
     ("buf", "pop", Any, "if (UNLIKELY(!$0->len)) wave_trap($at, \"`pop` on an empty buf\"); $r = $0->data[--$0->len];"),
     ("buf", "swap", Any, "WAVE_SWAP($T, *$0, $1, $2, $at)"),
     ("buf", "pair", Any, "index_in($1, $0->len, $at); index_in($2, $0->len, $at); if ($1 != $2) $r = ($R){&$0->data[$1], &$0->data[$2]};"),
     ("buf", "len", Any, "$0->len"),
     ("buf", "cap", Any, "$0->cap"),
     ("vec", "drain", Any, DRAIN),
-    ("buf", "drain", Any, "$each{for (int64_t $t = 0; $t < $0.len; $t++) |$0.data[$t]} if ($0.cap) wave_free($0.data - $0.before, $0.cap, sizeof *$0.data);"),
+    ("buf", "drain", Any, DRAIN),
+    ("ringbuf", "new", Any, "if (UNLIKELY($0 < 0)) wave_trap($at, \"a `ringbuf` cannot hold %lld values\", (long long)$0); \
+        $r.data = (void *)wave_nowhere; $r.cap = $0; if ($0) $r.data = wave_alloc($0, sizeof($T));"),
+    ("ringbuf", "push_back", Any, "if (UNLIKELY($0->len == $0->cap)) wave_trap($at, \"`push_back` on a `ringbuf` of %lld with no place left\", (long long)$0->cap); $0->data[RING(*$0, $0->len)] = $1; $0->len++"),
+    ("ringbuf", "push_front", Any, "if (UNLIKELY($0->len == $0->cap)) wave_trap($at, \"`push_front` on a `ringbuf` of %lld with no place left\", (long long)$0->cap); \
+        $0->first = ($0->first ? $0->first : $0->cap) - 1; $0->len++; $0->data[$0->first] = $1"),
+    ("ringbuf", "pop_back", Any, "if (UNLIKELY(!$0->len)) wave_trap($at, \"`pop_back` on an empty ringbuf\"); $0->len--; $r = $0->data[RING(*$0, $0->len)];"),
+    ("ringbuf", "pop_front", Any, "if (UNLIKELY(!$0->len)) wave_trap($at, \"`pop_front` on an empty ringbuf\"); $r = $0->data[$0->first]; int64_t $t = $0->first + 1; $0->first = $t == $0->cap ? 0 : $t; $0->len--;"),
+    ("ringbuf", "len", Any, "$0->len"),
+    ("ringbuf", "cap", Any, "$0->cap"),
+    ("ringbuf", "drain", Any, "$each{for (int64_t $t = 0; $t < $0.len; $t++) |$0.data[RING($0, $t)]} if ($0.cap) wave_free(ROOM($0));"),
     ("store", "drain", Any, DRAIN),
     ("pool", "drain", Any, "$each{for (int64_t $t = 0; $t < $0.len; $t++) if ($0.data[$t].live) |$0.data[$t].value} \
-        if ($0.cap) wave_free($0.data, $0.cap, sizeof *$0.data); if ($0.free.cap) wave_free($0.free.data, $0.free.cap, sizeof *$0.free.data);"),
+        if ($0.cap) wave_free(ROOM($0)); if ($0.free.cap) wave_free($0.free.data, $0.free.cap, sizeof *$0.free.data);"),
     ("array", "drain", Any, "$each{for (int64_t $t = 0; $t < $n; $t++) |$0.at[$t]}"),
     ("map", "new", Any, "$R_new()"),
     ("map", "len", Any, "$0->live"),
@@ -272,7 +280,7 @@ const ROWS: &[Row] = &[
     ("fs", "size", Any, "int $t = file_size($0, &$r.ok, MAY_WAIT); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "list", Any, "wave_names $t = {(void *)wave_nowhere, 0, 0}; int $t_code = dir_read($0, &$t, MAY_WAIT); $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
         for (int64_t $t_i = 0; $t_i < $t.len; $t_i++) $R_push(&$r.ok, (__typeof__(*$r.ok.data)){$t.data[$t_i].name, {$t.data[$t_i].kind}}); \
-        if ($t.cap) wave_free($t.data, $t.cap, sizeof *$t.data); if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true};"),
+        if ($t.cap) wave_free(ROOM($t)); if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true};"),
 ];
 
 /// The steps of a row that wait: how one begins, the C type that `$w` has in it, and which room for callees it takes in a
@@ -297,7 +305,7 @@ const IO_ROWS: &[Row] = &[
         if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.size; }"),
     ("fs", "list", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_list_near(t, &$w, wave_file_list, $at))} if (!t->gone) { $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
         for (int64_t $t_i = 0; $t_i < $w.names.len; $t_i++) $R_push(&$r.ok, (__typeof__(*$r.ok.data)){$w.names.data[$t_i].name, {$w.names.data[$t_i].kind}}); \
-        if ($w.names.cap) wave_free($w.names.data, $w.names.cap, sizeof *$w.names.data); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; }"),
+        if ($w.names.cap) wave_free(ROOM($w.names)); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; }"),
 ];
 
 pub(super) fn row(module: &str, name: &str, on: Option<&Ty>, io: bool) -> Option<&'static str> {
@@ -396,7 +404,7 @@ impl Emit<'_> {
 
     /// Fills in a row together with the steps in it that are written differently for each way to pause.
     fn expanded(&mut self, row: &str, with: &Filling) -> String {
-        let words = WAITS.iter().map(|w| (w.0, w.1)).chain([("$each{", "")]);
+        let words = WAITS.iter().map(|w| (w.0, w.1)).chain([("$each{", ""), ("$keep{", "")]);
         let Some((at, word, c)) = words.filter_map(|(word, c)| Some((row.find(word)?, word, c))).min() else { return self.filled(row, with) };
         let inside = &row[at + word.len()..];
         let mut deep = 1;
@@ -408,7 +416,7 @@ impl Emit<'_> {
         let step = match inside[..close].split_once('|') {
             Some((head, element)) => {
                 let (head, element) = (self.filled(head, with), self.filled(element, with));
-                self.each_given(with.to, &head, &element)
+                if word == "$keep{" { self.declare(&head, &element) } else { self.each_given(with.to, &head, &element) }
             }
             None => {
                 let operation = self.filled(&inside[..close], with);
@@ -450,6 +458,7 @@ impl Emit<'_> {
                 "U" => self.c(&types[1]),
                 "V" => self.c(&sig.params[0].1),
                 "R" => self.c(&sig.ret),
+                "Y" => self.c(&sig.yields.as_ref().expect("this lends to a block").ty),
                 "O" => {
                     let out = self.out_type(sig);
                     self.c(&out)
