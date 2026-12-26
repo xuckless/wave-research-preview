@@ -5,4 +5,4 @@ toolchain = "0.3"
 needs = ["alloc", "suspend", "io.fs.read", "io.term"]
 
 [deps]
-json = { path = "../json", needs = ["alloc"] }
+values = { path = "../values", needs = ["alloc"] }

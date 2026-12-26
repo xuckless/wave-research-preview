@@ -14,39 +14,39 @@ enum Shown {
     Code,
 }
 
-/// Ten changes of the package in `jq/json`, each of which breaks or endangers the program in `jq/app`: what it does to the
+/// Ten changes of the package in `jq/values`, each of which breaks or endangers the program in `jq/app`: what it does to the
 /// program, the texts that change, how it shows, and what the report says. SPEC.md has the count.
 const TEN: &[(&str, &[(&str, &str)], Shown, &[&str])] = &[
     ("an error has a second variant", &[("misread(i64, i64, string) }", "misread(i64, i64, string), too_deep }")], Shown::Error,
         &["weakened      `variant too_deep()` is new", "E0111 this match does not cover `too_deep` (in `main`)"]),
     ("a function has another name", &[("float_of(", "to_float(")], Shown::Error,
-        &["json.float_of\n    weakened      is gone", "E0101 "]),
+        &["values.float_of\n    weakened      is gone", "E0101 "]),
     ("it prints, which nobody expects of it", &[("import math\n", "import math\nimport term\n"), ("opposite(n: str) -> string needs { alloc }", "opposite(n: str) -> string needs { alloc, io.term }"), ("    if is_negative(n) { copy n[1..", "    term.print(\"here\")\n    if is_negative(n) { copy n[1.."), ("    example opposite(\"-1.50\") == \"1.50\"\n    example opposite(\"2\") == \"-2\"\n", ""), ("needs = [\"alloc\"]", "needs = [\"alloc\", \"io.term\"]")], Shown::Error,
-        &["effects   io.term is new, and above the ceiling", "json.opposite\n    weakened      needs `io.term` is new"]),
+        &["effects   io.term is new, and above the ceiling", "values.opposite\n    weakened      needs `io.term` is new"]),
     ("what it takes is less", &[("by_name(members: slice[member]) -> vec[i64] needs { alloc }\n", "by_name(members: slice[member]) -> vec[i64] needs { alloc }\n    requires len(members) > 0\n")], Shown::Error,
-        &["json.by_name\n    weakened      requires `len(members) > 0` is new"]),
+        &["values.by_name\n    weakened      requires `len(members) > 0` is new"]),
     ("a limit is higher than the stack allows", &[("deepest: i64 = 1000", "deepest: i64 = 100000")], Shown::Error,
-        &["json.deepest\n    unknown       value `100000`, and before `1000`"]),
+        &["values.deepest\n    unknown       value `100000`, and before `1000`"]),
     ("0 is no longer true", &[("null | truth(false) => false,", "null | truth(false) => false,\n        number(n) => float_of(n) != 0.0,")], Shown::Code,
-        &["the code of json.is_true changed"]),
+        &["the code of values.is_true changed"]),
     ("the members of an object come in another order", &[("for m in members { yield m.value }", "for i in by_name(members) { yield members[i].value }")], Shown::Code,
-        &["the code of json.elements changed"]),
+        &["the code of values.elements changed"]),
     ("columns in messages begin with 0", &[("    var col = 1\n", "    var col = 0\n")], Shown::Error,
         &["E0613 "]),
     ("sorting takes the square of the time", &[("    sort_by(mut out, fn(i: i64, j: i64) { order_text(members[i].name, members[j].name) < 0 })\n", "    for i in 0..len(out) {\n        for j in 0..len(out) - 1 {\n            if order_text(members[out[j]].name, members[out[j + 1]].name) > 0 { swap(mut out, j, j + 1) }\n        }\n    }\n")], Shown::Code,
-        &["the code of json.by_name"]),
+        &["the code of values.by_name"]),
     ("a result that is no number ends the program", &[("pub fn computed(x: f64) -> json needs { alloc } {\n", "pub fn computed(x: f64) -> json needs { alloc } {\n    assert x == x\n")], Shown::Code,
-        &["the code of json.computed changed"]),
+        &["the code of values.computed changed"]),
 ];
 
 fn jq(name: &str) -> World {
     let world = World::new(name);
-    for folder in ["json", "app"] {
+    for folder in ["values", "app"] {
         copy_all(&here("jq").join(folder), &world.0.join(folder));
     }
-    let settings = world.read("app/wave.toml").replace("path = \"../json\"", &format!("git = \"{}\", version = \"1.0\"", world.address("json")));
+    let settings = world.read("app/wave.toml").replace("path = \"../values\"", &format!("git = \"{}\", version = \"1.0\"", world.address("values")));
     world.write("app/wave.toml", &settings);
-    world.tag("json", "1.0.0");
+    world.tag("values", "1.0.0");
     holds(&world.wave("app", &["update", "--accept"]), true, &[]);
     world
 }
@@ -58,14 +58,14 @@ fn an_update_names_what_endangers_the_program() {
         let (what, edits, shown, says) = &TEN[*i];
         let world = jq(&format!("ten{i}"));
         for (from, to) in *edits {
-            let file = if from.starts_with("needs = ") { "json/wave.toml" } else { "json/json.wave" };
+            let file = if from.starts_with("needs = ") { "values/wave.toml" } else { "values/values.wave" };
             assert!(world.read(file).contains(from), "{from}");
             world.write(file, &world.read(file).replace(from, to));
         }
-        world.write("json/wave.toml", &world.read("json/wave.toml").replace("1.0.0", "1.1.0"));
-        world.tag("json", "1.1.0");
+        world.write("values/wave.toml", &world.read("values/wave.toml").replace("1.0.0", "1.1.0"));
+        world.tag("values", "1.1.0");
         let before = (world.read("app/wave.toml"), world.read("app/wave.lock"));
-        let (ok, got) = world.wave("app", &["update", "json"]);
+        let (ok, got) = world.wave("app", &["update", "values"]);
         let found = if got.contains("does not check with it") { Shown::Error } else if ["weakened", "unknown", "is new"].iter().any(|w| got.contains(w)) { Shown::Promise } else { Shown::Code };
         let right = ok && found == *shown && says.iter().all(|s| got.contains(s)) && before == (world.read("app/wave.toml"), world.read("app/wave.lock"));
         (!right).then(|| format!("{what}: wanted {shown:?} with {says:?}, got {found:?}:\n{got}"))
