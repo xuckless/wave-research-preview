@@ -2385,6 +2385,23 @@ fn the_environment_is_read_alike() {
     report([set(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(&path)), set(seeded.args(["run", "--seed", "3"]).arg(&path)), set(&mut Command::new(&program)), set(Command::new(&program).env("WAVE_SEED", "3"))].into_iter().flatten().collect());
 }
 
+/// Names of files are the only text from outside that need not be UTF-8, so a program that takes one as an argument says what is wrong.
+#[test]
+fn an_argument_that_is_no_text_ends_the_program() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = wave("examples/words");
+    let raw = std::ffi::OsStr::from_bytes(b"a\xff");
+    // Without Clang's checks, since such a program ends before it frees the arguments it has read.
+    let built = Path::new(env!("CARGO_TARGET_TMPDIR")).join("raw-argument");
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&built));
+    assert!(ok, "{text}");
+    let ways = [(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(&path).arg(raw).output(), 3), (Command::new(built).arg(raw).output(), 1)];
+    for (out, place) in ways {
+        let out = out.unwrap();
+        assert_eq!((String::from_utf8_lossy(&out.stderr).trim(), out.status.code()), (format!("argument {place} is not text").as_str(), Some(2)));
+    }
+}
+
 /// The date is that of the computer. Where time is simulated it begins at 0, or no run could be repeated.
 #[test]
 fn the_date_is_read_alike() {
