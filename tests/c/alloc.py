@@ -61,6 +61,7 @@ if sys.platform == "darwin":
 else:
     IN_THE_ALLOCATOR += [
         ("a large block that grew stays where it fell", " || (uintptr_t)p % LINE == 0) return p;", " || p) return p;", "plain"),
+        ("one that needs less keeps its room in an isolate", "  if (wave_in) return wave_get_more(p, old, bytes);\n#endif\n  return", "#endif\n  return", "isolates alone"),
         ("one that is moved to a line is freed with the size it had", "wave_put_back(p, large ? bytes : old);", "wave_put_back(p, old);", "isolates alone"),
     ]
 # The same for the C of tests/c/lines.wave, where C has memory of its own.

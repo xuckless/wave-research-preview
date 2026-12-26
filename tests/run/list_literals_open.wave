@@ -1,0 +1,28 @@
+// A list in brackets is a `vec` also where the type of its items is still to be worked out, however deep it stands.
+type holder[t] = struct { items: vec[t], more: vec[t] }
+type tree[t] = enum { leaf(vec[t]), nothing }
+
+fn one[t](a: vec[t]) -> i64 needs {} { len(a) }
+fn both[t](a: vec[t], b: vec[t]) -> i64 needs {} { len(a) + len(b) }
+fn deep[t](v: vec[vec[t]]) -> i64 needs {} { len(v) }
+fn held[t](h: holder[t]) -> i64 needs {} { len(h.items) }
+fn size[t](x: tree[t]) -> i64 needs {} { match x { leaf(v) => len(v), nothing => 0 } }
+fn first_of[t](a: option[vec[t]], b: vec[t]) -> i64 needs {} { match a { some(v) => len(v), none => len(b) } }
+fn made[t](f: fn(i64) -> vec[t] needs { alloc }) -> i64 needs { alloc } { len(f(1)) }
+fn kept[t](a: move vec[t], _x: move t) -> vec[t] needs {} { a }
+
+fn main() needs { alloc } {
+    assert one([1]) == 1 and one(copy [1, 2]) == 2
+    assert both([1, 2], []) == 2 and both([], ["a"]) == 1
+    assert deep([["a"], [], ["b"]]) == 3
+    assert held(holder(items: [1], more: [])) == 1 and size(leaf([1, 2])) == 2
+    assert first_of(some([1, 2]), []) == 2 and first_of(none, ["a"]) == 1
+    assert one(if one([1]) == 1 { [1, 2] } else { [] }) == 2
+    assert one(match one([1]) { 1 => ["b"], _ => [] }) == 1
+    assert made(fn(n: i64) {
+        if n == 0 { return [1] }
+        []
+    }) == 0
+    let small: vec[u8] = kept([1], 2)
+    assert small == kept([1], small[0] + 1)
+}

@@ -96,6 +96,7 @@ Safety rests on one fact: a reference never outlives the construct that holds it
 - Assignment and `move` transfer ownership. The source is dead afterwards, tracked by definite initialisation inside the function.
 - Types declared `copy` (scalars, ids, handles, small plain structs) duplicate on use. Everything else needs `copy x`.
 - There are no partial moves. Destructure the whole value with `let pair(a, b) = move p`, or swap one field out with `replace(mut p.a, new)`.
+- `swap_places(mut a, mut b)` lets two places of one type change what they hold, without a copy. As with every call, the two may not overlap (`E0312`): for two elements of one list there is `swap(mut v, i, j)`. It has a name of its own because no name stands for two functions with different arguments.
 - `box[t]` is an owned heap value for recursive types. Long chains are freed iteratively.
 
 ### Argument modes
@@ -277,7 +278,7 @@ The type system has structs, tagged enums and generics with interface bounds. Th
 - Lengths and indexes are `i64` on every target. There is no pointer-sized integer, so `len(v) - 1` is -1 on an empty vector, and the interpreter agrees with a 32-bit device. The compiler narrows where it can prove the range.
 - There is no null. Absence is `option[t]`, and a stored outcome is `result[t, e]`.
 - `array[t, n]` is inline and needs no heap.
-- A list in brackets, `[a, b]`, is an `array`. Where a `vec` is wanted it is that `vec`: `fn names() -> vec[string] needs { alloc } { ["a", "b"] }`. It takes each part over, allocates once for exactly as many, and needs `alloc`. `[]` is the empty one. A parameter that is a `slice` wants no `vec`, so `sum([1, 2])` stays off the heap.
+- A list in brackets, `[a, b]`, is an `array`. Where a `vec` is wanted it is that `vec`: `fn names() -> vec[string] needs { alloc } { ["a", "b"] }`. It takes each part over, allocates once for exactly as many, and needs `alloc`. `[]` is the empty one. So it is for a parameter `vec[t]` whose `t` the call is still to work out: `fn one[t](a: vec[t])` is called as `one([1])`. A parameter that is a `slice` wants no `vec`, so `sum([1, 2])` stays off the heap.
 - `none` and `[]` do not say of what they are. As arguments they learn it from the others, wherever they stand: `unwrap_or(none, 3)`.
 - Fields are private to the module unless `pub`: another file can neither read nor change them, nor build the struct or take it apart, for which all of its fields are needed (`E0127`).
 - Values are built with named fields, `node(name: "a", children: c)`. It reads as a call, so no brace is ever ambiguous.
@@ -285,7 +286,7 @@ The type system has structs, tagged enums and generics with interface bounds. Th
 - Integers are written in decimal, hex (`0xff`) or binary (`0b1010`), with `_` allowed between two digits. Nowhere else: `5_`, `0x_1`, `1__0` and `1.5_0` are refused (`E0002`).
 - A number with a fraction or an exponent is an `f64` unless an `f32` is wanted, and stands for the nearest that the type has. It is refused where that would be infinity, or zero although a digit of it is not (`E0106`): `1e999` and `1e-999`, and `1e60` as an `f32`.
 - Integers trap on overflow. Wrapping arithmetic is `+%`, `-%`, `*%`.
-- Floating point is strict IEEE with no fused operations, and the compiler never reorders a written loop. The library's `sum` and `dot` add in eight fixed lanes, so they vectorise and still return the same bits on every chip. NaNs are canonicalised when their bits are observed, and `min` and `max` place NaN after every number, whatever its sign. Floats do not derive `eq`, `hash` or `order`.
+- Floating point is strict IEEE with no fused operations, and the compiler never reorders a written loop. The library's `sum` and `dot` add in eight fixed lanes, so they vectorise and still return the same bits on every chip. NaNs are canonicalised when their bits are observed, and `min` and `max` place NaN after every number, whatever its sign. Floats do not derive `eq`, `hash` or `order`; an `ordered.float` does.
 - `checked_add(a, b)`, `checked_sub` and `checked_mul` return an `option`. Use them on numbers that come from outside, where overflow is bad input and not a bug.
 - `i64(x)` is a checked conversion; `trunc[u8](x)` discards bits on purpose.
 - `string` is owned UTF-8 text and `str` a view of it. A literal is a `string` that owns nothing.
@@ -501,7 +502,7 @@ There are three ways out of a function besides returning. A failure is expected 
 ### Failure
 
 - `fails e` declares it, where `e` is a type or a union such as `fs_err | parse_err`. A generic type is in a union once: what may fail with `bad[i64]` and with `bad[string]` is refused where the two would meet. A type parameter `e` may stand for any error, so where `e | bad[i64]` is matched no pattern names `bad`, and `_` is there for `e`. So it is for a struct or a number in a union, since no pattern names one there.
-- Two errors of a union are equal only if their types are too. In an order, errors of different types go by the names of the types.
+- Two errors of a union are equal only if their types are too. In an order, errors of different types go by the names of the types, and by the modules in front of them only where two have one name. So the order stays when a type moves to another file.
 - `fail x` ends the function with the failure `x`. It is the only way to start one.
 - `try f()` passes the error up. `f() catch e { … }` handles it. `let r = catch f()` stores a `result`.
 - An empty `catch e { }` is an error, because nothing uses `e` and the failure is lost. `catch _ { }` ignores it on purpose. No other name does, `_e` included.
@@ -976,7 +977,7 @@ The language has no unsafe construct, so unsafety belongs to whole components. A
 | Checker | The rules in this spec | The Lean model; random programs; rejected-program corpus |
 | FFI packages | C bindings and board registers | Listed in the manifest and accepted by the root application |
 
-- `buf[t]` is a fixed-capacity heap array that tracks which run of its places is initialised. It offers checked indexing, `push` and `pop` at both ends, `swap` and `pair`. Containers are written in the language on top of it.
+- `buf[t]` is a fixed-capacity heap array that tracks which run of its places is initialised. It offers checked indexing, `push` and `pop` at both ends, `swap` and `pair`. Containers are written in the language on top of it. `buf.from_vec(move v)` makes a full `buf` of a `vec`, and `vec.from_buf(move b)` a `vec` of a `buf`, both in constant time, because the elements stay where they are. Only what fits into 1 KB may be moved, which is why `from_vec` needs `alloc`. The places that a `vec` had left stay with a larger `buf` unused until it is freed, and `cap` does not count them. A `vec` begins at the first place of its room, so `from_buf` moves the elements there when the `buf` has free places `before` them, in time for their length.
 - Only a package whose ceiling includes `ffi` may declare `extern "c"` functions, and every call to one needs `ffi`.
 - An extern's effects are claims. They are shown as unverified in every report.
 - C may call Wave only through an `extern fn`, which captures nothing. An extern may take a `mut` context value. It is held for the call and handed back to the callback, which may run only during that call. A callback that C keeps for later uses a `hook`, below. A trap in either ends the process.
@@ -1663,7 +1664,7 @@ const usage: str = r##"usage: raw FILE
 | Module | Functions |
 |---|---|
 | `option`, `result` | `some`, `none`, `ok`, `err`, `is_some`, `unwrap_or` |
-| `vec`, `slice` | `len`, `push`, `pop`, `append` (copies a slice behind what a `vec` holds), `insert_at`, `remove_at`, `sort_by`, `swap` (equal indexes do nothing), `sort`, `split`, `chunks`, `pair`, `clear`, `sum`, `dot`, `count`; `join` puts a list of `string` together with a text between them. `same_bytes(a, b)` compares two `slice[u8]`, for secrets. In a compiled program its time depends on their lengths alone. The interpreter does not promise that. `find_bytes(v, what)` gives where one `slice[u8]` starts in another for the first time, as an `option` |
+| `vec`, `slice` | `len`, `push`, `pop`, `append` (copies a slice behind what a `vec` holds), `insert_at`, `remove_at`, `sort_by`, `swap` (equal indexes do nothing), `sort`, `split`, `chunks`, `pair`, `clear`, `sum`, `dot`, `count`; `vec.from_buf` takes over the room of a `buf`; `join` puts a list of `string` together with a text between them. `same_bytes(a, b)` compares two `slice[u8]`, for secrets. In a compiled program its time depends on their lengths alone. The interpreter does not promise that. `find_bytes(v, what)` gives where one `slice[u8]` starts in another for the first time, as an `option` |
 | `map` | `insert`, `lookup`, `entry`, `remove`, `contains`, `len` |
 | `store`, `pool` | `add`, `len`; for `pool` also `remove`, `is_live`, `pair` |
 | `str`, `string` | `len`, `bytes`, `trim`, `find`, `contains`, `starts_with`, `ends_with`, `append`, `parse_i64`, `parse_f64`; `string.from_code` makes a character from its number, `string.from_bytes` checks UTF-8 and `string.from_c` copies text from C. `find`, the two that parse and the three that make a `string` give an `option`. `words`, `lines` and `split` give pieces to loop over, and `collect` copies them into a `vec[string]`. `split` keeps empty pieces and traps on an empty separator. `replace_all`, `repeat`, `ascii_upper` and `ascii_lower` make new text; the last two change only the 26 letters of ASCII |
@@ -1671,7 +1672,8 @@ const usage: str = r##"usage: raw FILE
 | `term` | `print`, `print_error`, `read_line`; `write` gives out bytes as they are, with no line end, and says whether anybody may still read them. It is false once the other end of a pipe was closed, which may show only at a later call. `print` does not notice that, and what it prints is lost. If it is lost for another reason, such as a full disk, the program says so on standard error once `main` has ended, and its exit code is 1 unless `main` gave one that is not 0 |
 | `simd` | `load`, `splat`, `equal`, `either`, `first`, see Vector code |
 | `math` | `sqrt`, `sin`, `cos`, `pow`, `floor`, `round`, `min`, `max`, `abs` |
-| `buf` | `new`, `push`, `pop`, `push_front`, `pop_front`, `swap`, `pair`, `cap`, `len`. What it holds lies side by side with free places at both ends: `before` tells how many are in front, and `shift` moves all to leave a given number there, which is how a new one gets any. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
+| `ordered` | Two types with another order than what they hold, see Other orders below: `down` and `float` |
+| `buf` | `new`, `from_vec`, `push`, `pop`, `push_front`, `pop_front`, `swap`, `pair`, `cap`, `len`. What it holds lies side by side with free places at both ends: `before` tells how many are in front, and `shift` moves all to leave a given number there, which is how a new one gets any. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
 | `fs` | `open`, `create_temp`, `read`, `read_all`, `write`, `persist`, `discard`, `close`; `list` gives a directory as a `vec[fs.dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `read` and `read_all`: see Reading a file below. `size` gives the bytes of a file without reading it, and follows a link. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed` with the system's number |
 | `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `finish`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text`, `too_much` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
 | `atomic` | `new`, `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and`, `cas`, see Atomics |
@@ -1685,6 +1687,23 @@ const usage: str = r##"usage: raw FILE
 | `proc` | `command`, `run`, `start`, `read`, `wait`, `stop`, and for a `test` also `pretend`, see Other programs below. `proc_err` is `not_found`, `denied`, `no_directory`, `bad_text`, `exhausted`, `too_much` or `io_failed` with the system's number |
 
 **Types of a module.** This holds for the library and for the files of a program. A type of the library is written with its module, such as `fs.file`, `net.conn` or `clock.duration`, so a program may have a type `file` of its own. Three kinds have nothing in front: a type with the name of its module, such as `channel` or `map`; one called like its module with `_err` behind it, such as `fs_err`; and what belongs to the language, which includes `handle` and `timed_out`. Where the module is forgotten and one type of that name is there, `check --fix` adds it. In `a.b(…)` with a module `a`, `b` is the function of that name if there is one, and otherwise the constructor of the type. So `rand.repeatable(7)` calls the function, and there is no other way to make one. A variant may be written with the whole name of its type, also in a pattern: `proc.ending.exited(0)`. The short `exited(0)` is enough where the type is known from elsewhere, as in `f.ending == exited(0)`. Where nothing tells the type, a short name is only ever one of the program's own. A variable called `proc` hides the module.
+
+**Other orders.** `sort`, `heap`, `lists` and `<` go by the order of the type, which only `derives order` gives. For another order there is another type, so a list that is in order for one function is in order for all:
+
+```lang
+import ordered
+
+type offer = struct { stars: ordered.down[i64], price: ordered.float, name: string } derives eq, order
+
+fn best_first(offers: mut vec[offer]) needs { alloc } {
+    push(mut offers, offer(stars: ordered.down(value: 4), price: ordered.float(value: 9.5), name: "tea"))
+    sort(mut offers)     // most stars first, among those the cheapest, among those by name
+}
+```
+
+- `ordered.down[t]` turns the order of any `t` round. `eq`, `hash` and `show` are those of `t`.
+- `ordered.float` gives every `f64` a place: `-0.0` before `0.0`, and NaN after every number, whatever its sign, as `min` and `max` have it. Its `==` agrees with that, so NaN equals NaN and `-0.0` is not `0.0`, and it can be a key of a `map`.
+- Both hold one public field, `value`, and take no more room than it. `sort` is as fast on a `down[i64]` as on an `i64`. For an order that is needed in one place only, there is `sort_by`.
 
 **Random numbers.** `rand` has two kinds, and only what is called `secret_` is fit for keys, passwords, tokens and codes.
 
@@ -1818,9 +1837,9 @@ pub fn main() needs { alloc, io.term } {
     var jobs = heap.new[job]()
     push(mut jobs, job(due: 20, name: "wash"))
     push(mut jobs, job(due: 10, name: "cook"))
-    match pop(mut jobs) {
-        some(next) => { term.print(next.name) },     // cook
-        none => { },
+    while len(jobs) > 0 {
+        let next = pop(mut jobs)
+        term.print(next.name)     // cook, then wash
     }
 }
 ```
@@ -1828,6 +1847,7 @@ pub fn main() needs { alloc, io.term } {
 - A program that imports one has it among its files, so it is checked, compiled where it is used and cached like the rest. Whoever imports none pays nothing.
 - `wave explain heap` shows its public types and signatures with their contracts and what is written above them. `context` and `facts` answer about `heap.pop` as about any function, and a trap inside names `std/heap.wave` and the line.
 - Its examples and tests are run by whoever changes the library. It is not changed from a program, and no fix offers that.
+- Whatever gives one of its elements away traps when it is empty, as the `pop` of a `vec` does, so one asks for its `len` before.
 - What it promises about each call is an `audit` clause where a check would cost a good part of the call.
 
 | Module | What | Cost of a step |
@@ -1842,7 +1862,7 @@ pub fn main() needs { alloc, io.term } {
 | Go | Here already | To be written |
 |---|---|---|
 | `container/heap`, `container/list` | `heap`, `deque`. A list whose elements are taken out from the middle is a `pool` | |
-| `sort`, `slices` | `sort`, `sort_by`, `split`, `chunks`, `insert_at`, `remove_at`, `count`, `==`, `lists` | `reverse`, `min_of`, `max_of`, `find` and `any` with a function, the few least of many, a sort that keeps the order of equals |
+| `sort`, `slices` | `sort`, `sort_by`, `ordered`, `split`, `chunks`, `insert_at`, `remove_at`, `count`, `==`, `lists` | `reverse`, `min_of`, `max_of`, `find` and `any` with a function, the few least of many, a sort that keeps the order of equals |
 | `math/bits` | Shifts, `&`, `\|`, `^`, `~`, and `checked_` arithmetic | Ones, leading and trailing zeros, rotation. `simd` and the next maps count with them |
 | `bytes` | `same_bytes`, `find_bytes`, `find_byte`, `find_any` | `trim`, `split` and `fields` on bytes, the last place of something |
 | `unicode/utf8` | `string.from_bytes` checks, `string.from_code` makes a character | Going through the characters of a `str`, how many there are, and the same check on lanes |

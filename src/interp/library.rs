@@ -196,6 +196,12 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             let new = own(cx, 1);
             std::mem::replace(cx.at_mut(&place(0)), new)
         }
+        ("core", "swap_places") => {
+            let first = std::mem::replace(cx.at_mut(&place(0)), Value::Unit);
+            let second = std::mem::replace(cx.at_mut(&place(1)), first);
+            *cx.at_mut(&place(0)) = second;
+            Value::Unit
+        }
         ("option", "is_some") => Value::Bool(matches!(cx.seen(&args[0]), Look::Value(Value::Variant(_, 1, _)))),
         ("option", "unwrap_or") => {
             let [found, other] = <[Value; 2]>::try_from(args).unwrap();
@@ -219,6 +225,15 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             n @ 0.. => Value::Buf(vec![], Room { all: n as usize, before: 0 }),
             n => return cx.trap(at, format!("a `buf` cannot hold {n} values")),
         },
+        ("buf", "from_vec") => {
+            let Value::List(vs) = own(cx, 0) else { unreachable!("a list was asked for") };
+            let all = vs.len();
+            Value::Buf(vs, Room { all, before: 0 })
+        }
+        ("vec", "from_buf") => {
+            let Value::Buf(vs, _) = own(cx, 0) else { unreachable!("a buf was asked for") };
+            Value::List(vs)
+        }
         ("buf", "push" | "push_front" | "pop_front" | "before" | "shift" | "cap") => {
             let given = args.get(1).map(|_| own(cx, 1));
             let Value::Buf(v, room) = cx.at_mut(&place(0)) else { unreachable!("a buf was asked for") };
@@ -949,8 +964,7 @@ impl Interp<'_> {
 
     fn order_numbers(&self, args: &[Value]) -> Ordering {
         match (self.own(args[0].clone()), self.own(args[1].clone())) {
-            // The sign of what is not a number depends on the chip.
-            (Value::Float(x, _), Value::Float(y, _)) => x.is_nan().cmp(&y.is_nan()).then(x.total_cmp(&y)),
+            (Value::Float(x, _), Value::Float(y, _)) => total(x, y),
             (x, y) => self.order(&x, &y),
         }
     }
@@ -977,4 +991,9 @@ impl Interp<'_> {
         };
         items.try_fold(zero, |sum, v| self.binary(BinOp::Add, &sum, &v?, e.at))
     }
+}
+
+/// The order in which every fraction has a place. The sign of what is not a number depends on the chip, so it says nothing.
+pub(super) fn total(x: f64, y: f64) -> Ordering {
+    x.is_nan().cmp(&y.is_nan()).then(if x.is_nan() { Ordering::Equal } else { x.total_cmp(&y) })
 }

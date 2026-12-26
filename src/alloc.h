@@ -135,6 +135,18 @@ static void *wave_get_more(void *p, size_t old, size_t bytes) {
   wave_put_back(p, old);
   return to;
 }
+/// For a block that needs fewer bytes from now on, and is freed as one of so many.
+static void *wave_get_less(void *p, size_t old, size_t bytes) {
+#ifdef WAVE_ISOLATES
+  if (wave_in) return wave_get_more(p, old, bytes);
+#endif
+  if (bytes <= SMALL) return wave_get_more(p, old, bytes);
+  wave_made *m = (wave_made *)p - 1;
+  WAVE_REVEAL(WAVE_FRONT(m), 16);
+  m->bytes = bytes;
+  WAVE_HIDE(WAVE_FRONT(m), 16);
+  return p;
+}
 #ifdef WAVE_ISOLATES
 static void wave_held_free(wave_held *h) { wave_live--, free(h); }
 static bool wave_let_out(void *p, size_t bytes) {
@@ -451,6 +463,14 @@ static void *wave_get_more(void *p, size_t old, size_t bytes) {
   // What was moved has its new size by now.
   wave_put_back(p, large ? bytes : old);
   return to;
+}
+/// For a block that needs fewer bytes from now on, and is freed as one of so many. A large one stays where it is and keeps
+/// the room behind it. Not in an isolate, which would hold more than it says: there the system gets that room back.
+static void *wave_get_less(void *p, size_t old, size_t bytes) {
+#ifdef WAVE_ISOLATES
+  if (wave_in) return wave_get_more(p, old, bytes);
+#endif
+  return bytes <= SMALL ? wave_get_more(p, old, bytes) : p;
 }
 #endif
 

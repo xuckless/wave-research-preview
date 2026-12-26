@@ -1,0 +1,61 @@
+// Orders that are not that of the type itself: fractions, the largest first, and two keys of which one falls.
+import heap
+import lists
+import ordered
+import term
+
+type stop = struct { far: ordered.float, name: string } derives eq, order
+type score = struct { points: ordered.down[i64], name: string } derives eq, order, show
+
+// The nearest comes first.
+fn nearest(stops: move vec[stop]) -> vec[string] needs { alloc } {
+    var left = heap.from_vec(move stops)
+    var names: vec[string] = []
+    while len(left) > 0 {
+        let stop(_far, name) = pop(mut left)
+        push(mut names, move name)
+    }
+    names
+}
+
+// Which place somebody with so many points gets.
+fn place(board: slice[score], points: i64) -> i64 needs { alloc }
+    audit requires lists.is_sorted(board)
+{
+    lists.find_place(board, score(points: ordered.down(value: points), name: "")) + 1
+}
+
+// Many, so that the compiled program sorts them by their digits.
+fn many(n: i64) -> bool needs { alloc } {
+    var falling: vec[ordered.down[i32]] = []
+    var parts: vec[ordered.float] = []
+    var back: vec[ordered.down[ordered.float]] = []
+    for i in 0..n {
+        let x = i * 7919 % 1009 - 500
+        push(mut falling, ordered.down(value: i32(x)))
+        push(mut parts, ordered.float(value: f64(x) / 8.0))
+        push(mut back, ordered.down(value: ordered.float(value: f64(x) / 8.0)))
+    }
+    push(mut parts, ordered.float(value: 0.0 / 0.0))
+    push(mut parts, ordered.float(value: -0.0))
+    sort(mut falling)
+    sort(mut parts)
+    sort(mut back)
+    lists.is_sorted(falling) and lists.is_sorted(parts) and lists.is_sorted(back)
+}
+
+fn main() needs { io.term, alloc } {
+    term.print("{nearest([stop(far: ordered.float(value: 2.5), name: "mill"), stop(far: ordered.float(value: -0.5), name: "home"), stop(far: ordered.float(value: 0.25), name: "shop")])}")
+    var words: vec[ordered.down[string]] = []
+    for w in ["fig", "apple", "pear"] { push(mut words, ordered.down(value: copy w)) }
+    sort(mut words)
+    for w in words { term.print(w.value) }
+    var board: vec[score] = []
+    for name in ["Bo", "Ann", "Cy"] { push(mut board, score(points: ordered.down(value: len(name) * 10), name: copy name)) }
+    sort(mut board)
+    term.print("{board} {place(board, 25)} {place(board, 30)}")
+    var seen: map[ordered.float, i64] = map.new()
+    for x in [0.5, -0.0, 0.0, 0.0 / 0.0, 0.5, 0.0 / 0.0] { with mut n = entry(mut seen, ordered.float(value: x), 0) { n += 1 } }
+    for x, n in seen { term.print("{x.value} {n}") }
+    term.print("{many(100)} {many(5000)}")
+}

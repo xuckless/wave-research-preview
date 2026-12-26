@@ -28,6 +28,8 @@ type fs.dir_entry = struct { pub name: string, pub kind: fs.entry_kind } derives
 type channel[t: any] = struct { pub tx: channel.sender[t], pub rx: channel.receiver[t] }
 // Wide enough that no two of them share a line of any cache.
 type atomic.padded[t: any] = struct { pub value: t }
+type ordered.down[t] = struct { pub value: t } derives eq, hash, order, show
+type ordered.float = struct { pub value: f64 } derives eq, hash, order, show
 type channel.closed = enum { closed } derives eq, show
 // What `poll` found: the oldest item, nothing for now, or nothing ever again.
 type channel.next[t: any] = enum { item(t), empty, over }
@@ -44,6 +46,8 @@ interface core {
     fn checked_mul[t: number](a: t, b: t) -> option[t] needs {}
     fn dbg[t: show](x: t) needs {}
     fn replace[t: any](place: mut t, new: move t) -> t needs {}
+    // For two of one container, `swap` and `pair` take their places.
+    fn swap_places[t: any](a: mut t, b: mut t) needs {}
     fn ms(n: i64) -> clock.duration needs {}
     fn sec(n: i64) -> clock.duration needs {}
     // So many MiB, in bytes.
@@ -66,6 +70,8 @@ interface vec {
     fn insert_at[t: any](v: mut vec[t], i: i64, x: move t) needs { alloc }
     fn remove_at[t: any](v: mut vec[t], i: i64) -> t needs {}
     fn clear[t](v: mut vec[t]) needs {}
+    // With whatever places the `buf` had left. Nothing is copied, unless some were free in front: then all move there.
+    fn from_buf[t: any](b: move buf[t]) -> vec[t] needs {}
     fn drain[t: any](c: move vec[t], f: mut fn(move t)) needs { await f }
 }
 interface slice {
@@ -91,6 +97,8 @@ interface items {
 }
 interface buf {
     fn new[t: any](cap: i64) -> buf[t] needs { alloc }
+    // Full, in constant time: what is not small stays where it is.
+    fn from_vec[t: any](v: move vec[t]) -> buf[t] needs { alloc }
     fn push[t: any](b: mut buf[t], x: move t) needs {}
     fn pop[t: any](b: mut buf[t]) -> t needs {}
     // Both ends give and take, and nothing in between moves. What is taken from the front leaves a place free there.
@@ -169,6 +177,15 @@ interface array {
     fn filled[t, n: int](x: t) -> array[t, n] needs {}
     fn len[t: any, n: int](a: array[t, n]) -> i64 needs {}
     fn drain[t: any, n: int](c: move array[t, n], f: mut fn(move t)) needs { await f }
+}
+interface ordered {
+    // Values with another order than their own, for `sort`, `heap`, `lists`, `<` and whatever else goes by the order of a
+    // type. As each is a type, no two places can order one list in two ways, and no comparison is a call by a pointer.
+    // A `down` is the other way round: the largest is the least.
+    // A `float` has its place also where `<` says nothing about an `f64`: -0.0 is before 0.0, and what is not a number
+    // comes last. Two are equal where neither is before the other, so it can be a key of a `map` too.
+    // Several keys go into a struct, in the order in which they decide:
+    // `type job = struct { due: ordered.down[i64], weight: ordered.float, name: string } derives eq, order`.
 }
 interface math {
     fn sqrt(x: f64) -> f64 needs {}

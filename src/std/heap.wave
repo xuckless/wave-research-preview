@@ -1,8 +1,8 @@
 // A queue that gives out the least first, whatever the order in which things went in.
 //
 // The order is that of the type. A struct that `derives order` is compared by its fields in turn, so what
-// decides stands first: `type job = struct { due: i64, name: string } derives eq, order`. For the largest first, keep
-// `~n` in place of a whole number `n`, and take `~` of what comes out: that turns the order round and never overflows.
+// decides stands first: `type job = struct { due: i64, name: string } derives eq, order`. `ordered`
+// has the types for the largest first and for an `f64`: `heap.new[ordered.down[i64]]()`.
 
 // Each element is at most as large as the two below it, at `2 * i + 1` and `2 * i + 2`.
 pub type heap[t] = struct { items: vec[t] }
@@ -46,15 +46,15 @@ pub fn push[t: order](h: mut heap[t], x: move t) needs { alloc }
 }
 
 // Takes the least out.
-pub fn pop[t: order](h: mut heap[t]) -> option[t] needs {}
-    audit ensures len(h) == max(old(len(h)) - 1, 0)
+pub fn pop[t: order](h: mut heap[t]) -> t needs {}
+    requires len(h) > 0
+    audit ensures len(h) == old(len(h)) - 1
 {
-    if len(h) == 0 { return none }
     let last = vec.pop(mut h.items)
-    if len(h) == 0 { return some(move last) }
+    if len(h) == 0 { return last }
     let least = replace(mut h.items[0], move last)
     sink(mut h.items, 0)
-    some(move least)
+    least
 }
 
 // Moves the element at `at` down to where it belongs.
@@ -80,8 +80,8 @@ test "everything comes out in order, however it went in" {
         sort(mut given)
         for x in given {
             with least = first(h) { assert least == x } else { assert false }
-            assert pop(mut h) == some(x)
+            assert pop(mut h) == x
         }
-        assert pop(mut h) == none
+        assert len(h) == 0
     }
 }

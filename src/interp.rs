@@ -5,10 +5,10 @@ use crate::ast::{BinOp, FnKind, Mode, Span};
 use crate::check::impl_types;
 use crate::crew::Turn;
 use crate::hir::*;
-use crate::types::{Class, INTS, ShapeTy, Ty, World, bind_args, impl_module, int_range, width};
+use crate::types::{Class, DOWN, INTS, ShapeTy, Ty, World, bind_args, impl_module, int_range, width};
 use crate::memory::held;
 use crate::size::Sizes;
-use crate::source::apart;
+use crate::source::{apart, by_name};
 use crate::table::Table;
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -1230,19 +1230,22 @@ impl<'a> Interp<'a> {
                 self.order_all(&byte_values(x), y)
             }
             (Look::List(x), Look::List(y)) => self.order_all(x, y),
-            // Errors of different types go by the names of the types.
-            (Look::Value(Value::OneOf(m, x)), Look::Value(Value::OneOf(n, y))) => m.cmp(n).then_with(|| self.order(x, y)),
-            (Look::Value(Value::OneOf(m, _)), Look::Value(Value::Struct(n, _) | Value::Variant(n, ..))) => m.cmp(n),
-            (Look::Value(Value::Struct(m, _) | Value::Variant(m, ..)), Look::Value(Value::OneOf(n, _))) => m.cmp(n),
+            // Only errors of a union can be of different types.
+            (Look::Value(Value::OneOf(m, x)), Look::Value(Value::OneOf(n, y))) => by_name(m, n).then_with(|| self.order(x, y)),
+            (Look::Value(Value::OneOf(m, _)), Look::Value(Value::Struct(n, _) | Value::Variant(n, ..))) => by_name(m, n),
+            (Look::Value(Value::Struct(m, _) | Value::Variant(m, ..)), Look::Value(Value::OneOf(n, _))) => by_name(m, n),
             (Look::Value(x), Look::Value(y)) => match (x, y) {
                 (Value::Unit, Value::Unit) => Ordering::Equal,
                 (Value::Int(x, _), Value::Int(y, _)) => x.cmp(y),
                 (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+                // The parts of an `ordered.float`.
+                (Value::Float(x, _), Value::Float(y, _)) => library::total(*x, *y),
                 (Value::Id(x), Value::Id(y)) => x.cmp(y),
                 (Value::Handle(x, g), Value::Handle(y, h)) => (x, g).cmp(&(y, h)),
-                (Value::Struct(m, x), Value::Struct(n, y)) => m.cmp(n).then_with(|| self.order_all(x, y)),
-                (Value::Struct(m, _), Value::Variant(n, ..)) | (Value::Variant(m, ..), Value::Struct(n, _)) => m.cmp(n),
-                (Value::Variant(m, i, x), Value::Variant(n, j, y)) => (m, i).cmp(&(n, j)).then_with(|| self.order_all(x, y)),
+                (Value::Struct(m, x), Value::Struct(n, y)) if **m == *DOWN && m == n => self.order_all(y, x),
+                (Value::Struct(m, x), Value::Struct(n, y)) => by_name(m, n).then_with(|| self.order_all(x, y)),
+                (Value::Struct(m, _), Value::Variant(n, ..)) | (Value::Variant(m, ..), Value::Struct(n, _)) => by_name(m, n),
+                (Value::Variant(m, i, x), Value::Variant(n, j, y)) => by_name(m, n).then_with(|| i.cmp(j)).then_with(|| self.order_all(x, y)),
                 _ => unreachable!("the checker asked for an order"),
             },
             _ => unreachable!("the checker matched the sides"),

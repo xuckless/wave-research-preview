@@ -1,0 +1,40 @@
+// Two whole places change what they hold, and nothing is copied or dropped.
+import term
+
+type token = linear struct { n: i64 }
+type half = struct { front: vec[string], back: vec[string] }
+
+// What was written in the last round is read in the next.
+fn rounds(first: move vec[i64], n: i64) -> vec[i64] needs { alloc }
+    example rounds([1, 2, 3], 2) == [8, 8, 3]
+{
+    var read = move first
+    var write: vec[i64] = []
+    for _ in 0..n {
+        clear(mut write)
+        for i in 0..len(read) { push(mut write, read[i] + if i + 1 < len(read) { read[i + 1] } else { 0 }) }
+        swap_places(mut read, mut write)
+    }
+    read
+}
+
+fn turn(h: mut half) needs {} { swap_places(mut h.front, mut h.back) }
+
+fn show_and_end(t: move token) needs { io.term, alloc } {
+    let token(n) = move t
+    term.print("token {n}")
+}
+
+fn main() needs { io.term, alloc } {
+    var h = half(front: ["a"], back: ["b", "c"])
+    turn(mut h)
+    term.print("{h.front} {h.back} {rounds([1, 1, 1, 1], 3)}")
+    var a = token(n: 1)
+    var b = token(n: 2)
+    swap_places(mut a, mut b)
+    show_and_end(move a)
+    show_and_end(move b)
+    var grid = [["1", "2"], ["3", "4"]]
+    with mut x, mut y = pair(mut grid, 0, 1) { swap_places(mut x[0], mut y[1]) }
+    term.print("{grid}")
+}

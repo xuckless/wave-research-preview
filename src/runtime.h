@@ -247,6 +247,14 @@ static void wave_move(wave_list *v, int64_t cap, size_t size) {
   v->data = data;
   v->cap = cap;
 }
+/// Leaves a list as many places as it has elements, in constant time.
+static void wave_fill(wave_list *v, size_t size) {
+  if (v->cap == v->len) return;
+  size_t old = (size_t)v->cap * size, bytes = (size_t)v->len * size;
+  if (!v->len) wave_free(v->data, v->cap, size), v->data = (void *)wave_nowhere;
+  else v->data = wave_check(wave_get_less(v->data, old, bytes));
+  v->cap = v->len;
+}
 /// Makes room for one more element.
 __attribute__((noinline)) static void wave_grow(wave_list *v, size_t size) { wave_move(v, v->cap ? v->cap * 2 : 4, size); }
 /// Puts the bytes of `count` elements behind those that are there. It grows as if they came one by one.
@@ -1155,29 +1163,30 @@ static inline uint64_t hash_text(uint64_t h, str s) {
     wave_free(room, n, sizeof(T)); \
   }
 
-/// Whole numbers in their own order, by eight bits at a time from the lowest. Bits that all have in common cost nothing.
-/// False for a short list, for which that is too much to begin with. FLIP is the sign, which would put -1 above 1.
-#define WAVE_SORT_NUMBERS(NAME, T, U, FLIP) \
+/// By eight bits at a time from the lowest, what has a PLACE among the whole numbers of type U, where a sign is turned round
+/// so that -1 is below 1. Bits that all have in common cost nothing. False for a short list, for which that is too much to
+/// begin with.
+#define WAVE_SORT_NUMBERS(NAME, T, U, PLACE) \
   static bool NAME(T *v, int64_t n) { \
     if (n < 400) return false; \
     int64_t rises = 1, falls = 1; \
-    while (rises < n && v[rises - 1] <= v[rises]) rises++; \
+    while (rises < n && PLACE(v[rises - 1]) <= PLACE(v[rises])) rises++; \
     if (rises == n) return true; \
-    while (falls < n && v[falls] < v[falls - 1]) falls++; \
+    while (falls < n && PLACE(v[falls]) < PLACE(v[falls - 1])) falls++; \
     if (falls == n) { for (int64_t i = 0, j = n - 1; i < j; i++, j--) { T x = v[i]; v[i] = v[j]; v[j] = x; } return true; } \
     T *room = wave_alloc(n, sizeof(T)), *from = v, *to = room; \
-    int64_t (*counts)[256] = wave_alloc(sizeof(T), sizeof *counts); \
-    memset(counts, 0, sizeof(T) * sizeof *counts); \
-    for (int64_t i = 0; i < n; i++) for (size_t d = 0; d < sizeof(T); d++) counts[d][(uint64_t)((U)v[i] ^ (U)(FLIP)) >> 8 * d & 255]++; \
-    for (size_t d = 0; d < sizeof(T); d++) { \
+    int64_t (*counts)[256] = wave_alloc(sizeof(U), sizeof *counts); \
+    memset(counts, 0, sizeof(U) * sizeof *counts); \
+    for (int64_t i = 0; i < n; i++) for (size_t d = 0; d < sizeof(U); d++) counts[d][(uint64_t)PLACE(v[i]) >> 8 * d & 255]++; \
+    for (size_t d = 0; d < sizeof(U); d++) { \
       int64_t *next = counts[d], before = 0; \
-      if (next[(uint64_t)((U)from[0] ^ (U)(FLIP)) >> 8 * d & 255] == n) continue; \
+      if (next[(uint64_t)PLACE(from[0]) >> 8 * d & 255] == n) continue; \
       for (int i = 0; i < 256; i++) { int64_t here = next[i]; next[i] = before, before += here; } \
-      for (int64_t i = 0; i < n; i++) { T x = from[i]; to[next[(uint64_t)((U)x ^ (U)(FLIP)) >> 8 * d & 255]++] = x; } \
+      for (int64_t i = 0; i < n; i++) { T x = from[i]; to[next[(uint64_t)PLACE(x) >> 8 * d & 255]++] = x; } \
       T *swap = from; from = to; to = swap; \
     } \
     if (from != v) memcpy(v, from, (size_t)n * sizeof(T)); \
-    wave_free(counts, sizeof(T), sizeof *counts), wave_free(room, n, sizeof(T)); \
+    wave_free(counts, sizeof(U), sizeof *counts), wave_free(room, n, sizeof(T)); \
     return true; \
   }
 

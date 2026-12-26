@@ -71,6 +71,7 @@ fn errors_show_the_line_and_its_repair() {
         ("for_await_turned", &["    >     for await x in rx { n += len(x) }"]),
         ("name_hides_library", &["    fix: this `entry` hides the function `entry` of the library; rename yours to call that one"]),
         ("name_not_imported_written", &["    fix: add `import heap`"]),
+        ("derive_part", &["    fix: an `f64` has its place in every order as an `ordered.float`, also where it is not a number: `import ordered`"]),
         ("match_only_looks", &["    fix: take what is matched apart with `match move …`", "    >     match move v {"]),
         ("match_lent_result", &["    >         some(x) => copy x,"]),
         ("match_struct", &["    fix: take it apart with `let point(x, y) = …`"]),
@@ -945,7 +946,7 @@ const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/unchanging_functions", &[], "12 12 46 46 18 18 79\n12 46\n18 12 46\n18 12 58\n18 18\n", 0),
     ("tests/run/sixteen", &[], "3 2 1 0 16 16 16 16 16 15 14 13 12 11 10 \n16\n", 0),
-    ("tests/run/queues", &[], "job(due: -6, name: rest)\nrest, 5 left\ncook, 4 left\nread, 3 left\nwash, 2 left\nsleep, 1 left\neat, 0 left\n[some(f9), some(f6)] 9 b1!\nf3\nf0\nb1!\nb2\nb4\nb5\nb7\nb8\nb10\n0 1 2 -9-3-4-5-6-7-8\n", 0),
+    ("tests/run/queues", &[], "job(due: -6, name: rest)\nrest, 5 left\ncook, 4 left\nread, 3 left\nwash, 2 left\nsleep, 1 left\neat, 0 left\n[f9, f6] 9 b1!\nf3\nf0\nb1!\nb2\nb4\nb5\nb7\nb8\nb10\n0 1 2 -9-3-4-5-6-7-8\n", 0),
     ("tests/run/box_taken_apart", &[], "1 token 1\nl 0\n3 token 3\n5 token 4 of note\ntoken 0\ntoken 0\ntoken 1!\nno 2\n", 0),
     ("tests/run/limits_reached", &[], "5 1\n1e-45 3.4028235e38 5e-324 1.7976931348623157e308 0.0 0.0001 10 255 3\nnone\n", 0),
     ("tests/run/seen_characters", &[], "نمی\u{200c}خواهم 👩\u{200d}💻 ❤\u{fe0f}\nanother\n", 0),
@@ -961,6 +962,11 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/tasks/polls", &[], "empty\ntrue false\nitem one\nitem two\nitem three\nempty\nitem last\nover\n[0, 1, 2]\n[3, 4, 5]\n[6]\n6\n", 0),
     ("tests/tasks/for_await", &[], "a\nb\nsome(long) [d] []\n144\ngot 0\ngot 1\ngot 2\n10 -1\nin a box\n", 0),
     ("tests/run/list_literals", &[], "[a3, b3, c] [even 2, even 4] [odd(5)]\n[[1, 2], [9], [3]] true leaf\n1\n2\n3 s 0\n", 0),
+    ("tests/run/list_literals_open", &[], "", 0),
+    ("tests/run/room_handed_over", &[], "none 0 1 last last\nitem 0 1 1 last last\nitem 0 5 5 item 1 last\nitem 0 40 40 item 1 last\nitem 0 200 200 item 1 last\n[0, 1]\n3 [d]\ntoken 1\ntoken 2\n", 0),
+    ("tests/run/swap_places", &[], "[b, c] [a] [8, 7, 4, 1]\ntoken 2\ntoken 1\n[[4, 2], [3, 1]]\n", 0),
+    ("tests/run/errors_in_order/errors_in_order", &[], "0 0 false\n0 1 true\n0 2 true\n1 0 false\n1 1 false\n1 2 true\n2 0 false\n2 1 false\n2 2 false\n", 0),
+    ("tests/run/other_orders", &[], "[home, shop, mill]\npear\nfig\napple\n[score(points: ordered.down(value: 30), name: Ann), score(points: ordered.down(value: 20), name: Bo), score(points: ordered.down(value: 20), name: Cy)] 2 1\n0.5 2\n-0.0 1\n0.0 1\nNaN 2\ntrue true\n", 0),
     ("tests/run/given_on_one_path", &[], "if true: gone\nelse: gone\nelse: gone\nelse false: gone\nif false: gone\n  in the arm: 5\nelse: 7\nelse: gone\nelse true: gone\nmatch w: gone\nw\nafter: gone\nmatch 9: gone\n9\nafter: gone\nmatch 4: gone\n4\nafter: gone\nmatch 1: gone\n1\nafter: gone\nb\nafter: gone\na\nafter: gone\nmatch y: gone\ny\nafter: gone\nerrdefer 0: gone\nfailed 0: gone\nfailed 0: gone\nerrdefer 1: gone\nfailed 1: gone\nfailed 1: gone\nfailed 2: 9\nfailed 2: gone\nwith [12]: gone\nlookup 0: gone\nwith [1]: gone\nlookup 5: gone\n1\niter true: gone\n2\niter true: gone\naccess true: gone\n1\niter false: gone\n2\niter false: gone\naccess false: gone\ndeferred 0: still there\n0 s\ndeferred 1: still there\n1 spare\ndeferred 2: still there\n9 none\nnew 0: still there\nnew 2: 3\nnew 3: still there\n", 0),
     ("tests/tasks/given_on_one_path", &[], "older true: none\nnewer true: none\ngot 1\nover true\nfailed true\nover\na\nnewer false: none\nolder false: none\nover false\nfailed false\nover\nnone\n", 0),
     ("tests/tasks/par_await", &[], "8064\n", 0),
@@ -1009,7 +1015,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/writing", &[], "é one\ntwo.\n", 0),
     ("examples/search", &["hello", "tests/hello.txt", "tests/people.json"], "", 1),
     ("examples/search", &["-i", "MATHS", "tests/people.json", "/does/not/exist"], "tests/people.json:2:  {\"name\": \"Ann\", \"born\": 1815.0, \"tags\": [\"maths\", \"caf\\u00e9\"]},\n", 2),
-    ("tests/run/memory", &[], "8191 8191 99999\n22602 526199 74034 22180\n", 0),
+    ("tests/run/memory", &[], "8191 8191 99999\n22602 526199 74034 22180 51015\n", 0),
 ];
 
 /// Programs that call C, which only a compiled one can.

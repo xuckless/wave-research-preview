@@ -1,0 +1,3 @@
+// E0502 `t` is worked out first, and then the list is a `vec`
+fn one[t](a: vec[t]) -> i64 needs {} { len(a) }
+fn f() -> i64 needs {} { one([1]) }

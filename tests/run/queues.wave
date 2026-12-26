@@ -9,11 +9,9 @@ type ticket = linear struct { number: i64 }
 
 fn work_off(jobs: move heap[job]) needs { io.term, alloc } {
     var left = move jobs
-    while true {
-        match pop(mut left) {
-            some(j) => { term.print("{j.name}, {len(left)} left") },
-            none => { return },
-        }
+    while len(left) > 0 {
+        let j = pop(mut left)
+        term.print("{j.name}, {len(left)} left")
     }
 }
 
@@ -22,13 +20,8 @@ fn numbers() -> string needs { alloc } {
     for i in 0..9 { push_back(mut tickets, ticket(number: i)) }
     var text = ""
     for _ in 0..3 {
-        match pop_front(mut tickets) {
-            some(t) => {
-                let ticket(number) = move t
-                append(mut text, "{number} ")
-            },
-            none => { },
-        }
+        let ticket(number) = pop_front(mut tickets)
+        append(mut text, "{number} ")
     }
     push_front(mut tickets, ticket(number: 9))
     drain(move tickets, fn[mut text](t: move ticket) {

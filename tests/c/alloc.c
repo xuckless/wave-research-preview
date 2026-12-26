@@ -48,6 +48,14 @@ static block block_resize(block b, uint32_t *seed) {
   return memset(b.p, b.mark, (size_t)bytes), b;
 }
 
+/// Without the room at its end, as `buf.from_vec` leaves it.
+static block block_fill(block b, uint32_t *seed) {
+  wave_list v = {b.p, 1 + draw(seed) % b.bytes, b.bytes};
+  wave_fill(&v, 1);
+  block_look(b = (block){v.data, v.cap, b.mark}, v.cap);
+  return block_lies_well(b), b;
+}
+
 /// Every shelf of this thread is emptied, so what is still out was lost.
 static void nothing_is_out(void) {
   for (int c = 0; c < CLASSES; c++) wave_shelf_clear(&wave_mine->of[c], c, true);
@@ -233,7 +241,7 @@ static void work(uint32_t *seed, int rounds, int deep) {
     block held[HELD] = {{0}};
     for (int n = 0; n < rounds; n++) {
       block *b = &held[draw(seed) % HELD];
-      if (draw(seed) % 3 && b->p) *b = block_resize(*b, seed);
+      if (draw(seed) % 3 && b->p) *b = draw(seed) % 4 ? block_resize(*b, seed) : block_fill(*b, seed);
       else block_end(*b), *b = draw(seed) % 3 ? block_new(seed) : (block){0};
       CHECK(own.own.used <= own.own.most);
       if (deep && draw(seed) % 500 == 0) work(seed, rounds / 4, deep - 1);

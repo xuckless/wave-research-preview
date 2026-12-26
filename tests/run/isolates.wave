@@ -82,6 +82,43 @@ test "a list of either size comes out with the room it has" {
     }
 }
 
+// With room for more than it holds.
+fn roomy(n: i64) -> vec[i64] needs { alloc } {
+    var v = vec.new[i64]()
+    for i in 0..20_000 { push(mut v, i) }
+    while len(v) > n { _ = pop(mut v) }
+    v
+}
+
+fn full(n: i64) -> buf[i64] needs { alloc } {
+    buf.from_vec(roomy(n))
+}
+
+fn there_and_back(n: i64) -> vec[i64] needs { alloc } {
+    var v = vec.from_buf(buf.from_vec(roomy(n)))
+    push(mut v, 7)
+    v
+}
+
+fn holds(count: i64) -> i64 needs { alloc } {
+    var held = vec.new[buf[i64]]()
+    for _ in 0..count { push(mut held, full(200)) }
+    len(held)
+}
+
+test "a list that gives up its room comes out as well" {
+    for n in [1, 200] {
+        let b = isolate.run(mb(1), sec(10), full, n) catch _ { buf.new[i64](1) }
+        assert len(b) == n and buf.cap(b) == n and b[n - 1] == n - 1
+        let v = isolate.run(mb(1), sec(10), there_and_back, n) catch _ { vec.new[i64]() }
+        assert len(v) == n + 1 and v[n] == 7
+    }
+}
+
+test "what a list gives up counts no more" {
+    assert (isolate.run(mb(1), sec(10), holds, 100) catch _ { 0 }) == 100
+}
+
 test "what comes out is a copy" {
     let v = [2, 4, 6]
     assert catch isolate.run(mb(1), sec(10), scaled, v, 1) == ok(copy [8, 16, 24][0..3])
