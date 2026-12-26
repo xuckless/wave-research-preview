@@ -2385,18 +2385,26 @@ fn a_shipped_program_takes_no_seed_for_its_secrets() {
 /// such frames touch all of it.
 #[test]
 fn a_full_stack_names_a_function() {
-    for (name, line, prints) in [("large_frames", 8, "so far\n"), ("par_large_frames", 5, "")] {
+    let driver = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/libratev");
+    let parts: &[&str] = if cfg!(target_os = "linux") { &["common", "socket", "posix", "version", "epoll", "uring"] } else { &["common", "socket", "posix", "version", "kqueue"] };
+    for (name, line, prints) in [("large_frames", 8, Some("so far\n")), ("par_large_frames", 5, Some("")), ("child_large_frames", 7, None)] {
         let (path, out) = (wave(&format!("tests/run/{name}")), Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
         let c = out.with_extension("c");
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(&path).arg("-o").arg(&c));
         assert!(ok, "{text}");
         let how = ["-std=gnu11", "-O2", "-w", "-fstack-clash-protection", "-DWAVE_STACK=((size_t)32<<20)"];
-        let (ok, text) = output(Command::new("clang").args(how).arg(&c).arg("-lm").arg("-o").arg(&out));
+        let (ok, text) = output(Command::new("clang").args(how).arg(&c).args(parts.iter().filter(|_| prints.is_none()).map(|part| format!("{driver}/{part}.c"))).arg("-lm").arg("-o").arg(&out));
         assert!(ok, "{text}");
         let ran = Command::new(&out).output().unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        // It says the number of its child, which ends with it.
+        if prints.is_none() {
+            assert!(said.trim().parse::<u32>().is_ok(), "{said}");
+            assert!(!output(Command::new("ps").args(["-p", said.trim()])).0, "the child {said} goes on");
+        }
         let place = if cfg!(target_os = "macos") { (format!(":{line}:4"), ", in `deep`") } else { (String::new(), "") };
         let want = format!("{}{}: trap: the stack is full{}\n", path.display(), place.0, place.1);
-        assert_eq!((ran.status.code(), String::from_utf8_lossy(&ran.stdout).as_ref(), String::from_utf8_lossy(&ran.stderr).into_owned()), (Some(101), prints, want));
+        assert_eq!((ran.status.code(), said.as_ref(), String::from_utf8_lossy(&ran.stderr).into_owned()), (Some(101), prints.unwrap_or(&said), want));
     }
 }
 
