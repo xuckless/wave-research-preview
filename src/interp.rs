@@ -53,7 +53,8 @@ pub enum Value {
     /// What it holds, and how much it can.
     Buf(Vec<Value>, usize),
     Struct(Rc<str>, Vec<Value>),
-    Variant(Rc<str>, usize, Vec<Value>),
+    /// Its number is that of the variant. It is this short to keep all values short, as a long list has very many.
+    Variant(Rc<str>, u32, Vec<Value>),
     /// An error that does not know the name of its type, such as an id, with that name. Any of several types may be there.
     OneOf(Rc<str>, Box<Value>),
     Map(Box<Map>),
@@ -728,7 +729,7 @@ impl<'a> Interp<'a> {
             }
             ExKind::Variant(i, parts) => {
                 let Ty::Named(n, _) = &e.ty else { unreachable!() };
-                Value::Variant(n.as_str().into(), *i, self.owned(parts)?)
+                Value::Variant(n.as_str().into(), *i as u32, self.owned(parts)?)
             }
             ExKind::Array(parts) => Value::List(self.owned(parts)?),
             ExKind::SomeRef(p) | ExKind::MutRef(p) => Value::Ref(self.lent(p)?),
@@ -1037,7 +1038,7 @@ impl<'a> Interp<'a> {
             (Pat::Bool(b), Look::Value(Value::Bool(c))) => b == c,
             (Pat::Str(s), Look::Text(t)) => s == t,
             (Pat::Variant(owner, i, parts), Look::Value(Value::Variant(n, j, _))) => {
-                **owner == **n && i == j && parts.iter().enumerate().all(|(k, q)| self.matches(q, &p.then(Step::Part(k))))
+                **owner == **n && *i == *j as usize && parts.iter().enumerate().all(|(k, q)| self.matches(q, &p.then(Step::Part(k))))
             }
             _ => false,
         }
@@ -1242,7 +1243,7 @@ impl<'a> Interp<'a> {
                 (format!("{}(", self.w.outside(name)), fields.map(|(i, (n, t))| (format!("{n}: "), Step::Part(i), t)).collect(), ")")
             }
             Look::Value(Value::Variant(_, i, _)) => {
-                let (_, _, name, tys) = self.w.variants(ty).swap_remove(*i);
+                let (_, _, name, tys) = self.w.variants(ty).swap_remove(*i as usize);
                 let parts: Vec<_> = tys.into_iter().enumerate().map(|(i, t)| (String::new(), Step::Part(i), t)).collect();
                 if parts.is_empty() { (name, parts, "") } else { (format!("{name}("), parts, ")") }
             }
@@ -1283,7 +1284,7 @@ impl<'a> Interp<'a> {
                     format!("{}({})", self.w.outside(n), fields.join(", "))
                 }
                 Value::Variant(n, i, vs) => {
-                    let name = self.variant_name(n, *i);
+                    let name = self.variant_name(n, *i as usize);
                     if vs.is_empty() { name } else { format!("{name}({})", all(vs)) }
                 }
                 Value::OneOf(_, v) => self.show(v),
