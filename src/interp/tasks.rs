@@ -23,6 +23,8 @@ const CLEANUP: i128 = 5_000_000_000;
 const THREADS: usize = 500;
 /// How many calls deep all waiting tasks may be together, since their stacks take memory at the same time.
 const DEPTH: usize = 3 * MAX_CALLS;
+/// Another task goes on in another thread, which takes as long as about so many steps.
+const SWITCH: usize = 200;
 /// How many hands work on a `par for`, and how many may wait for their turn at once.
 const HANDS: usize = 4;
 /// One step on an atomic in so many gives way to another hand.
@@ -579,6 +581,7 @@ impl<'a> Interp<'a> {
     fn switch(&mut self, next: usize) -> Run<()> {
         let me = self.tasks.me;
         self.room_for(next).map_err(Leave::Trap)?;
+        self.pay(SWITCH);
         let (wake, woken) = channel();
         self.tasks.all[me].thread = Some(wake);
         self.tasks.depth += self.calls.len();
