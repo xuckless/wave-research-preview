@@ -260,8 +260,8 @@ static void hook_in_call_traps(void) { kit_on_trap(traps_again), spoiled(); }
 static void slow(const kit_trap *trap) { told(trap), usleep(200000); }
 static void *all_trap(void *with) { return kit_half(3), with; }
 static void trap_together(void) { kit_on_trap(slow), on_threads(THREADS, 0, all_trap); }
-/// Another thread is about to say something, and does so for a long time.
-static void *holds_line(void *with) { return flockfile(stdout), atomic_store(&here, 1), sleep(50), with; }
+/// Another thread is about to say something, and does so for longer than a case may take.
+static void *holds_line(void *with) { return flockfile(stdout), atomic_store(&here, 1), sleep(200), with; }
 static void trap_line_held(void) {
   pthread_t thread;
   CHECK(!pthread_create(&thread, NULL, holds_line, NULL));
