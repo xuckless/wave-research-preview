@@ -1,0 +1,8 @@
+// A test that calls C is run by compiled programs only.
+extern "c" fn labs(n: i64) -> i64 needs { ffi }
+
+test "calls C" { assert labs(-5) == 5 }
+
+test "calls none" { assert 1 == 1 }
+
+fn main() needs {} { }

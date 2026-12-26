@@ -252,6 +252,8 @@ pub struct Interp<'a> {
     shares: bool,
     /// Why the first of what was printed did not arrive.
     lost: Option<std::io::Error>,
+    /// Whether it came to a call of C, which it cannot make.
+    pub needs_c: bool,
     /// Of the example or test that runs, when others run beside it.
     turn: Option<Turn>,
 }
@@ -276,7 +278,7 @@ impl<'a> Interp<'a> {
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], lifted: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, full: Cause::Machine, isolates: 0, due: (i128::MAX, Cause::Machine), looks: 0.into(), cut: (0, 0.into()), frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, turn: None }
+        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], lifted: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, full: Cause::Machine, isolates: 0, due: (i128::MAX, Cause::Machine), looks: 0.into(), cut: (0, 0.into()), frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, needs_c: false, turn: None }
     }
 
     /// One that the checker saw.
@@ -1871,6 +1873,7 @@ impl<'a> Interp<'a> {
 
     fn inside(&mut self, f: &'a Func) -> Run<Value> {
         if f.sig.kind == FnKind::C {
+            self.needs_c = true;
             return self.trap(f.at, format!("`{}` is a C function, and only compiled programs can call C", f.name));
         }
         self.block(&f.body)

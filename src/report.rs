@@ -13,9 +13,9 @@ const PHASES: &[(&str, &str)] = &[
     ("E06", "contract"), ("E07", "task"), ("E08", "package"), ("E09", "module"), ("unused", "scope"),
 ];
 
-pub fn people(source: &Source, diags: &[Diag]) {
+pub fn people<'a>(source: &Source, diags: impl IntoIterator<Item = &'a Diag>) {
     let mut shown = Vec::new();
-    diags.iter().for_each(|d| one(source, d, &mut shown));
+    diags.into_iter().for_each(|d| one(source, d, &mut shown));
 }
 
 /// The line of the source is shown, and the line as a fix would leave it: a reader may be bad at counting to line 41.

@@ -265,7 +265,7 @@ fn whole(todo: Todo) -> ExitCode {
         Err(refused) => return unsettled(refused, todo.json()),
     };
     if let Todo::Check(_) = todo {
-        let (mut told, mut fine) = (HashSet::new(), true);
+        let (mut told, mut fine, mut in_c) = (HashSet::new(), true, 0);
         match publish::differs(&project) {
             Ok(changes) => for c in changes {
                 if todo.json() { println!("{}", publish::record(&c)) } else { println!("{}: {} {} {}", publish::PROMISES, c.class.word(), c.def, c.what) }
@@ -276,13 +276,15 @@ fn whole(todo: Todo) -> ExitCode {
             }
         }
         let done = each_program(&project, |path| {
-            let (ok, files) = checked(path, &todo, Some(&mut told));
+            let (ok, tests, files) = checked(path, &todo, Some(&mut told));
             fine &= ok;
+            in_c += tests;
             files
         });
         if let Err(fault) = done {
             return fault.tell(todo.json());
         }
+        left_to("`wave ci`", in_c, &todo);
         return if fine { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
     let library = matches!(&todo, Todo::Build(b) if b.kind == Made::Library);
@@ -331,10 +333,12 @@ fn layout(path: &str) -> Result<(String, String), Fault> {
     }
 }
 
-/// What `check` found in one program, which is there if nothing refuses it.
+/// What `check` found in one program, which is there if it can be compiled.
 struct Look {
     source: Arc<Source>,
     program: Option<(types::World, hir::Program)>,
+    /// Whether nothing refuses it, told here or before.
+    fine: bool,
     diags: Vec<Diag>,
 }
 
@@ -342,16 +346,18 @@ impl Look {
     /// Where the program is one of several, that is without what was `told` before.
     fn at(source: Arc<Source>, todo: &Todo, told: Option<&mut HashSet<String>>) -> Look {
         let (program, mut diags) = examined(source.clone(), todo);
+        let fine = !diags.iter().any(Diag::refuses);
         carry::effects(&source, &mut diags, found);
         if let Some(told) = told {
             diags.retain(|d| told.insert(format!("{}:{}:{} {} {}", source.path(d.at), d.at.line, d.at.col, d.code, d.message)));
         }
         settle(&source, &mut diags);
-        Look { source, program, diags }
+        Look { source, program, fine, diags }
     }
 
+    /// All but the tests that wait for C, of which there is one line for all programs.
     fn people(&self) {
-        report::people(&self.source, &self.diags);
+        report::people(&self.source, self.diags.iter().filter(|d| !d.waits_for_c()));
         let easy = self.diags.iter().filter(|d| d.fixes.iter().any(|f| f.class == Class::Mechanical)).count();
         if easy > 0 {
             println!("    fix: `wave check --fix` makes each change here that needs no decision, {easy} in all");
@@ -364,21 +370,22 @@ impl Look {
     }
 }
 
-/// Checks one program and says what is wrong. Where it is one of several, that is without what was `told` before. Gives the files that were looked at.
-fn checked(path: &str, todo: &Todo, told: Option<&mut HashSet<String>>) -> (bool, Vec<std::path::PathBuf>) {
+/// Checks one program and says what is wrong. Where it is one of several, that is without what was `told` before. Gives how many
+/// tests wait for C, and the files that were looked at.
+fn checked(path: &str, todo: &Todo, told: Option<&mut HashSet<String>>) -> (bool, usize, Vec<std::path::PathBuf>) {
     let Todo::Check(options) = todo else { unreachable!("only `check` looks at several programs") };
     let mut source = match load(path) {
         Ok(source) => source,
         Err(fault) => {
             _ = fault.tell(todo.json());
-            return (false, vec![]);
+            return (false, 0, vec![]);
         }
     };
     if options.contains(&Extra::Fix) {
         let fixed = fixed(source.clone());
         if let Err((path, e)) = replaced(&source, &fixed.texts()) {
             _ = written(Err(e), &path);
-            return (false, vec![]);
+            return (false, 0, vec![]);
         }
         source = fixed;
     }
@@ -390,13 +397,23 @@ fn checked(path: &str, todo: &Todo, told: Option<&mut HashSet<String>>) -> (bool
     } else {
         look.people();
     }
-    (look.program.is_some(), look.files())
+    (look.fine, look.diags.iter().filter(|d| d.waits_for_c()).count(), look.files())
+}
+
+/// Says who runs the tests that `check` did not. It starts no C, since nobody expects a check to do what C may do. As records
+/// they have been told already.
+fn left_to(who: &str, tests: usize, todo: &Todo) {
+    if tests > 0 && !todo.json() {
+        println!("{}", if tests == 1 { format!("1 test calls C, {who} runs it") } else { format!("{tests} tests call C, {who} runs them") });
+    }
 }
 
 /// Does it with the program that starts in `path`, which `args` name with what it is given.
 fn with_program(path: &str, args: &[String], todo: Todo) -> ExitCode {
     if let Todo::Check(_) = todo {
-        return if checked(path, &todo, None).0 { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        let (fine, in_c, _) = checked(path, &todo, None);
+        left_to("a program that `wave build --tests` makes", in_c, &todo);
+        return if fine { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
     let source = match load(path) {
         Ok(source) => source,
@@ -409,7 +426,7 @@ fn with_program(path: &str, args: &[String], todo: Todo) -> ExitCode {
         Todo::Check(_) | Todo::Run(_) | Todo::Build(_) | Todo::Fmt => {}
     }
     let (checked, diags) = examined(source.clone(), &todo);
-    let Some((world, mut program)) = checked else {
+    let Some((world, mut program)) = checked.filter(|_| !diags.iter().any(Diag::refuses)) else {
         report::people(&source, &diags);
         return ExitCode::FAILURE;
     };
@@ -1035,7 +1052,7 @@ fn check_all(source: Arc<Source>) -> Result<(types::World, hir::Program, Vec<Dia
     Ok((world, program, diags))
 }
 
-/// Every check that `todo` asks for. There is no program when one of them refuses it.
+/// Every check that `todo` asks for. There is a program if it can be compiled, even where an example or a test fails.
 fn examined(source: Arc<Source>, todo: &Todo) -> (Option<(types::World, hir::Program)>, Vec<Diag>) {
     let (world, program, mut diags) = match check(source) {
         Ok(checked) => checked,
@@ -1067,7 +1084,7 @@ fn examined(source: Arc<Source>, todo: &Todo) -> (Option<(types::World, hir::Pro
             diags.extend(new);
         }
     }
-    ((!diags.iter().any(Diag::refuses)).then_some((world, program)), diags)
+    (Some((world, program)), diags)
 }
 
 /// What is wrong with a program, or worth a remark.
@@ -1307,7 +1324,14 @@ fn try_examples(world: &types::World, program: &hir::Program, seed: u64) -> Vec<
         }
     };
     let test = |(name, at, locals, body): &(String, ast::Span, Vec<hir::Local>, hir::Block)| {
-        let t = played(world, program, Files::Memory(HashMap::new()), Order::Played(seed), |cx| cx.alone(locals.len(), "test", |cx| cx.test(body))).err()?;
+        let (needs_c, ended) = played(world, program, Files::Memory(HashMap::new()), Order::Played(seed), |cx| {
+            let ended = cx.alone(locals.len(), "test", |cx| cx.test(body));
+            (cx.needs_c, ended)
+        });
+        if needs_c {
+            return say(diag::CALLS_C, *at, name, "this test calls C, so only a compiled program can run it".into());
+        }
+        let t = ended.err()?;
         say("E0613", *at, name, format!("this test failed: {}", trapped(t, *at)))
     };
     let examples: Vec<_> = program.fns.iter().flat_map(|f| f.examples.iter().map(move |e| (f, e))).collect();

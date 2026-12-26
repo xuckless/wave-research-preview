@@ -286,6 +286,8 @@ pub const ENTRIES: &[Entry] = entries! {
         "A file is called by the last part of its import, so two with the same last part cannot be told apart. No file is called like a module of the library, and none is imported twice.";
     "E0903", "reject/module_link_out" "module_link_out", "explain/E0903" "E0903" "geo/sea",
         "`import geo.sea` reads the file `geo/sea.wave`, from the folder of the file that `wave` was given. It is a file of its own under exactly that name, which can be read and lies in that folder, also when links are followed.";
+    "calls_c", "run/test_of_c", "remark/nothing",
+        "A test that calls C is run by compiled programs only: by `wave ci`, and by what `wave build --tests` makes. `check` runs no C, and says how many tests it left out. An `example` never calls C, since it needs at most `alloc`.";
     "lost", "remark/lost_event", "explain/lost",
         "A handler that takes its state `mut` is not run while the state is in use, and one without a result has no way to say so. Such an event is lost. A `channel.sender` is only read, so all of them get through until the channel is full.";
     "unsaid", "remark/unsaid_field", "remark/nothing",

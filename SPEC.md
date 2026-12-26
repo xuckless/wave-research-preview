@@ -897,6 +897,7 @@ fn insert_sorted(v: mut vec[i64], x: i64) needs { alloc }
 - An `invariant` may mention only private fields, since everyone could break one about a `pub` field (`E0608`). It is checked when a public function of the module builds the type, returns it, or finishes with `mut` access to it, on success, failure and cancellation.
 - `example` and `traps` lines run on every check. They are allowed on functions that are effect-free apart from `alloc`.
 - Stateful tests go in `test "name" { }` blocks, and run on a simulated runtime with a virtual clock, seeded randomness, in-memory files and a loopback network. They may use any effect.
+- **A test that calls C** runs only compiled. `check` leaves it out and says how many there are, in one line that is no error, and as `calls_c` in records. It never starts C, since C may do anything on the machine of somebody who only asked for a check. `wave ci` runs these tests, and so does a program that `wave build --tests` makes. What Wave does in them is on simulated time and in memory all the same. An `example` never calls C, since it needs at most `alloc`.
 
 ### Vacuity
 
@@ -2273,7 +2274,7 @@ There is one language, built in order. Every version is the same language with m
 1. **Nothing is half there.** A feature of a later version is refused by name, with `E0001`.
 2. **Versions add.** A program that one version accepts means the same in the next. There are two exceptions. A hole in the checker is closed at once and listed. And the library may add a name that the program has: a function with the same first argument, or a type. That is then an error until the program renames its own, and never changes its meaning. While nobody depends on the language yet, a version may also break programs on purpose, if `check --fix` rewrites them. 0.3 does so twice: a type of the library is written with its module, and `move` is not written in front of a value that nobody has yet.
 3. **One spelling from the start.** Where a later version changes how something runs, its final form is already required. File io is the case that matters: it is written with `await` and needs `suspend` in every version, and before 0.3 it simply never pauses.
-4. **Everything runs twice.** From 0.1 on, every test runs in the interpreter and compiled. A disagreement stops the release.
+4. **Everything runs twice.** From 0.1 on, every test runs in the interpreter and compiled. A disagreement stops the release. The one exception is a test that calls C: the interpreter has no C to call, and whoever wraps a C library has to be able to test it. So nothing compares what such a test does.
 5. **Risk goes first inside a version.** Whatever needs a proof or a prototype is settled before the parts that depend on it.
 6. **Syntax may change until the end of 0.7.** Since the JSON tool a change comes with a rewrite that `check --fix` applies. After 0.7 words and punctuation stay.
 
