@@ -76,6 +76,7 @@ python3 tests/c/tasks.py all         # random tasks on `src/tasks.h`, under each
 python3 tests/c/across.py            # a model of what tasks on two threads do to each other, in every order, and with mistakes put in
 python3 tests/c/tells.py              # libraries that crash or trap below C, Python, Rust and Go; says which language is not there
 python3 tests/http/attacks.py        # attacks examples/server.wave over real sockets, under the sanitizers
+python3 tests/http/core.py           # the module `http` beside Go's net/http, and how much memory a stranger can take
 python3 tools/core.py 60             # a minute of the proved rules against the checker, and with `--tasks` of those for nurseries; needs Lean, as `lean` or in LEAN, and says if it is not there
 python3 tools/fuzz.py 60             # a minute of random programs, after `cargo build`
 python3 tools/shapes.py              # so do `split`, `exports` and `mangle`; each takes SECONDS and SEED, or `mistakes`

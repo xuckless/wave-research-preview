@@ -1,0 +1,165 @@
+// What the module `http` finds and writes, for `core.py`, which asks Go for the same.
+//
+//   core read FILE       each line is `requests` or the method that a reply is for, and a message in hex
+//   core write FILE      each line is a message in JSON
+//   core flood KIND MIB  hands so much to a reader that never ends by itself
+import encodings
+import fs
+import http
+import json
+import lines
+import term
+
+// All messages, one behind the other, and how it ended. `core.go` says it in the same words.
+fn found(kind: str, data: slice[u8], cut: fn(i64) -> i64 needs {}) -> string needs { alloc } {
+    let side = if kind == "requests" { http.side.requests } else { http.side.replies }
+    var r = http.new_reader(side, http.defaults())
+    if side == replies { http.asks(mut r, kind) }
+    var out = ""
+    var begun = ""
+    var body: vec[u8] = []
+    var at = 0
+    while true {
+        match catch http.next(mut r) {
+            ok(more) => {
+                let end = min(max(at + 1, cut(at)), len(data))
+                http.give(mut r, data[at..end])
+                at = end
+            },
+            ok(head) => {
+                begun = said(r.head, http.stays(r))
+                clear(mut body)
+            },
+            ok(body) => append(mut body, http.part(r)),
+            ok(end) => {
+                append(mut out, "{begun} {encodings.to_hex(body)}\n")
+                if side == replies { return "{out}over" }
+            },
+            ok(over) => { return "{out}over" },
+            err(e) => { return "{out}{e}" },
+        }
+    }
+}
+
+fn said(h: http.head, stays: bool) -> string needs { alloc } {
+    var fields: vec[string] = []
+    for i in 0..http.count(h) {
+        let name = http.name_at(h, i)
+        if name != "transfer-encoding" and name != (if h.status == 0 { "host" } else { "connection" }) { push(mut fields, "{encodings.to_hex(bytes(name))}={encodings.to_hex(bytes(http.value_at(h, i)))}") }
+    }
+    // Go keeps no order between names, and puts the `Host` of a request and the `Connection` of a reply elsewhere. That of equal ones is not looked at either.
+    sort(mut fields)
+    let first = if h.status > 0 { "{h.status}" } else { "{http.method(h)} {http.target(h)} {http.path(h)} {http.query(h)} {http.host(h)}" }
+    "{encodings.to_hex(bytes(first))} {h.minor} {if h.minor == 1 { stays } else { false }} {join(fields, ",")}"
+}
+
+// The same as a whole, byte by byte, and cut in two at each place.
+fn everywhere(kind: str, data: slice[u8]) -> string needs { alloc } {
+    let once = found(kind, data, fn(_: i64) { len(data) })
+    if found(kind, data, fn(at: i64) { at + 1 }) != once { return "differs by bytes" }
+    // Long ones take their time.
+    let step = 1 + len(data) / 300
+    for k in 1..len(data) / step { if found(kind, data, fn(at: i64) { if at < k * step { k * step } else { len(data) } }) != once { return "differs at {k * step}" } }
+    once
+}
+
+fn put(asked: str) -> vec[u8] fails http_err | json_err | encodings.encoding_err needs { alloc } {
+    let v = try json.parse(asked)
+    var fields: vec[http.field] = []
+    for f in try json.list_at(v, "fields") { push(mut fields, http.field(name: copy try json.text_at(f, "name"), value: copy try json.text_at(f, "value"))) }
+    let parts = try json.list_at(v, "parts")
+    var length = 0
+    for p in parts { length += len(try json.text_at(p, "")) }
+    let size = match try json.text_at(v, "size") { "nothing" => http.size.nothing, "chunks" => http.size.chunks, _ => http.size.exactly(length) }
+    var w = http.new_writer()
+    let status = try json.i64_at(v, "status")
+    let method = try json.text_at(v, "method")
+    if status == 0 { try http.put_request(mut w, method, try json.text_at(v, "target"), "a.b:80", fields, size) } else {
+        // The question is one that a client could have sent.
+        var r = http.new_reader(requests, http.defaults())
+        http.give(mut r, bytes("{method} / HTTP/1.1\r\nHost: a\r\n\r\n"))
+        _ = try http.next(mut r)
+        try http.put_reply(mut w, http.asked_in(r, true), status, fields, size)
+    }
+    for p in parts { try http.put_body(mut w, bytes(try json.text_at(p, ""))) }
+    try http.put_end(mut w)
+    copy http.written(w)
+}
+
+fn answer(path: str, how: str) fails fs_err | lines_err | encodings.encoding_err needs { suspend, io.fs.read, io.term, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var r = lines.new_reader(1 << 22)
+    while true {
+        match try lines.next(mut r) {
+            more => lines.give(mut r, try await fs.read(mut f, 65536)),
+            over => break,
+            line => {
+                let asked = try lines.text(r)
+                if how == "write" {
+                    let out = put(asked) catch e { copy bytes("{e}") }
+                    term.print(encodings.to_hex(out))
+                } else {
+                    let space = unwrap_or(find(asked, " "), 0)
+                    let data = try encodings.from_hex(asked[space + 1..len(asked)])
+                    term.print(replace_all(everywhere(asked[0..space], data), "\n", "|"))
+                }
+            },
+        }
+    }
+}
+
+// What begins it, what comes again and again, and how the head says it.
+fn flood(kind: str, most: i64) -> string needs { alloc } {
+    let post = "POST / HTTP/1.1\r\nHost: a\r\n"
+    let chunks = "{post}Transfer-Encoding: chunked\r\n\r\n"
+    let first = match kind {
+        "line" => "GET /",
+        "fields" | "names" | "value" => copy post,
+        "requests" => "",
+        "body" => "{post}Content-Length: 1000000000000\r\n\r\n",
+        "trailers" => "{chunks}0\r\n",
+        "extension" => "{chunks}1;",
+        _ => copy chunks,
+    }
+    let again = match kind {
+        "fields" => "a: b\r\n",
+        "names" => ":",
+        "requests" => "GET / HTTP/1.1\r\nHost: a\r\nA: b\r\n\r\n",
+        "chunks" => "1\r\na\r\n",
+        "large chunks" => "4000\r\n{repeat("a", 0x4000)}\r\n",
+        "extensions" => "1;a=b\r\na\r\n",
+        "trailers" => "a: b\r\n",
+        _ => "aaaaaaaaaaaaaaaa",
+    }
+    let part = repeat(again, 65536 / len(again) + 1)
+    var limits = http.defaults()
+    // What is handed on has no need of a limit here.
+    limits.body = 1 << 60
+    var r = http.new_reader(requests, limits)
+    if len(first) > 0 { http.give(mut r, bytes(first)) }
+    var given = 0
+    var body = 0
+    var heads = 0
+    while given < most << 20 {
+        match catch http.next(mut r) {
+            ok(more) => {
+                http.give(mut r, bytes(part))
+                given += len(part)
+            },
+            ok(body) => { body += len(http.part(r)) },
+            ok(head) => { heads += 1 },
+            ok(end) => { },
+            ok(over) => { return "over" },
+            err(e) => { return "{e}" },
+        }
+    }
+    "took {heads > 0} {body > 0}"
+}
+
+pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
+    match args[1] {
+        "flood" => term.print(flood(args[2], unwrap_or(parse_i64(args[3]), 1))),
+        _ => await answer(args[2], args[1]) catch e { term.print("{e}") },
+    }
+}
