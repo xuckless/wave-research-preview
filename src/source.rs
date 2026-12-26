@@ -278,8 +278,9 @@ impl Loader<'_> {
             let mut d = Diag::new("E0902", at, format!("`{path}` has the name of the library's module `{}`", short(&own)));
             d.hint("rename the file");
             let ours = written(&own);
-            // What is known of one of ours is its own text.
-            if own.contains('.') || !home.library && (file.is_file() || there && ours.is_none()) {
+            // What is known of one of ours is its own text. The file it is made from lies beside whichever of ours is checked.
+            let other = file.is_file() && ours.is_none_or(|text| std::fs::read_to_string(&file).ok().as_deref() != Some(text));
+            if own.contains('.') || !home.library && (other || there && ours.is_none()) {
                 return Err(d);
             }
             return Ok(ours.map(|text| {
