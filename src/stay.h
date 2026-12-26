@@ -5,12 +5,6 @@
 // the thread. So whatever the runtime makes for all tasks lies where a trap in here leaves it, and no trap comes in the
 // middle of an operation. What an operation made for this work is copied in once it is over.
 
-/// What lies outside of its heap and goes with it.
-typedef struct {
-  enum { A_TEXT, SOME_NAMES } kind;
-  union { string text; wave_names names; };
-} wave_thing;
-
 typedef struct wave_stay {
   wave_work work;
   struct wave_stay *outer;  // of the same task
@@ -50,7 +44,10 @@ static int64_t wave_stay_due(const wave_stay *s) {
 }
 /// The task waits, and what it waits for may take as long as it likes.
 static void wave_turn_ends(task *t) {
-  for (wave_stay *s = t->stay; s; s = s->outer) s->work.own.due = INT64_MAX;
+  for (wave_stay *s = t->stay; s; s = s->outer) {
+    // A helper that has begun with its work reads this.
+    if (s->work.own.due != INT64_MAX) s->work.own.due = INT64_MAX;
+  }
   atomic_store_explicit(&wave_mine_watched->due, wave_stay_due(t->stay), memory_order_relaxed);
 }
 /// It goes on, and its time begins again.
@@ -62,42 +59,63 @@ static void wave_turn_begins(task *t) {
   if (UNLIKELY(due < atomic_load(&wave_watch.next))) wave_watch_call(due - now);
 }
 
-static void wave_stay_in(task *t, wave_stay *s, jmp_buf *back, int64_t most, int64_t within) {
-  *s = (wave_stay){.outer = t->stay, .who = t, .box = t->box, .scope = t->scope, .within = within};
-  wave_isolate_in(&s->work, most, within);
-  s->work.own.back = back, s->work.own.stay = s;
-  t->stay = s;
-  if (!s->outer) t->side = &s->work.before;
-}
-/// From here on memory is that of the caller, as in `wave_isolate_out`.
-static void wave_stay_out(wave_stay *s) {
-  task *t = s->who;
-  t->stay = s->outer;
-  if (s->outer) s->work.due = wave_stay_due(s->outer); else t->side = NULL;
-  wave_isolate_out(&s->work);
-}
-static void wave_thing_ends(const wave_thing *g) {
+static void wave_thing_ends(task *t, const wave_thing *g) {
+  (void)t;
   switch (g->kind) {
+#ifdef WAVE_NET
+    case A_SOCKET: wave_socket_close(t, g->socket); return;
+#endif
+    case A_FILE: { wave_source file = g->file; file_close(&file); return; }
+#ifdef WAVE_PROC
+    case A_CHILD: wave_child_end(t, g->child); return;
+#endif
     case A_TEXT: { string text = g->text; string_drop(&text); return; }
     case SOME_NAMES:
       for (int64_t i = 0; i < g->names.len; i++) string_drop(&g->names.data[i].name);
       if (g->names.cap) wave_free(ROOM(g->names));
   }
 }
+/// Whether both are the same, though a file may have been read meanwhile.
+static bool wave_thing_is(const wave_thing *a, const wave_thing *b) {
+  if (a->kind != b->kind) return false;
+  switch (a->kind) {
+#ifdef WAVE_NET
+    case A_SOCKET: return a->socket == b->socket;
+#endif
+    case A_FILE: return a->file.more == b->file.more && (a->file.more ? a->file.fd == b->file.fd : a->file.next.cap && a->file.next.data == b->file.next.data);
+#ifdef WAVE_PROC
+    case A_CHILD: return a->child == b->child;
+#endif
+    case A_TEXT: case SOME_NAMES: return false;
+  }
+}
 /// The innermost isolate is to end `g` if nobody does so before.
 static void wave_thing_in(task *t, wave_thing g) {
   wave_stay *s = t->stay;
-  if (s->things.len == s->things.cap) {
-    wave_step_out(t);
-    wave_grow((wave_list *)&s->things, sizeof g);
-    wave_step_in(t);
-  }
+  if (!s) return;
+  bool full = s->things.len == s->things.cap;
+  if (full) wave_step_out(t), wave_grow((wave_list *)&s->things, sizeof g);
   s->things.data[s->things.len++] = g;
+  if (full) wave_step_in(t);
+}
+/// Somebody else ends `g`, or has done so.
+static void wave_thing_gone(wave_stay *s, wave_thing g) {
+  for (int64_t i = s ? s->things.len : 0; i--;) {
+    if (!wave_thing_is(&s->things.data[i], &g)) continue;
+    s->things.data[i] = s->things.data[--s->things.len];
+    return;
+  }
+}
+/// A file that was `was` was read.
+static void wave_file_read(task *t, wave_source was, const wave_source *is) {
+  if (!t->stay) return;
+  wave_thing_gone(t->stay, (wave_thing){A_FILE, .file = was});
+  if (is->more || is->next.cap) wave_thing_in(t, (wave_thing){A_FILE, .file = *is});
 }
 /// What came last is not needed any more.
 static void wave_thing_done(task *t) {
   wave_step_out(t);
-  wave_thing_ends(&t->stay->things.data[--t->stay->things.len]);
+  wave_thing_ends(t, &t->stay->things.data[--t->stay->things.len]);
   wave_step_in(t);
 }
 /// What an operation made, as something that the work has. It pays for that here, and may find that it is too much.
@@ -126,11 +144,27 @@ static int64_t wave_most_of(const task *t, int64_t most) {
 /// An operation that was to bring `wanted` bytes found that there is more than `most`.
 static void wave_most_was(int64_t most, int64_t wanted) { if (most < wanted) wave_charge((size_t)most + 1); }
 
+/// `takes` is what the work takes along, `count` of them.
+static void wave_stay_in(task *t, wave_stay *s, jmp_buf *back, int64_t most, int64_t within, const wave_thing *takes, int count) {
+  *s = (wave_stay){.outer = t->stay, .who = t, .box = t->box, .scope = t->scope, .within = within};
+  wave_isolate_in(&s->work, most, within);
+  s->work.own.back = back, s->work.own.stay = s;
+  t->stay = s;
+  if (!s->outer) t->side = &s->work.before;
+  for (int i = 0; i < count; i++) wave_thing_gone(s->outer, takes[i]), wave_thing_in(t, takes[i]);
+}
+/// From here on memory is that of the caller, as in `wave_isolate_out`.
+static void wave_stay_out(wave_stay *s) {
+  task *t = s->who;
+  t->stay = s->outer;
+  if (s->outer) s->work.due = wave_stay_due(s->outer); else t->side = NULL;
+  wave_isolate_out(&s->work);
+}
 /// Its isolate is over, and what it left goes the same way whether or not it ended in a trap.
 static void wave_stay_empty(wave_stay *s) {
   if (!s->things.cap) return;
   wave_step_out(s->who);
-  while (s->things.len) wave_thing_ends(&s->things.data[--s->things.len]);
+  while (s->things.len) wave_thing_ends(s->who, &s->things.data[--s->things.len]);
   wave_free(ROOM(s->things));
   s->things.cap = 0;
   if (s->who->side) wave_side_swap(s->who->side);

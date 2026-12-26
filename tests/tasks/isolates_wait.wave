@@ -24,7 +24,7 @@ fn turns(n: i64) -> vec[string] fails odd needs { suspend, io.clock, alloc } {
 fn grows(n: i64) -> i64 needs { suspend, io.clock, alloc } {
     var list: vec[vec[i64]] = []
     for i in 0..n {
-        await clock.sleep(ms(1))
+        await clock.sleep(ms(0))
         var one: vec[i64] = []
         for j in 0..1000 { push(mut one, i + j) }
         push(mut list, move one)

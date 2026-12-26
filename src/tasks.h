@@ -272,6 +272,23 @@ struct wave_tasks {
 // ---- turns
 
 #ifdef WAVE_STAYS
+/// What lies outside of the heap of an isolate and goes with it.
+typedef struct {
+  enum {
+#ifdef WAVE_NET
+    A_SOCKET,
+#endif
+    A_FILE,
+#ifdef WAVE_PROC
+    A_CHILD,
+#endif
+    A_TEXT, SOME_NAMES
+  } kind;
+  union { int socket; wave_source file; struct wave_child *child; string text; wave_names names; };
+} wave_thing;
+static void wave_thing_in(task *t, wave_thing g);
+static void wave_thing_gone(struct wave_stay *s, wave_thing g);
+static void wave_file_read(task *t, wave_source was, const wave_source *is);
 static void wave_step_out(task *t);
 static void wave_step_in(task *t);
 static task *wave_landed(wave_tasks *x);
