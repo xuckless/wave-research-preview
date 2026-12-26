@@ -58,6 +58,9 @@ typedef enum { NO_TIMER, SLEEP, WITHIN, CLEANUP,
 #ifdef WAVE_AWAY
   PLACE,                    // work waits for a helper no longer than this
 #endif
+#ifdef WAVE_PROC
+  WISH,                     // a test made up that the program is asked to end
+#endif
 } wave_timer_kind;
 /// `place` counts from one in the heap; zero is a timer that is not set.
 typedef struct { uint64_t due, age; int64_t place; wave_timer_kind kind; } wave_timer;
@@ -106,7 +109,7 @@ typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN, IN_C
   IN_PARTS,
 #endif
 #ifdef WAVE_PROC
-  IN_START, IN_PIECE, IN_END, IN_STOP, IN_RUN,
+  IN_START, IN_PIECE, IN_END, IN_STOP, IN_RUN, IN_ASKED,
 #endif
 #ifdef WAVE_AWAY
   IN_WORK,
@@ -137,6 +140,7 @@ static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS,
   [IN_END] = {"`proc.wait`", ASKS},
   [IN_STOP] = {"`proc.stop`", ASKS},
   [IN_RUN] = {"`proc.run`", ASKS},
+  [IN_ASKED] = {"`proc.asked`", ASKS},
 #endif
 #else
 typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN } wave_wait_kind;
@@ -419,6 +423,11 @@ static void wave_away_waited(wave_wait *w);
 #ifdef WAVE_NET
 static bool wave_try_all(wave_tasks *x);
 static void wave_net_call_back(wave_wait *w);
+#ifdef WAVE_PROC
+static void wave_wishes_settle(void);
+static void wave_wish_heard(int result);
+static void wave_wishes_close(void);
+#endif
 static void wave_loop_close(wave_loop *l);
 
 /// Whether the network is that of simulated time, which only a program made to be checked can have.
@@ -447,6 +456,9 @@ COLD static void wave_deadlock(wave_tasks *x);
 /// Lets everything end that has, and waits for the first as long as `patience` says, or for ever if that is negative.
 static void wave_look_for(wave_tasks *x, int64_t patience) {
   if (wave_on_loop(x)) wave_try_all(x); else wave_io_look(x, patience);
+#ifdef WAVE_PROC
+  wave_wishes_settle();
+#endif
   wave_fire_due(x);
 }
 static void wave_look(wave_tasks *x) { wave_look_for(x, 0); }
@@ -478,10 +490,8 @@ static void wave_idle(wave_tasks *x) {
     if (x->clock == VIRTUAL) x->now = due;
     patience = due <= now ? 0 : due - now > INT64_MAX ? INT64_MAX : (int64_t)(due - now);
   }
-#ifdef WAVE_ACROSS
-  // Threads of C keep real time also then.
+  // Threads of C and signals keep real time also then.
   if (x->clock == VIRTUAL && patience < 0) nanosleep(&(struct timespec){0, 1000000}, NULL);
-#endif
   wave_look_for(x, patience);
 #ifdef WAVE_ACROSS
   if (rests) {
@@ -768,12 +778,18 @@ static void wave_clean_up(task *t) {
 }
 
 COLD static void wave_overrun(nursery *n);
+#ifdef WAVE_PROC
+static void wave_wish_due(wave_timer *t);
+#endif
 
 static void wave_fire(wave_timer *t) {
   switch (t->kind) {
     case NO_TIMER: return;
 #ifdef WAVE_AWAY
     case PLACE: wave_away_waited((wave_wait *)((char *)t - offsetof(wave_wait, timer))); return;
+#endif
+#ifdef WAVE_PROC
+    case WISH: wave_wish_due(t); return;
 #endif
     case SLEEP: wave_over((wave_wait *)((char *)t - offsetof(wave_wait, timer)), HAPPENED); return;
     case WITHIN: wave_cancel((nursery *)((char *)t - offsetof(nursery, timer)), TIMED_OUT); return;

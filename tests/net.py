@@ -179,6 +179,26 @@ MOST_WORK = {"quiet": 1.5, "away": 20, "contained": 20}
 TRAPS = {"away", "contained"}
 # The ways in which tests/net/raise.wave stops while it has children.
 STOPS = ["trap", "calls"]
+# How tests/net/asked.wave is asked to end: its argument, the signals that whoever starts it has it ignore, those that come
+# once it has said the line in front of them, and the code and the output in the end.
+# None takes half a second.
+HEARS = 10
+TERM, INT, HUP = signal.SIGTERM, signal.SIGINT, signal.SIGHUP
+ASKED = [
+    ("ends", [], [("waits", [TERM])], 0, "waits stop"),
+    ("ends", [], [("waits", [INT])], 0, "waits key"),
+    # A `hung_up` that comes between two waits is kept, and several are one.
+    ("ends", [], [("waits", [HUP]), ("hung_up", [HUP, HUP]), ("waits", []), ("hung_up", []), ("waits", [TERM])], 0, "waits hung_up waits hung_up waits stop"),
+    # The second one ends it at once, whatever it still does.
+    ("hangs", [], [("waits", [TERM]), ("stop", [TERM])], -TERM, "waits stop"),
+    ("hangs", [], [("waits", [TERM]), ("stop", [INT])], -INT, "waits stop"),
+    # Nobody asks, or not any more.
+    ("never", [], [("begins", [TERM])], -TERM, "begins"),
+    ("never", [], [("begins", [HUP])], -HUP, "begins"),
+    ("leaves", [], [("left", [HUP, TERM])], -TERM, "left"),
+    # What `nohup` has a program ignore stays ignored.
+    ("ends", [HUP], [("waits", [HUP, TERM])], 0, "waits stop"),
+]
 # Programs of tests/tasks that have the network of a test.
 IN_MEMORY = ["loopback", "halves", "limits"]
 # Programs whose tests have children that are made up, and what stands in front of what the seeds may change.
@@ -394,6 +414,26 @@ def leaves_nobody(command):
         assert out.returncode == 101 and "div" in out.stderr and not left, f"starts: code {out.returncode}, {len(left)} children go on, {out.stderr[:1500]}"
 
 
+def asked(command):
+    for how, ignored, steps, code, said in ASKED:
+        ready = lambda: [signal.signal(s, signal.SIG_IGN if s in ignored else signal.SIG_DFL) for s in (TERM, INT, HUP)]
+        with subprocess.Popen([*command, how], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, preexec_fn=ready) as p:
+            timer = threading.Timer(HEARS, p.kill)
+            timer.start()
+            lines = []
+            for line, signals in steps:
+                lines.append(p.stdout.readline().strip())
+                assert lines[-1] == line, f"{how}: {lines}, {p.communicate()[1][:1500]}"
+                for one in signals:
+                    p.send_signal(one)
+                    # Two that come at once have no order.
+                    time.sleep(0.05)
+            out, err = p.communicate()
+            timer.cancel()
+        got = " ".join([*lines, *out.split()])
+        assert (p.returncode, got) == (code, said), f"{how}, {[(l, [s.name for s in all]) for l, all in steps]}: code {p.returncode}, {got}, {err[:1500]}"
+
+
 def tested(command, name):
     for seed in map(str, range(4 * SEEDS)):
         env, mark = {**os.environ, "WAVE_SEED": seed}, TESTED[name]
@@ -419,7 +459,7 @@ def rows(run, built, only=None):
     """What went wrong, by row. `run` gives the command for a program."""
     wrong = {}
     every = [*((r[0], lambda r=r: meet(run("serve"), r)) for r in PEERS), *((n, lambda n=n: alone(run(n), n)) for n in ALONE if built or not ALONE[n]), *([("leased", lambda: leased(run("leased")))] if sys.platform == "linux" else [])]
-    for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY), *((n, lambda n=n: tested(run(n), n)) for n in TESTED)] if built else []), ("raise", lambda: leaves_nobody(run("raise")))]:
+    for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY), *((n, lambda n=n: tested(run(n), n)) for n in TESTED)] if built else []), ("raise", lambda: leaves_nobody(run("raise"))), ("asked", lambda: asked(run("asked")))]:
         if not only or name in only:
             try:
                 one()
@@ -431,7 +471,7 @@ def rows(run, built, only=None):
 # ---- building
 
 # What `compiled` builds as it ships, besides the server.
-NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "crowd", "leased", "ready", "away", "contained")
+NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "asked", "crowd", "leased", "ready", "away", "contained")
 
 
 def program(name):
@@ -549,6 +589,11 @@ MISTAKES = [
     ] if sys.platform == "linux" else []),
     ("a pipe without a writer has ended", "  while (poll(&(struct pollfd){fd, POLLIN, 0}, 1, -1) < 0 && errno == EINTR);\n", "", "address,undefined", ["pipe"]),
     ("`open` itself waits for a writer", "O_RDONLY | O_CLOEXEC | O_NONBLOCK, pace)", "O_RDONLY | O_CLOEXEC, pace)", COLD, ["pipe"]),
+    ("a second signal is taken as well", "    // The next one ends the program, also while what it asked for is on its way.\n    wave_wish_let_be(WISH_HUNG_UP);\n", "", "address,undefined", ["asked"]),
+    ("a kept signal is forgotten", "  wave_wish_hear();\n  wave_wishes_settle();\n", "  wave_wish_hear();\n  atomic_store(&wave_hung_up, false);\n  wave_wishes_settle();\n", "address,undefined", ["asked"]),
+    ("whoever leaves keeps the signals", "  if (wave_wishers.first) return;\n  wave_wish_let_be(WISH_HUNG_UP);\n", "  if (wave_wishers.first) return;\n", "address,undefined", ["asked"]),
+    ("a signal that is ignored is heard", "before->sa_handler == SIG_IGN) continue;", "before->sa_handler == SIG_IGN) {}", "address,undefined", ["asked"]),
+    ("a signal wakes nobody", "  (void)!write(wave_ear.ends[1], \"\", 1);\n", "", "address,undefined", ["asked"]),
     ("a trap leaves the children", "static void wave_children_end(void) {\n", "static void wave_children_end(void) {\n  return;\n", "address,undefined", ["raise"]),
     ("a trap does not wait for what starts", "  while (wave_children.starting && !pthread_cond_timedwait(&wave_children.none_starts, &wave_children.lock, &until));\n", "", "address,undefined", ["raise"]),
     ("made up: a command need not have the same `most`", " && a->most == b->most", "", "address,undefined", ["processes"]),

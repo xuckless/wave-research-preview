@@ -29,6 +29,7 @@ mod stack;
 mod par;
 pub mod tasks;
 mod under;
+mod wishes;
 
 pub use files::Files;
 use stack::Stack;

@@ -332,6 +332,7 @@ static void wave_net_found(wave_net *n) {
 static void wave_net_next(wave_net *n, int result) {
 #ifdef WAVE_PROC
   if (n->child) return wave_child_next(n, result);
+  if (n->w.kind == IN_ASKED) return wave_wish_heard(result);
 #endif
   switch (n->w.kind) {
     case IN_CONNECT:
@@ -360,7 +361,7 @@ static void wave_net_next(wave_net *n, int result) {
       break;
     case IN_READ: break;
 #ifdef WAVE_PROC
-    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN:
+    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN: case IN_ASKED:
 #endif
     case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN: case IN_C: case IN_FILE: case IN_LISTEN:
 #ifdef WAVE_ACROSS
@@ -499,7 +500,7 @@ static void wave_net_begin(wave_net *n) {
       n->op.len = RATEV_SHUT_WRITE;
       return wave_net_ask(n, RATEV_SHUTDOWN);
 #ifdef WAVE_PROC
-    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN:
+    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN: case IN_ASKED:
 #endif
     case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN: case IN_C: case IN_FILE:
 #ifdef WAVE_ACROSS
@@ -630,6 +631,12 @@ static void wave_io_close(wave_tasks *x) {
   pthread_mutex_unlock(&wave_helpers_lock);
   if (last) free(x->io.home);
   ratev_driver_close(x->io.driver);
+#ifdef WAVE_PROC
+#ifdef WAVE_ACROSS
+  if (!x->number)
+#endif
+  wave_wishes_close();
+#endif
   if (x->io.slots_cap) wave_free(x->io.slots, x->io.slots_cap, sizeof *x->io.slots);
   pthread_mutex_destroy(&x->io.lock);
   pthread_cond_destroy(&x->io.answer);

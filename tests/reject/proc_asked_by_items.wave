@@ -1,0 +1,6 @@
+// E0712 an item may run on another thread, and only the first hears a signal
+import proc
+fn asks() needs { suspend, io.proc } { _ = await proc.asked() }
+fn f(v: slice[i64]) needs { suspend, par, io.proc, alloc } {
+    await par for x in v { if x > 0 { await asks() } }
+}
