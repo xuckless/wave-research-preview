@@ -1,8 +1,735 @@
-// TLS 1.2 and 1.3, by s2n-tls and the cryptography of AWS-LC, see `ORIGIN`. So far only its C is here: it can be built and got
-// ready.
+// TLS 1.2 and 1.3 for a client or a server: `RFC 5246` and `RFC 8446`. It takes bytes and gives bytes, and waits for nothing, so
+// it goes with whatever carries them. Whoever has the connection does this until `next` says `ready`, and then goes on with it:
+//
+//     while true {
+//         let found = tls.next(mut s) catch why { … }
+//         try await net.write(mut c, tls.written(s))
+//         tls.sent(mut s)
+//         match found {
+//             more => tls.give(mut s, try await net.read(mut c, 16384)),
+//             ready => tls.put(mut s, bytes("hello")),
+//             part => use(tls.received(s)),
+//             over => break,
+//         }
+//     }
+//
+// What is written has to go out before more is read, or both sides may wait for each other.
+//
+// A client always checks that the certificate comes from a root it trusts, that it is for the name it asked for, and that it is
+// valid today. Nothing here switches that off. A test makes a root of its own and trusts that.
+//
+// Whoever is done calls `end` and sends what it wrote. Without that the other side cannot know whether something is missing. After
+// a failure `end` tells the other side why, but only once `pause` is over, and the connection has to stay open until then:
+//
+//     await clock.sleep(tls.pause(s))
+//     tls.end(mut s)
+//     // … send `written`, and close the connection
+//
+// That is 10 to 30 seconds, at random, after whatever may come from somebody who tries out keys: how soon an answer comes would
+// tell them how far their guess got. Most failures ask for no pause. `clock.sleep` lets all other tasks go on. Who holds many
+// connections counts these among them, or somebody fills it up with broken ones.
+//
+// The work is done by s2n-tls and the cryptography of AWS-LC, see `ORIGIN`. Nothing public shows it, so that it can be patched or
+// replaced and no program has to change.
+import clock
+import env
+import fs
 
-extern "c" fn wave_tls_ready() -> c_int needs { ffi }
+type wave_tls_setup = linear extern struct {}
+type wave_tls_session = linear extern struct {}
+type wave_tls_went = extern struct { used: c_size, made: c_size, got: c_size }
 
-test "both libraries start" {
-    assert wave_tls_ready() == 0
+extern "c" fn wave_tls_new_setup() -> option[cptr[wave_tls_setup]] needs { ffi, alloc }
+extern "c" fn wave_tls_let_go(setup: move cptr[wave_tls_setup]) needs { ffi }
+extern "c" fn wave_tls_trust(setup: cptr[wave_tls_setup], pem: cstr) -> c_int needs { ffi, alloc }
+extern "c" fn wave_tls_identify(setup: cptr[wave_tls_setup], chain: slice[u8], chain_len: c_size, key: slice[u8], key_len: c_size) -> c_int needs { ffi, alloc }
+    requires i64(chain_len) <= len(chain) and i64(key_len) <= len(key)
+extern "c" fn wave_tls_speaks(setup: cptr[wave_tls_setup], protocol: slice[u8], size: c_size) -> c_int needs { ffi, alloc }
+    requires i64(size) <= len(protocol)
+
+extern "c" fn wave_tls_open(setup: cptr[wave_tls_setup], name: option[cstr]) -> option[cptr[wave_tls_session]] needs { ffi, alloc }
+extern "c" fn wave_tls_close(session: move cptr[wave_tls_session]) needs { ffi }
+extern "c" fn wave_tls_shake(session: cptr[wave_tls_session], from: slice[u8], have: c_size, ended: c_int, out: mut slice[u8], room: c_size, went: mut wave_tls_went) -> c_int needs { ffi, io.clock, io.rand, alloc }
+    requires i64(have) <= len(from) and i64(room) <= len(out)
+extern "c" fn wave_tls_read(session: cptr[wave_tls_session], from: slice[u8], have: c_size, ended: c_int, out: mut slice[u8], room: c_size, to: mut slice[u8], to_room: c_size, went: mut wave_tls_went) -> c_int needs { ffi, io.clock, io.rand, alloc }
+    requires i64(have) <= len(from) and i64(room) <= len(out) and i64(to_room) <= len(to)
+extern "c" fn wave_tls_write(session: cptr[wave_tls_session], from: slice[u8], size: c_size, out: mut slice[u8], room: c_size, went: mut wave_tls_went) -> c_int needs { ffi, alloc }
+    requires i64(size) <= len(from) and i64(room) <= len(out)
+extern "c" fn wave_tls_end(session: cptr[wave_tls_session], out: mut slice[u8], room: c_size, went: mut wave_tls_went) -> c_int needs { ffi, io.clock, alloc }
+    requires i64(room) <= len(out)
+extern "c" fn wave_tls_alert(session: cptr[wave_tls_session]) -> c_int needs { ffi }
+extern "c" fn wave_tls_protocol(session: cptr[wave_tls_session]) -> option[cptr[c_char]] needs { ffi }
+extern "c" fn wave_tls_pause(session: cptr[wave_tls_session]) -> u64 needs { ffi, io.clock }
+
+// ---- What goes wrong
+
+// `told` has the number of the alert that the other side sent before it went. `cut_short` means that the bytes ended and nobody
+// said that this was all, so something may be missing. After `broken` the bytes were changed on the way, or are no TLS.
+// `nothing_shared` means that no version, cipher or curve suits both sides.
+pub type tls_err = copy enum {
+    wrong_name,
+    unknown_root,
+    expired,
+    not_yet_valid,
+    bad_certificate,
+    nothing_shared,
+    told(i64),
+    broken,
+    cut_short,
+    no_memory,
+    ours,
+} derives eq
+
+impl show for tls_err {
+    fn show(x: tls_err, out: mut string) needs { alloc } {
+        match x {
+            wrong_name => append(mut out, "the certificate is for another name"),
+            unknown_root => append(mut out, "the certificate comes from nobody who is trusted"),
+            expired => append(mut out, "the certificate has expired"),
+            not_yet_valid => append(mut out, "the certificate is not valid yet"),
+            bad_certificate => append(mut out, "the certificate cannot be used"),
+            nothing_shared => append(mut out, "the two sides have no version or cipher in common"),
+            told(n) => append(mut out, "the other side refused: {words_of(n)}"),
+            broken => append(mut out, "what came is broken, or is no TLS"),
+            cut_short => append(mut out, "the connection ended before the other side said so"),
+            no_memory => append(mut out, "there is no memory for TLS"),
+            ours => append(mut out, "TLS failed by a mistake on this side"),
+        }
+    }
+}
+
+type alert = struct { number: i64, words: string }
+
+const alerts: array[alert, 12] = [
+    alert(number: 10, words: "a message came that it did not expect"),
+    alert(number: 20, words: "a record was broken"),
+    alert(number: 40, words: "there is nothing that both sides can do"),
+    alert(number: 42, words: "the certificate is bad"),
+    alert(number: 43, words: "it cannot use such a certificate"),
+    alert(number: 44, words: "the certificate was revoked"),
+    alert(number: 45, words: "the certificate has expired"),
+    alert(number: 46, words: "it does not take the certificate"),
+    alert(number: 48, words: "it does not trust whoever gave out the certificate"),
+    alert(number: 70, words: "it does not speak this version"),
+    alert(number: 112, words: "it does not know the name"),
+    alert(number: 120, words: "it speaks none of the protocols"),
+]
+
+fn words_of(number: i64) -> string needs { alloc } {
+    for a in alerts { if a.number == number { return copy a.words } }
+    "alert {number}"
+}
+
+// Why there is no `trust`, no `identity` or no session. `no_roots` means that not one certificate was found in what was given.
+pub type setup_err = copy enum { no_roots, bad_chain, bad_key, not_its_key, bad_protocol, bad_name, no_memory } derives eq, show
+
+// ---- What many sessions share
+
+// Whom a client trusts, and the protocols that it offers, the one it likes best first. To make one reads all the roots, so a program
+// makes one and uses it for each session. It may be closed while sessions still use it.
+pub type trust = linear struct { state: cptr[wave_tls_setup] }
+
+// The certificates of a server, its key, and the protocols that it speaks.
+pub type identity = linear struct { state: cptr[wave_tls_setup] }
+
+const BEGIN: str = "-----BEGIN CERTIFICATE-----"
+const END: str = "-----END CERTIFICATE-----"
+
+// `roots` has certificates as PEM, whatever stands between them. One that cannot be read is passed over, as nobody is trusted by
+// that. For the protocols see RFC 7301: `["http/1.1"]`, or `[]` to say nothing about them.
+pub fn new_trust(roots: slice[u8], protocols: slice[string]) -> trust fails setup_err needs { alloc } {
+    match wave_tls_new_setup() {
+        some(state) => {
+            var made = trust(state: move state)
+            match catch trusted(made.state, roots, protocols) {
+                ok(_) => move made,
+                err(e) => {
+                    close_trust(move made)
+                    fail e
+                },
+            }
+        },
+        none => { fail no_memory },
+    }
+}
+
+fn trusted(state: cptr[wave_tls_setup], roots: slice[u8], protocols: slice[string]) fails setup_err needs { ffi, alloc } {
+    var known = 0
+    var at = 0
+    while true {
+        let one = match next_block(roots, at) {
+            some(found) => found,
+            none => break,
+        }
+        let pem = unwrap_or(string.from_bytes(roots[one.from..one.to]), "")
+        if wave_tls_trust(state, "{pem}\n") == 0 { known += 1 }
+        at = one.to
+    }
+    if known == 0 { fail no_roots }
+    try speaks(state, protocols)
+}
+
+type block = copy struct { from: i64, to: i64 }
+
+// Where the next certificate is, from `at` on.
+fn next_block(pem: slice[u8], at: i64) -> option[block] needs {} {
+    let from = match find_bytes(pem[at..len(pem)], bytes(BEGIN)) { some(i) => at + i, none => return none }
+    let to = match find_bytes(pem[from..len(pem)], bytes(END)) { some(i) => from + i + len(END), none => return none }
+    some(block(from: from, to: to))
+}
+
+fn speaks(state: cptr[wave_tls_setup], protocols: slice[string]) fails setup_err needs { ffi, alloc } {
+    for p in protocols {
+        if len(p) == 0 or len(p) > 255 or find_bytes(bytes(p), [0]) != none { fail bad_protocol }
+        if wave_tls_speaks(state, bytes(p), c_size(len(p))) != 0 { fail no_memory }
+    }
+}
+
+pub fn close_trust(t: move trust) needs {} {
+    let trust(state) = move t
+    wave_tls_let_go(move state)
+}
+
+// Both as PEM: the certificate of the server first, then each that vouches for the one before it, and the key of the first.
+pub fn new_identity(chain: slice[u8], key: slice[u8], protocols: slice[string]) -> identity fails setup_err needs { alloc } {
+    match wave_tls_new_setup() {
+        some(state) => {
+            var made = identity(state: move state)
+            match catch identified(made.state, chain, key, protocols) {
+                ok(_) => move made,
+                err(e) => {
+                    close_identity(move made)
+                    fail e
+                },
+            }
+        },
+        none => { fail no_memory },
+    }
+}
+
+fn identified(state: cptr[wave_tls_setup], chain: slice[u8], key: slice[u8], protocols: slice[string]) fails setup_err needs { ffi, alloc } {
+    let how = i64(wave_tls_identify(state, chain, c_size(len(chain)), key, c_size(len(key))))
+    if how == BAD_CHAIN { fail bad_chain }
+    if how == BAD_KEY { fail bad_key }
+    if how == NOT_ITS_KEY { fail not_its_key }
+    if how != DONE { fail no_memory }
+    try speaks(state, protocols)
+}
+
+pub fn close_identity(i: move identity) needs {} {
+    let identity(state) = move i
+    wave_tls_let_go(move state)
+}
+
+// ---- The roots of the system
+
+// Where systems keep them: Debian and what comes from it, Fedora, SUSE, two older places, and macOS with Alpine.
+const PLACES: array[string, 6] = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/pki/tls/cacert.pem",
+    "/etc/ssl/cert.pem",
+]
+
+// The file that the variable `SSL_CERT_FILE` names, or else that of the system. On macOS it does not have what somebody added to the
+// keychain.
+pub fn system_roots() -> vec[u8] fails fs_err needs { suspend, io.fs.read, io.env, alloc } {
+    match env.get("SSL_CERT_FILE") catch _ { none } {
+        some(path) => { return try await whole(path) },
+        none => { },
+    }
+    for path in PLACES {
+        match catch await whole(path) {
+            ok(all_of) => { return move all_of },
+            err(not_found) => { },
+            err(e) => { fail move e },
+        }
+    }
+    fail not_found
+}
+
+fn whole(path: str) -> vec[u8] fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var out: vec[u8] = []
+    while true {
+        let more = try await fs.read(mut f, 65536)
+        if len(more) == 0 { break }
+        append(mut out, more)
+    }
+    out
+}
+
+// ---- Sessions
+
+// Nothing has come yet, the two are about to agree, and so on.
+type stage = copy enum { alone, shaking, open, finished, failed(tls_err) } derives eq
+
+pub type session = linear struct {
+    state: cptr[wave_tls_session],
+    stage: stage,
+    // What was given and is still needed begins at `at`.
+    src: vec[u8],
+    at: i64,
+    ended: bool,
+    out: vec[u8],
+    got: vec[u8],
+    protocol: string,
+}
+
+// What `next` found: it wants more bytes, both sides have agreed and the other side is who it says, a part of what it sent is there
+// for `received`, or it said that this was all.
+pub type step = copy enum { more, ready, part, over } derives eq, show
+
+// How `wave_tls_…` ends, in the order of `between.h`. All others are failures.
+const DONE: i64 = 0
+const WANTS_BYTES: i64 = 1
+const WANTS_ROOM: i64 = 2
+const BROKEN: i64 = 4
+const TOLD: i64 = 5
+const FAILURES: array[tls_err, 11] = [cut_short, broken, told(0), nothing_shared, wrong_name, unknown_root, expired, not_yet_valid, bad_certificate, no_memory, ours]
+const BAD_CHAIN: i64 = 14
+const BAD_KEY: i64 = 15
+const NOT_ITS_KEY: i64 = 16
+
+// What a record holds, by its first byte.
+const ALERT: u8 = 21
+const HANDSHAKE: u8 = 22
+
+// As much as one record holds.
+const ROOM: i64 = 16384
+
+fn new_room() -> array[u8, 16384] needs {} { array.filled(0) }
+
+// `name` is whom the client wants to reach, as in the address, and the certificate has to be for that name. So far that is no IP
+// address (`bad_name`).
+pub fn client(t: trust, name: str) -> session fails setup_err needs { alloc } {
+    if not is_name(name) { fail bad_name }
+    match wave_tls_open(t.state, some(copy name)) {
+        some(state) => begun(move state),
+        none => { fail no_memory },
+    }
+}
+
+pub fn server(i: identity) -> session fails setup_err needs { alloc } {
+    match wave_tls_open(i.state, none) {
+        some(state) => begun(move state),
+        none => { fail no_memory },
+    }
+}
+
+fn begun(state: move cptr[wave_tls_session]) -> session needs { alloc } {
+    session(state: move state, stage: alone, src: [], at: 0, ended: false, out: [], got: [], protocol: "")
+}
+
+// A name of DNS. One whose last part is a number would be read as an IP address elsewhere.
+fn is_name(name: str) -> bool needs {} {
+    if len(name) > 253 { return false }
+    var is_number = true
+    for part in split(name, ".") {
+        if len(part) == 0 or len(part) > 63 { return false }
+        is_number = true
+        for b in bytes(part) {
+            let digit = b >= '0' and b <= '9'
+            let letter = (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z')
+            if not (digit or letter or b == '-' or b == '_') { return false }
+            is_number = is_number and digit
+        }
+    }
+    not is_number
+}
+
+pub fn close_session(s: move session) needs {} {
+    let session(state, _, _, _, _, _, _, _) = move s
+    wave_tls_close(move state)
+}
+
+// The next bytes that came, cut anywhere. None at all say that no more will come, which is what a `read` gives at the end.
+pub fn give(s: mut session, part: slice[u8]) needs { alloc }
+    changes s
+{
+    if s.ended { return }
+    if len(part) == 0 {
+        s.ended = true
+        return
+    }
+    let left = copy s.src[s.at..len(s.src)]
+    s.at = 0
+    clear(mut s.src)
+    append(mut s.src, left)
+    append(mut s.src, part)
+}
+
+// Goes on until there is something to tell. What it has written by then has to be sent, also after a failure. It then fails in the
+// same way again.
+pub fn next(s: mut session) -> step fails tls_err needs { io.clock, io.rand, alloc }
+    changes s
+{
+    clear(mut s.got)
+    match s.stage {
+        alone | shaking => try shaken(mut s),
+        open => try read(mut s),
+        finished => over,
+        failed(e) => { fail e },
+    }
+}
+
+fn shaken(s: mut session) -> step fails tls_err needs { ffi, io.clock, io.rand, alloc }
+    changes s
+{
+    if s.stage == alone and len(s.src) > 0 {
+        // Whoever speaks something else, such as HTTP, would be waited for, since its first bytes promise more.
+        if s.src[0] != ALERT and s.src[0] != HANDSHAKE { fail failure(mut s, BROKEN) }
+        s.stage = shaking
+    }
+    var room = new_room()
+    while true {
+        var went = wave_tls_went(used: 0, made: 0, got: 0)
+        let how = i64(wave_tls_shake(s.state, s.src[s.at..len(s.src)], c_size(len(s.src) - s.at), if s.ended { 1 } else { 0 }, mut room, c_size(ROOM), mut went))
+        s.at += i64(went.used)
+        append(mut s.out, room[0..i64(went.made)])
+        if how == WANTS_BYTES { return more }
+        if how == WANTS_ROOM { continue }
+        if how != DONE { fail failure(mut s, how) }
+        s.stage = open
+        s.protocol = match wave_tls_protocol(s.state) {
+            some(p) => unwrap_or(string.from_c(p, 255), ""),
+            none => "",
+        }
+        return ready
+    }
+}
+
+fn read(s: mut session) -> step fails tls_err needs { ffi, io.clock, io.rand, alloc }
+    changes s
+{
+    var room = new_room()
+    var to = new_room()
+    while true {
+        var went = wave_tls_went(used: 0, made: 0, got: 0)
+        let how = i64(wave_tls_read(s.state, s.src[s.at..len(s.src)], c_size(len(s.src) - s.at), if s.ended { 1 } else { 0 }, mut room, c_size(ROOM), mut to, c_size(ROOM), mut went))
+        s.at += i64(went.used)
+        append(mut s.out, room[0..i64(went.made)])
+        if how == WANTS_BYTES { return more }
+        if how == WANTS_ROOM { continue }
+        if how != DONE { fail failure(mut s, how) }
+        if i64(went.got) > 0 {
+            append(mut s.got, to[0..i64(went.got)])
+            return part
+        }
+        s.stage = finished
+        return over
+    }
+}
+
+fn failure(s: mut session, how: i64) -> tls_err needs { ffi }
+    changes s
+{
+    let why = if how == TOLD { told(i64(wave_tls_alert(s.state))) } else { FAILURES[how - WANTS_ROOM - 1] }
+    s.stage = failed(why)
+    why
+}
+
+// What the last `next` found, until it is asked again.
+pub fn received(s: session) -> slice[u8] from s needs {} { s.got }
+
+// The protocol of those offered that both sides speak, or "" if there is none. It is known from `ready` on.
+pub fn protocol(s: session) -> str from s needs {} { s.protocol }
+
+// The bytes that have to go to the other side.
+pub fn written(s: session) -> slice[u8] from s needs {} { s.out }
+
+// After `written` was sent.
+pub fn sent(s: mut session) needs {}
+    changes s
+{
+    clear(mut s.out)
+}
+
+// Whether `next` has said `ready`, and nothing failed since.
+pub fn is_open(s: session) -> bool needs {} { s.stage == open or s.stage == finished }
+
+// Writes what the other side is to read. Not after `end`.
+pub fn put(s: mut session, data: slice[u8]) fails tls_err needs { alloc }
+    requires is_open(s)
+    changes s
+{
+    var room = new_room()
+    var at = 0
+    while at < len(data) {
+        var went = wave_tls_went(used: 0, made: 0, got: 0)
+        let left = data[at..len(data)]
+        let how = i64(wave_tls_write(s.state, left, c_size(len(left)), mut room, c_size(ROOM), mut went))
+        at += i64(went.used)
+        append(mut s.out, room[0..i64(went.made)])
+        if how != DONE and how != WANTS_ROOM { fail failure(mut s, how) }
+    }
+}
+
+// Says to the other side that nothing more will come, or after a failure what it was, unless `pause` is not over yet. One can still
+// read what the other side sends.
+pub fn end(s: mut session) needs { io.clock, alloc }
+    changes s
+{
+    var room = new_room()
+    while true {
+        var went = wave_tls_went(used: 0, made: 0, got: 0)
+        let how = i64(wave_tls_end(s.state, mut room, c_size(ROOM), mut went))
+        append(mut s.out, room[0..i64(went.made)])
+        if how != WANTS_ROOM { return }
+    }
+}
+
+// How long the connection has to stay open from now on, with nothing said, after a failure. See the beginning.
+pub fn pause(s: session) -> clock.duration needs { io.clock } {
+    let nanos = trunc[i64](wave_tls_pause(s.state) & (1 << 62) - 1)
+    if nanos == 0 { ms(0) } else { ms(nanos / 1_000_000 + 1) }
+}
+
+// ---- Tests. They call C, so `wave ci` runs them.
+
+// Made with `openssl` for these tests alone, and the keys of the two roots are gone. All of them are for `localhost` and have the
+// same key. The roots and the first are valid until 2120.
+const root: str = r#"-----BEGIN CERTIFICATE-----
+MIIBbzCCARSgAwIBAgIUBvPzYOUDD9X0byy5A7BXo6TghdowCgYIKoZIzj0EAwIw
+FDESMBAGA1UEAwwJdGVzdCByb290MCAXDTIwMDEwMTAwMDAwMFoYDzIxMjAwMTAx
+MDAwMDAwWjAUMRIwEAYDVQQDDAl0ZXN0IHJvb3QwWTATBgcqhkjOPQIBBggqhkjO
+PQMBBwNCAASSEHq73IEavR+Qridc3cAEEcAjabsZENc1waTfQS6E+go5u1PZ38LV
+yNWerlMwBLyzEYNsKQGtqoITz39jyxP/o0IwQDAdBgNVHQ4EFgQUpIyLI+SWBbR1
+loayLv/wWKKGDCAwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAgQwCgYI
+KoZIzj0EAwIDSQAwRgIhALtKK2JmirLp9jKKj1kXpG7QAfa7nxbUYkdNAAJa7srO
+AiEA0BqrOQkNf+KagVxQRnUymFxLoW2hGuyulykQK6Rvf6k=
+-----END CERTIFICATE-----
+"#
+const other_root: str = r#"-----BEGIN CERTIFICATE-----
+MIIBcDCCARagAwIBAgIUWLchC0pIOWHsj1vUK1RQ+yCCkGswCgYIKoZIzj0EAwIw
+FTETMBEGA1UEAwwKdGVzdCBvdGhlcjAgFw0yMDAxMDEwMDAwMDBaGA8yMTIwMDEw
+MTAwMDAwMFowFTETMBEGA1UEAwwKdGVzdCBvdGhlcjBZMBMGByqGSM49AgEGCCqG
+SM49AwEHA0IABB8WIHtGmZBAHSiRwnHvKhmRkVoefsI6gL2EMrZHyvNKdstN42Jp
+Jv9CtytSj0P1/61bo5Eh2SHC7yopv39JPPmjQjBAMB0GA1UdDgQWBBR5dZe49Y74
+B6kcjLtic06+Ffv5NzAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwICBDAK
+BggqhkjOPQQDAgNIADBFAiBVOQ8yyJOar+TsZMgIkt1kyobDMD7EJxI73yC5qx4y
+gwIhAP08E3wVJfgCkAjbjtVdcdr1cJdXt2OpSgrPzMbuGyxm
+-----END CERTIFICATE-----
+"#
+const good: str = r#"-----BEGIN CERTIFICATE-----
+MIIBUTCB+KADAgECAhQaeng8PyaxGBKV4RGMEIcqatB/7TAKBggqhkjOPQQDAjAU
+MRIwEAYDVQQDDAl0ZXN0IHJvb3QwIBcNMjAwMTAxMDAwMDAwWhgPMjEyMDAxMDEw
+MDAwMDBaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMGByqGSM49AgEGCCqGSM49
+AwEHA0IABBfEfisCc5aYWPvb7KXmfiL0dzFNEeFxBPhZuCrPcI2q2weuXzBAAPNf
+0JY1H9xiq54sAdeXw4x0TGsyFrSDlwCjJjAkMBQGA1UdEQQNMAuCCWxvY2FsaG9z
+dDAMBgNVHRMBAf8EAjAAMAoGCCqGSM49BAMCA0gAMEUCIBFfORUWtHBlpEyEK1q5
+zyIuhAjMHrTREI3qw7w9TjzlAiEAyZp+UOrirDYET0hgaw2T1AF9qlSEj7c94RmI
++aC39rI=
+-----END CERTIFICATE-----
+"#
+const old: str = r#"-----BEGIN CERTIFICATE-----
+MIIBTzCB9qADAgECAhQM0/6g6XLaGYF+w6tWQ12hEQBKETAKBggqhkjOPQQDAjAU
+MRIwEAYDVQQDDAl0ZXN0IHJvb3QwHhcNMjAwMTAxMDAwMDAwWhcNMjEwMTAxMDAw
+MDAwWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjOPQMB
+BwNCAAQXxH4rAnOWmFj72+yl5n4i9HcxTRHhcQT4Wbgqz3CNqtsHrl8wQADzX9CW
+NR/cYqueLAHXl8OMdExrMha0g5cAoyYwJDAUBgNVHREEDTALgglsb2NhbGhvc3Qw
+DAYDVR0TAQH/BAIwADAKBggqhkjOPQQDAgNIADBFAiEApRLcmq9VERCx5aGDBY4S
+Vwmug5+MQ+sJIX1MguFaCZoCIGWR9WJijEW/QqwTZVQTALoIjg1v/7SaAhemnO22
+LWvr
+-----END CERTIFICATE-----
+"#
+const early: str = r#"-----BEGIN CERTIFICATE-----
+MIIBUjCB+qADAgECAhRHx/yzTQaXis85GaHRxzm8EvvNxDAKBggqhkjOPQQDAjAU
+MRIwEAYDVQQDDAl0ZXN0IHJvb3QwIhgPMjExOTAxMDEwMDAwMDBaGA8yMTIwMDEw
+MTAwMDAwMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZI
+zj0DAQcDQgAEF8R+KwJzlphY+9vspeZ+IvR3MU0R4XEE+Fm4Ks9wjarbB65fMEAA
+81/QljUf3GKrniwB15fDjHRMazIWtIOXAKMmMCQwFAYDVR0RBA0wC4IJbG9jYWxo
+b3N0MAwGA1UdEwEB/wQCMAAwCgYIKoZIzj0EAwIDRwAwRAIgNDvNNll4q6wmq9zX
++M5H3SH/YPZYHJ94JTX0zPNktRYCIEDLmqWMWqvKR4icZX2re3P+7R6rPLcZPfCc
+CbtaC/S3
+-----END CERTIFICATE-----
+"#
+const its_key: str = r#"-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg4jEx3FQxV0hUU9I3
+3jLwz0w7ObndvPVGLuUb46JkQIahRANCAAQXxH4rAnOWmFj72+yl5n4i9HcxTRHh
+cQT4Wbgqz3CNqtsHrl8wQADzX9CWNR/cYqueLAHXl8OMdExrMha0g5cA
+-----END PRIVATE KEY-----
+"#
+
+type both = linear struct { trust: trust, identity: identity, client: session, server: session }
+
+fn meet(trusted: str, chain: str, name: str, asks: slice[string], speaks: slice[string]) -> both fails setup_err needs { alloc } {
+    var t = try new_trust(bytes(trusted), asks)
+    var i = new_identity(bytes(chain), bytes(its_key), speaks) catch e {
+        close_trust(move t)
+        fail e
+    }
+    var c = client(t, name) catch e {
+        close_trust(move t)
+        close_identity(move i)
+        fail e
+    }
+    var s = server(i) catch e {
+        close_trust(move t)
+        close_identity(move i)
+        close_session(move c)
+        fail e
+    }
+    both(trust: move t, identity: move i, client: move c, server: move s)
+}
+
+fn met(trusted: str, chain: str, name: str, asks: slice[string], speaks: slice[string]) -> both needs { alloc } {
+    while true {
+        match catch meet(trusted, chain, name, asks, speaks) {
+            ok(b) => { return move b },
+            err(e) => { assert "{e}" == "" },
+        }
+    }
+}
+
+fn says(s: mut session, data: slice[u8]) -> bool needs { alloc }
+    requires is_open(s)
+{
+    match catch put(mut s, data) { ok(_) => true, err(_) => false }
+}
+
+fn part_ways(b: move both) needs {} {
+    let both(t, i, c, s) = move b
+    // Sessions that are there keep what they share.
+    close_trust(move t)
+    close_identity(move i)
+    close_session(move c)
+    close_session(move s)
+}
+
+// Carries what one wrote to the other, so many bytes at a time, and gives all that it understands, or how it ended.
+type heard = struct { said: vec[u8], how: result[step, tls_err] }
+
+fn carry(from: mut session, to: mut session, size: i64) -> heard needs { io.clock, io.rand, alloc } {
+    let all_of = copy written(from)
+    sent(mut from)
+    var at = 0
+    var said: vec[u8] = []
+    var how = catch next(mut to)
+    while true {
+        match how {
+            ok(part) => append(mut said, received(to)),
+            ok(more) => {
+                if at == len(all_of) { break }
+                let end = min(at + size, len(all_of))
+                give(mut to, all_of[at..end])
+                at = end
+            },
+            ok(ready) => { },
+            ok(over) => break,
+            err(_) => break,
+        }
+        how = catch next(mut to)
+    }
+    heard(said: move said, how: how)
+}
+
+type ends = struct { client: result[step, tls_err], server: result[step, tls_err] }
+
+// Lets the two talk until neither has more to say.
+fn talk(b: mut both, size: i64) -> ends needs { io.clock, io.rand, alloc } {
+    _ = catch next(mut b.client)
+    while true {
+        let there = carry(mut b.client, mut b.server, size)
+        let back = carry(mut b.server, mut b.client, size)
+        if len(written(b.client)) == 0 { return ends(client: back.how, server: there.how) }
+    }
+}
+
+test "two sides agree and talk, however the bytes are cut" {
+    let long = array.filled[u8, 100000]('x')
+    for size in [1, 100, 1 << 20] {
+        var b = met(root, good, "localhost", ["h2", "http/1.1"], ["http/1.1"])
+        defer part_ways(move b)
+        let how = talk(mut b, size)
+        assert how.client == ok(more) and how.server == ok(more) and is_open(b.client) and is_open(b.server)
+        assert protocol(b.client) == "http/1.1" and protocol(b.server) == "http/1.1"
+        assert says(mut b.client, long) and carry(mut b.client, mut b.server, size).said == copy long[0..len(long)]
+        assert says(mut b.server, bytes("hello"))
+        end(mut b.server)
+        let last = carry(mut b.server, mut b.client, size)
+        assert last.said == bytes("hello") and last.how == ok(over)
+        // The other direction is still open.
+        assert says(mut b.client, bytes("bye")) and carry(mut b.client, mut b.server, size).said == bytes("bye")
+    }
+}
+
+test "sessions on many threads at once" {
+    await par for _ in 0..16 {
+        var b = met(root, good, "localhost", [], [])
+        defer part_ways(move b)
+        _ = talk(mut b, 1 << 20)
+        assert says(mut b.client, bytes("hello")) and carry(mut b.client, mut b.server, 1000).said == bytes("hello")
+    }
+}
+
+type refused = struct { trusted: string, chain: string, name: string, why: tls_err }
+
+test "a certificate that does not hold is refused, and the server hears nothing before the pause is over" {
+    let all_of = [
+        refused(trusted: copy root, chain: copy good, name: "example.org", why: wrong_name),
+        refused(trusted: copy other_root, chain: copy good, name: "localhost", why: unknown_root),
+        refused(trusted: copy root, chain: copy old, name: "localhost", why: expired),
+        refused(trusted: copy root, chain: copy early, name: "localhost", why: not_yet_valid),
+    ]
+    for r in all_of {
+        var b = met(r.trusted, r.chain, r.name, [], [])
+        defer part_ways(move b)
+        let how = talk(mut b, 1 << 20)
+        assert how.client == err(r.why) and (catch next(mut b.client)) == err(r.why)
+        assert how.server == ok(more) and not is_open(b.client) and not is_open(b.server)
+        end(mut b.client)
+        let nanos = wave_tls_pause(b.client.state)
+        assert nanos > 9_000_000_000 and nanos <= 30_000_000_000 and len(written(b.client)) == 0
+    }
+}
+
+test "an end that nobody announced is a failure" {
+    var b = met(root, good, "localhost", [], [])
+    defer part_ways(move b)
+    _ = talk(mut b, 1 << 20)
+    give(mut b.client, [])
+    assert (catch next(mut b.client)) == err(cut_short)
+    assert not is_open(b.client)
+}
+
+test "what was changed on the way is not taken, and asks for a pause" {
+    var b = met(root, good, "localhost", [], [])
+    defer part_ways(move b)
+    _ = talk(mut b, 1 << 20)
+    assert says(mut b.server, bytes("hello"))
+    var record = copy written(b.server)
+    record[len(record) - 1] ^= 1
+    give(mut b.client, record)
+    assert (catch next(mut b.client)) == err(broken) and wave_tls_pause(b.client.state) > 9_000_000_000 and len(received(b.client)) == 0
+}
+
+test "what is no TLS" {
+    var b = met(root, good, "localhost", [], [])
+    defer part_ways(move b)
+    give(mut b.server, bytes("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+    assert (catch next(mut b.server)) == err(broken)
+}
+
+fn why(trusted: str, chain: str, key: str, name: str, speaks: slice[string]) -> option[setup_err] needs { alloc } {
+    var i = new_identity(bytes(chain), bytes(key), speaks) catch e { return some(e) }
+    close_identity(move i)
+    var t = new_trust(bytes(trusted), speaks) catch e { return some(e) }
+    defer close_trust(move t)
+    var c = client(t, name) catch e { return some(e) }
+    close_session(move c)
+    none
+}
+
+test "what cannot be used is told by name" {
+    assert why(root, good, its_key, "localhost", ["h2"]) == none
+    assert why("", good, its_key, "localhost", []) == some(no_roots)
+    assert why(root, its_key, its_key, "localhost", []) == some(bad_chain)
+    assert why(root, good, good, "localhost", []) == some(bad_key)
+    assert why(root, root, its_key, "localhost", []) == some(not_its_key)
+    assert why(root, good, its_key, "localhost", [""]) == some(bad_protocol)
+    for name in ["", "127.0.0.1", "[::1]", "a..b", "localhost.", "a b", "\u{e4}.de"] { assert why(root, good, its_key, name, []) == some(bad_name) }
 }

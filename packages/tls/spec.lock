@@ -1,0 +1,146 @@
+What this package promises to others. `wave accept` writes it, and `wave check` compares.
+
+tls.client
+    is fn(t: tls.trust, name: str) -> tls.session
+    fails tls.setup_err
+    needs alloc
+    needs C, for which the package answers
+
+tls.close_identity
+    is fn(i: move tls.identity) -> unit
+    needs C, for which the package answers
+
+tls.close_session
+    is fn(s: move tls.session) -> unit
+    needs C, for which the package answers
+
+tls.close_trust
+    is fn(t: move tls.trust) -> unit
+    needs C, for which the package answers
+
+tls.end
+    is fn(s: mut tls.session) -> unit
+    needs io.clock
+    needs alloc
+    needs C, for which the package answers
+    ensures changes s
+
+tls.give
+    is fn(s: mut tls.session, part: slice[u8]) -> unit
+    needs alloc
+    ensures changes s
+
+tls.identity
+    is linear linear type with private fields
+    stays out of isolates
+
+tls.is_open
+    is fn(s: tls.session) -> bool
+
+tls.new_identity
+    is fn(chain: slice[u8], key: slice[u8], protocols: slice[string]) -> tls.identity
+    fails tls.setup_err
+    needs alloc
+    needs C, for which the package answers
+
+tls.new_trust
+    is fn(roots: slice[u8], protocols: slice[string]) -> tls.trust
+    fails tls.setup_err
+    needs alloc
+    needs C, for which the package answers
+
+tls.next
+    is fn(s: mut tls.session) -> tls.step
+    fails tls.tls_err
+    needs io.clock
+    needs io.rand
+    needs alloc
+    needs C, for which the package answers
+    ensures changes s
+
+tls.pause
+    is fn(s: tls.session) -> clock.duration
+    needs io.clock
+    needs C, for which the package answers
+
+tls.protocol
+    is fn(s: tls.session) -> ref str from s
+
+tls.put
+    is fn(s: mut tls.session, data: slice[u8]) -> unit
+    fails tls.tls_err
+    needs alloc
+    needs C, for which the package answers
+    requires is_open(s)  # 074ca535e68aabb7
+    ensures changes s
+
+tls.received
+    is fn(s: tls.session) -> ref slice[u8] from s
+
+tls.sent
+    is fn(s: mut tls.session) -> unit
+    ensures changes s
+
+tls.server
+    is fn(i: tls.identity) -> tls.session
+    fails tls.setup_err
+    needs alloc
+    needs C, for which the package answers
+
+tls.session
+    is linear linear type with private fields
+    stays out of isolates
+
+tls.setup_err
+    is copy copy type
+    is variant no_roots()
+    is variant bad_chain()
+    is variant bad_key()
+    is variant not_its_key()
+    is variant bad_protocol()
+    is variant bad_name()
+    is variant no_memory()
+    derives eq
+    derives show
+
+tls.show for tls_err
+    is implemented
+
+tls.step
+    is copy copy type
+    is variant more()
+    is variant ready()
+    is variant part()
+    is variant over()
+    derives eq
+    derives show
+
+tls.system_roots
+    is fn() -> vec[u8]
+    fails fs_err
+    needs suspend
+    needs io.fs.read
+    needs io.env
+    needs alloc
+
+tls.tls_err
+    is copy copy type
+    is variant wrong_name()
+    is variant unknown_root()
+    is variant expired()
+    is variant not_yet_valid()
+    is variant bad_certificate()
+    is variant nothing_shared()
+    is variant told(i64)
+    is variant broken()
+    is variant cut_short()
+    is variant no_memory()
+    is variant ours()
+    derives eq
+
+tls.trust
+    is linear linear type with private fields
+    stays out of isolates
+
+tls.written
+    is fn(s: tls.session) -> ref slice[u8] from s

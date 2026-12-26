@@ -1,0 +1,149 @@
+// The package `tls` over real connections, and in one program with the OpenSSL of the system. `tls.py` asks it.
+//
+//     talks client PORT NAME ROOTS PROTOCOLS    sends a line, reads as much, and ends
+//     talks server CHAIN KEY PROTOCOLS COUNT    sends back what it reads, to so many one after the other
+//     talks beside LIBRARY ROOTS CHAIN KEY VERSION    both ways with that OpenSSL
+import fs
+import net
+import term
+import tls
+
+type beside = linear extern struct {}
+
+extern "c" fn beside_open(library: cstr, chain: cstr, key: cstr, version: c_int) -> option[cptr[beside]] needs { ffi }
+extern "c" fn beside_close(b: move cptr[beside]) needs { ffi }
+extern "c" fn beside_give(b: cptr[beside], from: slice[u8], size: c_size) needs { ffi }
+    requires i64(size) <= len(from)
+extern "c" fn beside_next(b: cptr[beside], to: mut slice[u8], room: c_size) -> i64 needs { ffi }
+    requires i64(room) <= len(to)
+extern "c" fn beside_is_done(b: cptr[beside]) -> c_int needs { ffi }
+
+fn read(path: str) -> vec[u8] fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read(mut f, 1 << 20)
+}
+
+fn protocols(text: str) -> vec[string] needs { alloc } {
+    var out: vec[string] = []
+    for p in split(text, ",") { if p != "" { push(mut out, copy p) } }
+    out
+}
+
+// Talks until one of the two ends it, and gives what was read. A client says `line` first and ends once it has as much back, and
+// a server, which has none, sends back what comes.
+fn talk(c: mut net.conn, s: mut tls.session, line: str) -> string fails tls_err | net_err needs { suspend, io.clock, io.rand, alloc } {
+    var got: vec[u8] = []
+    while true {
+        let found = catch tls.next(mut s)
+        try await net.write(mut c, tls.written(s))
+        tls.sent(mut s)
+        match found {
+            ok(more) => tls.give(mut s, try await net.read(mut c, 16384)),
+            ok(ready) => { if line != "" { try tls.put(mut s, bytes(line)) } },
+            ok(part) => {
+                let new = copy tls.received(s)
+                append(mut got, new)
+                if line == "" { try tls.put(mut s, new) }
+                if line != "" and len(got) >= len(line) { break }
+            },
+            ok(over) => break,
+            err(e) => { fail e },
+        }
+    }
+    tls.end(mut s)
+    try await net.write(mut c, tls.written(s))
+    unwrap_or(string.from_bytes(got), "no text")
+}
+
+fn told(c: mut net.conn, s: mut tls.session, line: str) needs { suspend, io.clock, io.rand, io.term, alloc } {
+    match catch await talk(mut c, mut s, line) {
+        ok(got) => term.print("ok <{tls.protocol(s)}> {trim(got)}"),
+        err(e) => {
+            term.print("err {e}")
+            // The pause is left out, and then `end` has nothing to say where one is due.
+            tls.end(mut s)
+            await net.write(mut c, tls.written(s)) catch _ { }
+        },
+    }
+}
+
+fn is_client(port: str, name: str, roots: str, speaks: str) fails fs_err | net_err | tls.setup_err needs { suspend, io.fs.read, io.env, io.net.connect, io.clock, io.rand, io.term, alloc } {
+    let pem = if roots == "system" { try await tls.system_roots() } else { try await read(roots) }
+    var t = try tls.new_trust(pem, protocols(speaks))
+    defer tls.close_trust(move t)
+    var s = try tls.client(t, name)
+    defer tls.close_session(move s)
+    var c = try await net.connect("127.0.0.1:{port}")
+    defer await net.close(move c)
+    await told(mut c, mut s, "a line of text\n")
+}
+
+fn is_server(chain: str, key: str, speaks: str, count: i64) fails fs_err | net_err | tls.setup_err needs { suspend, io.fs.read, io.net.listen, io.clock, io.rand, io.term, alloc } {
+    var i = try tls.new_identity(try await read(chain), try await read(key), protocols(speaks))
+    defer tls.close_identity(move i)
+    var l = try await net.listen("127.0.0.1:0")
+    defer await net.close(move l)
+    term.print("port {net.port(l)}")
+    for _ in 0..count {
+        var c = try await net.accept(mut l)
+        defer await net.close(move c)
+        var s = try tls.server(i)
+        defer tls.close_session(move s)
+        await told(mut c, mut s, "")
+    }
+}
+
+// Carries the bytes between the two for as long as there are any, and gives what ours has read.
+fn carry(s: mut tls.session, b: cptr[beside], line: str) -> string fails tls_err needs { ffi, io.clock, io.rand, alloc } {
+    var room = array.filled[u8, 65536](0)
+    var got = ""
+    while true {
+        var goes_on = true
+        while goes_on {
+            match try tls.next(mut s) {
+                ready => { if line != "" { try tls.put(mut s, bytes(line)) } },
+                part => {
+                    let text = unwrap_or(string.from_bytes(tls.received(s)), "no text")
+                    if line == "" { try tls.put(mut s, bytes(text)) }
+                    append(mut got, text)
+                },
+                more | over => { goes_on = false },
+            }
+        }
+        if len(tls.written(s)) > 0 { beside_give(b, tls.written(s), c_size(len(tls.written(s)))) }
+        tls.sent(mut s)
+        let n = beside_next(b, mut room, c_size(len(room)))
+        if n < 0 { return "OpenSSL failed" }
+        if n == 0 { return move got }
+        tls.give(mut s, room[0..n])
+    }
+}
+
+fn is_beside(library: str, roots: str, chain: str, key: str, version: i64) fails fs_err | tls.setup_err | tls_err needs { suspend, ffi, io.fs.read, io.clock, io.rand, io.term, alloc } {
+    var t = try tls.new_trust(try await read(roots), [])
+    defer tls.close_trust(move t)
+    var i = try tls.new_identity(try await read(chain), try await read(key), [])
+    defer tls.close_identity(move i)
+    for ours_asks in [true, false] {
+        match beside_open(copy library, if ours_asks { copy chain } else { "" }, copy key, c_int(version)) {
+            some(b) => {
+                defer beside_close(move b)
+                var s = if ours_asks { try tls.client(t, "localhost") } else { try tls.server(i) }
+                defer tls.close_session(move s)
+                let got = try carry(mut s, b, if ours_asks { "hello" } else { "" })
+                term.print("{if ours_asks { "client" } else { "server" }} {got} {beside_is_done(b) == 1}")
+            },
+            none => term.print("no OpenSSL in {library}"),
+        }
+    }
+}
+
+pub fn main(args: vec[string]) needs { suspend, ffi, io.fs.read, io.env, io.net, io.clock, io.rand, io.term, alloc } {
+    match copy args[1] {
+        "client" => await is_client(args[2], args[3], args[4], args[5]) catch e { term.print("no session: {e}") },
+        "server" => await is_server(args[2], args[3], args[4], unwrap_or(parse_i64(args[5]), 1)) catch e { term.print("no session: {e}") },
+        "beside" => await is_beside(args[2], args[3], args[4], args[5], unwrap_or(parse_i64(args[6]), 0)) catch e { term.print("no session: {e}") },
+        _ => term.print("client, server or beside"),
+    }
+}

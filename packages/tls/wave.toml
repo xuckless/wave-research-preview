@@ -2,9 +2,11 @@
 name = "tls"
 version = "0.1.0"
 toolchain = "0.3"
-needs = ["ffi"]
+needs = ["alloc", "ffi", "io.clock", "io.env", "io.fs.read", "io.rand", "suspend"]
 
 [c]
 library = "tls"
 headers = ["between.h"]
 sources = ["between.c", "made/*.c", "made/*.S"]
+vouches = true
+threads = true

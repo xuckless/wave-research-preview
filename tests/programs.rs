@@ -2096,10 +2096,14 @@ fn brotli_reads_and_writes_what_its_tool_does() {
     assert!(ok, "{text}");
 }
 
-/// The C of TLS is taken as it is, compiled and linked, and starts.
+/// The package `tls`, against `openssl` as client and server, and in one program with the OpenSSL of the system.
 #[test]
-fn tls_is_built_and_starts() {
-    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("ci").current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/packages/tls")));
+fn tls_talks_with_openssl() {
+    for folder in ["packages/tls", "tests/tls"] {
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("ci").current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(folder)));
+        assert!(ok, "{text}");
+    }
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tls/tls.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
     assert!(ok, "{text}");
 }
 

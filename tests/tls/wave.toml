@@ -1,0 +1,14 @@
+[package]
+name = "talks"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["alloc", "ffi", "suspend", "io.clock", "io.env", "io.fs.read", "io.net", "io.rand", "io.term"]
+trust = ["tls"]
+
+[deps]
+tls = { path = "../../packages/tls", needs = ["alloc", "io.clock", "io.env", "io.fs.read", "io.rand", "suspend"] }
+
+[c]
+library = "beside"
+headers = ["beside.h"]
+sources = ["beside.c"]
