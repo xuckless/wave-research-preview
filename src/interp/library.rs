@@ -758,7 +758,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
                 if away {
                     cx.start()?;
                 }
-                let out = cx.isolate(most as usize, index_of(&args[1]), &args[2])?;
+                let out = cx.isolate(most as usize, index_of(&args[1]), &args[2], crate::check::isolates(e).is_some_and(|work| work.ty.waits()))?;
                 if away {
                     cx.turn()?;
                 }

@@ -50,7 +50,12 @@ struct wave_isolate {
   char **foreign;            // what C gave, and nobody else would free
   int64_t due;               // the moment when it has to end
   uint32_t why;              // it ended, as the variant of `isolate.ended`
-  jmp_buf back;
+  jmp_buf *back;
+#ifdef WAVE_STAYS
+  struct wave_stay *stay;    // if its work waits, see stay.h
+  uint8_t *first;            // the end of the piece that its heap begins with, of which so much is `left`
+  uint32_t left;
+#endif
 };
 enum { TOO_MUCH = 1, TOO_LATE, NO_PLACE };
 /// The innermost one whose memory is there. While its result is copied, nobody works in it any more.
@@ -309,6 +314,25 @@ static void wave_shelves_begin(void) {
 #ifdef WAVE_ISOLATES
 // ---- the shelves of an isolate
 
+#ifdef WAVE_STAYS
+/// Many that wait hold little, so their heap begins with less than a slab.
+enum { FIRST = 1024 };
+static void *wave_get_large(size_t bytes);
+/// A block out of that, or null if it has no room for one.
+static void *wave_first_piece(uint32_t size) {
+  wave_isolate *i = wave_in;
+  if (!i->first) {
+    uint8_t *p = wave_get_large(FIRST);
+    if (!p) return NULL;
+    i->first = p + FIRST, i->left = FIRST;
+  }
+  uint32_t left = size % 16 ? i->left : i->left / 16 * 16;
+  if (left < size) return NULL;
+  i->left = left - size;
+  return i->first - left;
+}
+#endif
+
 /// No shelf there is ever full, since nobody else wants the blocks.
 enum { ENDLESS = UINT32_MAX };
 
@@ -316,6 +340,12 @@ enum { ENDLESS = UINT32_MAX };
 static void *wave_isolate_fill(int c) {
   uint32_t size = wave_class_size(c);
   wave_slab *s = wave_in->slabs;
+#ifdef WAVE_STAYS
+  if (!s && wave_in->stay) {
+    void *p = wave_first_piece(size);
+    if (p) return p;
+  }
+#endif
   // Its blocks are of all sizes, and what holds a multiple of 16 lies on one.
   uint32_t left = !s ? 0 : size % 16 ? s->untouched : s->untouched / 16 * 16;
   if (left < size) {
@@ -490,8 +520,15 @@ static void *wave_get_less(void *p, size_t old, size_t bytes) {
 #endif
 
 #ifdef WAVE_ISOLATES
+#ifdef WAVE_STAYS
+static bool wave_stay_ends(struct wave_stay *s);
+static void wave_stay_empty(struct wave_stay *s);
+#endif
 /// Gives back all that it holds. Nobody works in it any more.
 static void wave_isolate_empty(wave_isolate *i) {
+#ifdef WAVE_STAYS
+  if (i->stay) wave_stay_empty(i->stay);
+#endif
   wave_repay(i->outer, i->used);
   wave_slabs_free(i->slabs);
   for (wave_held *h = i->held.next, *next; h != &i->held; h = next) next = h->next, wave_held_free(h);
@@ -499,7 +536,12 @@ static void wave_isolate_empty(wave_isolate *i) {
 }
 /// After a trap: from here to the end of its call, and nothing in between is looked at again.
 COLD static void wave_isolate_ends(void) {
+#ifdef WAVE_STAYS
+  bool stops = wave_in->stay && wave_stay_ends(wave_in->stay);
+  for (; wave_opened != wave_in && !(stops && wave_opened->stay); wave_opened = wave_opened->outer) wave_isolate_empty(wave_opened);
+#else
   for (; wave_opened != wave_in; wave_opened = wave_opened->outer) wave_isolate_empty(wave_opened);
-  _longjmp(wave_in->back, 1);
+#endif
+  _longjmp(*wave_in->back, 1);
 }
 #endif
