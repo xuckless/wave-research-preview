@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Attacks examples/http.wave over real sockets on 127.0.0.1, compiled with the sanitizers or interpreted.
+"""Attacks examples/server.wave over real sockets on 127.0.0.1, compiled with the sanitizers or interpreted.
 What it has to answer comes from `answers` below, which reads requests in a way of its own.
 
-    python3 tests/http.py [WAY [SEED]]    half a minute, after `cargo build`. WAY is machines, threads or run
+    python3 tests/http/attacks.py [WAY [SEED]]    half a minute, after `cargo build`. WAY is machines, threads or run
 
 One way at a time, since each opens about 1,300 connections, and after a few thousand quick ones macOS takes no new ones
 for some seconds, whoever asks.
 """
 import os, random, re, resource, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path += [os.path.join(ROOT, "tools"), os.path.join(ROOT, "tests")]
+import cache
 from net import dial
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.append(os.path.join(ROOT, "tools"))
-import cache
-
 WAVE = os.path.join(ROOT, "target", "debug", "wave")
-PROGRAM = os.path.join(ROOT, "examples", "http.wave")
+PROGRAM = os.path.join(ROOT, "examples", "server.wave")
 LINE, HEAD, HEADERS, BODY = 8000, 32_000, 100, 100_000
 AT_ONCE = 32
 PATIENCE = 40
