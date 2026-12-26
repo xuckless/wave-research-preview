@@ -3,12 +3,15 @@
 use crate::CLANG;
 use crate::cache::{self, From, Unit};
 use crate::crew;
+use crate::library;
+use crate::record;
 use crate::diag::Diag;
 use crate::settings::{C, Refused};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;
+use std::time::SystemTime;
 
 /// Where C finds the headers of its folder: before those of the system, which may have others of the same library. None of them
 /// takes the place of a `<string.h>`, see `HIDES`.
@@ -52,60 +55,107 @@ pub const KINDS: &[(&str, &str, &str)] = &[(".c", "c", "cpp-output"), (".S", "as
 /// Assembly that says nothing of the stack would else let code run on it, in the whole program.
 const STACK: &str = "-Wa,--noexecstack";
 
-/// Compiles the C of every package in the empty folder `dir`, and gives the objects.
+/// The C of a package once it is compiled.
+struct Made {
+    /// One object that has all of it.
+    object: String,
+    traits: Traits,
+}
+
+/// What others have to know of an object without reading it.
+#[derive(Default, Debug, PartialEq)]
+pub struct Traits {
+    /// What it has under a name that others can use, as C calls it.
+    pub shows: Vec<String>,
+    /// What it looks for, and the number of the first source that does.
+    pub wants: Vec<(usize, String)>,
+}
+
+/// Compiles the C of every package in the empty folder `dir`, and gives an object of each.
 pub fn all(c: &[&C], dir: &str, flags: &[&str], checks: &[&str]) -> std::io::Result<Result<Vec<String>, Refused>> {
     let mut objects: Vec<String> = Vec::new();
     let mut taken: HashMap<String, &C> = HashMap::new();
     for (i, c) in c.iter().enumerate().filter(|(_, c)| !c.sources.is_empty()) {
         let own = format!("{dir}/{i}");
         std::fs::create_dir(&own)?;
-        let made = match compile(c, &own, flags, checks)? {
+        // Sanitizers bring names of their own on some systems, the same into every object, so they are not looked at.
+        let plain = match compile(c, &own, flags, "plain", true)? {
             Ok(made) => made,
             Err(refused) => return Ok(Err(refused)),
         };
-        // Sanitizers bring names of their own on some systems, the same into every object.
-        let plain = (0..c.sources.len()).map(|k| std::fs::read(format!("{own}/{k}.plain.o"))).collect::<std::io::Result<Vec<_>>>()?;
-        for name in plain.iter().filter_map(|o| shown(o)).flatten() {
+        std::fs::write(format!("{own}/{WANTS}"), plain.traits.wants.iter().map(|(k, name)| format!("{k} {name}\n")).collect::<String>())?;
+        for name in plain.traits.shows {
             // Twice in one package, the linker says it.
             if let Some(other) = taken.insert(name.clone(), c).filter(|other| !std::ptr::eq(*other, *c)) {
                 return Ok(Err(c.refused(Diag::new("E0810", c.at, format!("the C of `{}` and that of `{}` both have something called `{name}`, and C has a single space of names", c.library, other.library)))));
             }
         }
-        objects.extend(made);
+        if checks.is_empty() {
+            objects.push(plain.object);
+            continue;
+        }
+        match compile(c, &own, &[flags, checks].concat(), "checked", false)? {
+            Ok(made) => objects.push(made.object),
+            Err(refused) => return Ok(Err(refused)),
+        }
     }
     Ok(Ok(objects))
 }
 
-/// Compiles them in the empty folder `dir`, and gives the objects.
-fn compile(c: &C, dir: &str, flags: &[&str], checks: &[&str]) -> std::io::Result<Result<Vec<String>, Refused>> {
-    let made = |flags: &[&str], end| Ok::<_, std::io::Error>(objects(c, dir, flags, end)?.map_err(|(i, why)| refused(c, i, &why)));
-    let plain = match made(flags, "plain")? {
-        Ok(plain) => plain,
-        Err(refused) => return Ok(Err(refused)),
-    };
-    // What sanitizers put into an object runs early too, so the one without them is looked at.
-    for (i, object) in plain.iter().enumerate() {
-        if let Some(what) = unfit(&std::fs::read(object)?) {
-            return Ok(Err(refused(c, i, what)));
-        }
-    }
-    if checks.is_empty() { Ok(Ok(plain)) } else { made(&[flags, checks].concat(), "checked") }
-}
-
-fn refused(c: &C, i: usize, why: &str) -> Refused {
-    c.refused(Diag::new("E0810", c.sources[i].1, format!("`{}` {why}", c.sources[i].0)))
-}
-
-/// The objects of all sources, whose names end in `end`, or what is wrong with the first that Clang refuses or that reads
-/// what it may not. All that a source includes is put in first. Then the text says everything that its object depends on,
-/// also where a new header hides another one.
-fn objects(c: &C, dir: &str, flags: &[&str], end: &str) -> std::io::Result<Result<Vec<String>, (usize, String)>> {
+/// Compiles all sources into one object called `end`, or takes that of an earlier build. What sanitizers put into an object runs
+/// early too, so only one without them is `searched`.
+fn compile(c: &C, dir: &str, flags: &[&str], end: &str, searched: bool) -> std::io::Result<Result<Made, Refused>> {
     let dir = Path::new(dir).canonicalize()?.display().to_string();
     let own = |language: &'static str| CLANG.iter().filter(|a| !["-", "-lm"].contains(a)).map(move |a| if *a == "c" { language } else { a }).chain(flags.iter().copied()).chain(FINDS.iter().copied()).chain([STACK]);
     let kinds: Vec<_> = c.sources.iter().map(|s| KINDS.iter().find(|k| s.0.ends_with(k.0)).expect("settings take no other")).collect();
+    let mut used = kinds.clone();
+    used.sort();
+    used.dedup();
+    let way = |language| own(language).chain(["-"]).map(String::from).collect();
+    let asked = record::Asked { folder: &c.folder, sources: c.sources.iter().map(|s| s.0.as_str()).collect(), reads: used.iter().map(|k| way(k.1)).collect(), compiles: used.iter().map(|k| way(k.2)).collect() };
+    let (place, object) = (asked.place(), format!("{dir}/{end}.o"));
+    if let Some((known, traits)) = place.as_ref().and_then(|p| asked.holds(p)) {
+        std::fs::write(&object, known)?;
+        return Ok(Ok(Made { object, traits }));
+    }
+    let then = SystemTime::now();
+    let refused = |i: usize, why: &str| c.refused(Diag::new("E0810", c.sources[i].1, format!("`{}` {why}", c.sources[i].0)));
+    let (units, edges) = match included(c, &dir, end, &kinds, own)? {
+        Ok(read) => read,
+        Err((i, why)) => return Ok(Err(refused(i, &why))),
+    };
+    let objects = match cache::objects(&dir, &units)? {
+        Ok(objects) => objects,
+        Err(i) => return Ok(Err(refused(i, REFUSED))),
+    };
+    let mut traits = Traits::default();
+    for (i, path) in objects.iter().enumerate() {
+        let bytes = std::fs::read(path)?;
+        if let Some(what) = unfit(&bytes).filter(|_| searched) {
+            return Ok(Err(refused(i, what)));
+        }
+        traits.shows.extend(shown(&bytes).unwrap_or_default());
+        traits.wants.extend(named(&bytes, Has::Wants).unwrap_or_default().into_iter().map(|n| (i, n)));
+    }
+    let mut met: HashSet<String> = traits.shows.iter().cloned().collect();
+    traits.wants.retain(|(_, name)| met.insert(name.clone()));
+    if library::joined(&objects, &object)?.is_some() {
+        return Ok(Err(c.refused(Diag::new("E0810", c.at, format!("the files of `{}` do not go together, for what the linker says above", c.library)))));
+    }
+    if let (Some(place), Some(edges), false) = (place, edges, units.iter().any(Unit::reads)) {
+        asked.keep(&place, then, &edges, &std::fs::read(&object)?, &traits);
+    }
+    Ok(Ok(Made { object, traits }))
+}
+
+/// What a compiler needs of all sources, and who includes whom, if that can be told. Or what is wrong with the first that Clang
+/// refuses or that reads what it may not. All that a source includes is put in first. Then the text says everything that its
+/// object depends on, also where a new header hides another one.
+type Included = (Vec<Unit>, Option<HashSet<record::Edge>>);
+fn included<'a, F: Iterator<Item = &'a str>>(c: &C, dir: &str, end: &str, kinds: &[&(&str, &'static str, &'static str)], own: impl Fn(&'static str) -> F + Sync) -> std::io::Result<Result<Included, (usize, String)>> {
     let rule = |i: usize| format!("{dir}/{i}.{end}.d");
     let read = crew::all(c.sources.len(), || (), |(), i| Command::new("clang").current_dir(&c.folder).args(own(kinds[i].1)).args(["-E", "-MMD", "-MF", &rule(i)]).arg(format!("./{}", c.sources[i].0)).output());
-    let mut units = Vec::new();
+    let (mut units, mut edges) = (Vec::new(), Some(HashSet::new()));
     for (i, read) in read.into_iter().enumerate() {
         let read = read?;
         if !read.status.success() {
@@ -118,11 +168,17 @@ fn objects(c: &C, dir: &str, flags: &[&str], end: &str) -> std::io::Result<Resul
         if let Some(file) = outside(&c.folder, &std::fs::read_to_string(rule(i))?, entered) {
             return Ok(Err((i, format!("includes `{file}`, which is outside of the folder of `wave.toml`"))));
         }
+        edges = edges.zip(record::edges(&c.sources[i].0, &text)).map(|(mut all, more)| {
+            all.extend(more);
+            all
+        });
         units.push(Unit { name: format!("{i}.{end}"), text: read.stdout, from: From::Folder(c.folder.clone()), flags: own(kinds[i].2).chain(["-"]).map(String::from).collect() });
     }
-    Ok(cache::objects(&dir, &units)?.map_err(|i| (i, REFUSED.into())))
+    Ok(Ok((units, edges)))
 }
 
+/// The file beside the object of a package that says what it looks for, for whoever has to explain what a linker missed.
+const WANTS: &str = "wants";
 const REFUSED: &str = "is refused by Clang, for what it says above";
 
 /// What Clang from Apple reads by itself, and names with what the C asked for.
@@ -175,10 +231,13 @@ fn number(object: &[u8], at: u64, bytes: u64) -> Option<u64> {
     Some(part.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b)))
 }
 
-/// The source of `c` that uses `name` of C without having it, by the objects that `all` left in `dir`.
+/// The source of `c` that uses `name` of C without having it, by what `all` left in `dir`.
 pub fn user<'a>(c: &[&'a C], dir: &str, name: &str) -> Option<(&'a C, usize)> {
-    let uses = |i: usize, k: usize| std::fs::read(format!("{dir}/{i}/{k}.plain.o")).ok().and_then(|o| named(&o, Has::Wants)).is_some_and(|all| all.iter().any(|n| n == name));
-    c.iter().enumerate().flat_map(|(i, c)| (0..c.sources.len()).map(move |k| (i, *c, k))).find(|&(i, _, k)| uses(i, k)).map(|(_, c, k)| (c, k))
+    c.iter().enumerate().find_map(|(i, c)| {
+        let wants = std::fs::read_to_string(format!("{dir}/{i}/{WANTS}")).ok()?;
+        let line = wants.lines().find_map(|l| l.split_once(' ').filter(|w| w.1 == name))?;
+        Some((*c, line.0.parse().ok()?))
+    })
 }
 
 /// What becomes of a name in an object.

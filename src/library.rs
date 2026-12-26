@@ -46,6 +46,15 @@ fn first_of(tools: &[&str], args: &[&str]) -> Result<Option<String>> {
     Err(Error::other(format!("there is no {} on this system, which a library needs", tools.join(" and no "))))
 }
 
+const JOIN: &[&str] = &["-r", "-nostdlib"];
+/// Apple's linker would else keep to itself what is hidden, from the program too.
+const HIDDEN_STAY: &[&str] = if cfg!(target_os = "macos") { &["-Wl,-keep_private_externs"] } else { &[] };
+
+/// Makes one object of several, with all their names. Gives what the linker said if it failed.
+pub fn joined(objects: &[String], whole: &str) -> Result<Option<String>> {
+    first_of(&["clang"], &[JOIN, HIDDEN_STAY, &["-o", whole], &objects.iter().map(String::as_str).collect::<Vec<_>>()].concat())
+}
+
 /// What goes into a library.
 pub struct Parts<'a> {
     /// The object of the program's own C, and all others.
@@ -67,7 +76,7 @@ pub fn build(parts: &Parts, dir: &str, out: &str, name: &str, flags: &[&str], sa
     // Apple's linker leaves what helps to debug in the objects, which are gone soon, and notes only where they were.
     let without: &[&str] = if mac { &["-Wl,-S"] } else { &[] };
     // Without the flags, or Clang would put the sanitizers themselves inside.
-    if let Some(said) = first_of(&["clang"], &[&["-r", "-nostdlib", "-o", &whole], without, &all[..]].concat())? {
+    if let Some(said) = first_of(&["clang"], &[JOIN, &["-o", &whole], without, &all[..]].concat())? {
         return Ok(Some(said));
     }
     if !LOCALIZERS.is_empty() && let Some(said) = first_of(LOCALIZERS, &[&format!("--keep-global-symbols={list}"), &whole])? {

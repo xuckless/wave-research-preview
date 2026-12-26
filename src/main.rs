@@ -40,6 +40,7 @@ mod project;
 mod promise;
 mod publish;
 mod reach;
+mod record;
 mod report;
 mod scope;
 mod settings;

@@ -154,7 +154,8 @@ fn changed_c_is_compiled_again() {
         let (ok, text) = output(build.env("WAVE_CACHE", dir.join("cache")).env("C_INCLUDE_PATH", &system).envs(more.iter().copied()).arg("build").arg(folder.join("main.wave")).args(how).arg("-o").arg(folder.join("main")));
         if ok { output(&mut Command::new(folder.join("main"))).1 } else { text }
     };
-    // The program and five of the sources, each with and without the sanitizers. Nobody knows what the assembly of the other two reads.
+    // The program and five of the sources, each with and without the sanitizers. Nobody knows what the assembly of the other two reads,
+    // so there is no record of the whole either.
     prints(&[], &["--sanitize"]);
     prints(&[], &[]);
     assert_eq!(kept(&dir.join("cache")), 12);
@@ -170,6 +171,130 @@ fn changed_c_is_compiled_again() {
     assert_eq!(prints(&[], &[]), "21 3 1 7 93 4 6\n", "after a change of a header of the system");
     assert_eq!(prints(&[("CCC_OVERRIDE_OPTIONS", "#+-DMORE=8")], &[]), "21 8 1 7 93 4 6\n", "after an option from around Clang");
     assert_eq!(prints(&[], &[]), "21 3 1 7 93 4 6\n", "without that option");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Changes to what the C below is made of, one after the other: which file, and its new text, where it leads if it is to be a link,
+/// or nothing if it is to go. The folder `early` is searched before `late`, and both have a folder `deep` from the beginning, so
+/// that neither of the two is newer after a change.
+const CHANGES: &[(&str, &str, Change)] = &[
+    ("a header", "folder/own.h", Change::Text("#include <deep/found.h>\n#define OWN 2\n")),
+    ("as many bytes", "folder/own.h", Change::Text("#include <deep/found.h>\n#define OWN 3\n")),
+    ("only the time", "folder/own.h", Change::Text("#include <deep/found.h>\n#define OWN 3\n")),
+    ("a header of the system", "late/deep/found.h", Change::Text("#define FOUND 2\n")),
+    ("a new one that hides it", "early/deep/found.h", Change::Text("#define FOUND 3\n")),
+    ("one of the package that hides both", "folder/deep/found.h", Change::Text("#define FOUND 4\n")),
+    ("that one gone", "folder/deep/found.h", Change::Gone),
+    ("the other one gone", "early/deep/found.h", Change::Gone),
+    ("one that is only asked for", "late/deep/asked.h", Change::Text("")),
+    ("one behind a macro that is hidden", "folder/c/computed.h", Change::Text("#define COMPUTED 2\n")),
+    ("where a link leads", "folder/linked.h", Change::Link("two.h")),
+    ("a link to a file with the same text", "folder/linked.h", Change::Link("three.h")),
+    ("a link to the same text, outside", "folder/linked.h", Change::Link("../outside.h")),
+    ("a link back", "folder/linked.h", Change::Link("one.h")),
+    ("a source", "folder/c/one.c", Change::Text("int one(void) { return 7; }\n")),
+];
+
+enum Change {
+    Text(&'static str),
+    Link(&'static str),
+    Gone,
+}
+
+/// Whoever builds again gets the bytes that a build from nothing gives, whatever has changed. If nothing has, Clang reads no source.
+#[test]
+fn c_that_is_kept_is_what_would_be_made() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kept-{}", std::process::id()));
+    let change = |file: &str, to: &Change| {
+        let path = dir.join(file);
+        let _ = std::fs::remove_file(&path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        match to {
+            Change::Text(text) => std::fs::write(path, text).unwrap(),
+            Change::Link(to) => symlink(to, path).unwrap(),
+            Change::Gone => {}
+        }
+    };
+    for (file, text) in [
+        ("folder/wave.toml", "[c]\nlibrary = \"part\"\nheaders = [\"all.h\"]\nsources = [\"c/*.c\"]\n"),
+        ("folder/all.h", "int whole(void);\nint one(void);\n"),
+        ("folder/own.h", "#include <deep/found.h>\n#define OWN 1\n"),
+        ("folder/computed.h", "#define COMPUTED 1\n"),
+        ("folder/one.h", "#define LINKED 1\n"),
+        ("folder/two.h", "#define LINKED 2\n"),
+        ("folder/three.h", "#define LINKED 2\n"),
+        ("outside.h", "#define LINKED 2\n"),
+        ("folder/deep/other.h", ""),
+        ("early/deep/other.h", ""),
+        ("late/deep/found.h", "#define FOUND 1\n"),
+        ("folder/c/one.c", "int one(void) { return 1; }\n"),
+        ("folder/c/all.c", "#include \"own.h\"\n#define NAMED \"computed.h\"\n#include NAMED\n#include \"linked.h\"\n#if __has_include(<deep/asked.h>)\n#define ASKED 1\n#else\n#define ASKED 0\n#endif\n#ifndef MORE\n#define MORE 0\n#endif\nint whole(void) { return OWN * 10000 + FOUND * 1000 + COMPUTED * 100 + LINKED * 10 + ASKED + MORE; }\n"),
+        ("folder/main.wave", "import term\nextern \"c\" fn whole() -> c_int needs { ffi }\nextern \"c\" fn one() -> c_int needs { ffi }\nfn main() needs { ffi, io.term, alloc } { term.print(\"{whole()} {one()}\") }\n"),
+    ] {
+        change(file, &Change::Text(text));
+    }
+    change("folder/linked.h", &Change::Link("one.h"));
+    // A Clang that writes down what it is asked, and may add something.
+    let (path, log) = (std::env::var_os("PATH").unwrap(), dir.join("log"));
+    let real = std::env::split_paths(&path).map(|p| p.join("clang")).find(|p| p.is_file()).unwrap();
+    let compiler = |more: &str| {
+        change("bin/clang", &Change::Text(""));
+        std::fs::write(dir.join("bin/clang"), format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\" {more}\n", log.display(), real.display())).unwrap();
+        std::fs::set_permissions(dir.join("bin/clang"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    compiler("");
+    let paths = std::env::join_paths([dir.join("bin")].into_iter().chain(std::env::split_paths(&path))).unwrap();
+    let builds = |cache: &str, out: &str| {
+        let out = dir.join(out);
+        let _ = std::fs::remove_file(&out);
+        let include = std::env::join_paths([dir.join("early"), dir.join("late")]).unwrap();
+        let mut build = Command::new(env!("CARGO_BIN_EXE_wave"));
+        build.env("WAVE_CACHE", dir.join(cache)).env("C_INCLUDE_PATH", include).env("PATH", &paths).arg("build").arg(dir.join("folder/main.wave")).arg("-o").arg(&out);
+        (build, out)
+    };
+    // What it says, and the program if there is one. All are built under one name, since the linker of Apple signs it.
+    let made = |cache: &str| {
+        let (mut build, out) = builds(cache, "main");
+        let said = output(&mut build);
+        (said, std::fs::read(out).ok())
+    };
+    let _ = std::fs::remove_file(&log);
+    let reads = || std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.contains(".plain.d ")).count();
+    let same = |what: &str| {
+        // A file that is younger than a build is read again by the next one.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let again = made("cache");
+        let _ = std::fs::remove_dir_all(dir.join("fresh"));
+        assert!(again == made("fresh"), "after a change of {what}: {:?}", again.0);
+        if again.0.0 {
+            let before = reads();
+            assert!(made("cache") == again, "{what}, a second time");
+            assert_eq!(reads(), before, "nothing has changed since {what}, and Clang reads the sources again");
+        }
+        again
+    };
+    let first = same("nothing");
+    assert!(first.0.0, "{}", first.0.1);
+    let mut last = first.1;
+    for (what, file, to) in CHANGES {
+        change(file, to);
+        let now = same(what).1;
+        let alike = ["only the time", "a link to a file with the same text"].contains(what);
+        assert_eq!(now == last, alike, "{what}");
+        last = now;
+    }
+    compiler("-DMORE=5");
+    assert!(same("the compiler").1 != last);
+    // Two at once, with something new for both.
+    change("folder/one.h", &Change::Text("#define LINKED 9\n"));
+    let both = [builds("cache", "a"), builds("cache", "b")].map(|(mut build, out)| (build.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap(), out));
+    let printed = both.map(|(mut build, out)| {
+        assert!(build.wait().unwrap().success());
+        output(&mut Command::new(out)).1
+    });
+    assert_eq!(printed, ["32296 7\n", "32296 7\n"]);
+    same("a header, seen by two builds");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

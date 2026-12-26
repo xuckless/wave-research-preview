@@ -40,6 +40,14 @@ pub struct Unit {
     pub flags: Vec<String>,
 }
 
+impl Unit {
+    /// Whether it may read a file that Clang does not name.
+    pub fn reads(&self) -> bool {
+        let text = self.text.to_ascii_lowercase();
+        READS.iter().any(|r| text.windows(r.len()).any(|w| w == r.as_bytes()))
+    }
+}
+
 pub enum From {
     /// `wave` itself has it. This is what it includes from the folder that the objects go to.
     Wave(String),
@@ -107,29 +115,27 @@ fn object(dir: &str, unit: &Unit, results: Option<&Path>) -> Result<(String, Opt
 
 /// Everything that an object depends on, except for the system's headers, which only Clang can name. Nothing if there may be more.
 fn key(unit: &Unit) -> Option<String> {
-    let reads = || {
-        let text = unit.text.to_ascii_lowercase();
-        READS.iter().any(|r| text.windows(r.len()).any(|w| w == r.as_bytes()))
-    };
     let from = match &unit.from {
         From::Wave(beside) => beside.as_bytes(),
-        From::Folder(_) if reads() => return None,
+        From::Folder(_) if unit.reads() => return None,
         From::Folder(folder) => folder.as_os_str().as_encoded_bytes(),
     };
-    let parts = [env!("CARGO_PKG_VERSION").as_bytes(), clang(&unit.flags)?.as_bytes(), from, &unit.text].map(|p| [format!("{}:", p.len()).as_bytes(), p].concat());
+    let parts = [env!("CARGO_PKG_VERSION").as_bytes(), clang(&unit.flags, "-c")?.as_bytes(), from, &unit.text].map(|p| [format!("{}:", p.len()).as_bytes(), p].concat());
     Some(sha256(&parts.concat()))
 }
 
 /// What Clang would do with these flags: which one it is, the target, and every option that it adds itself, reads in a file
-/// of its own or takes from the environment, among them the folders of the system's headers. Nothing if it does not say.
-fn clang(flags: &[String]) -> Option<String> {
-    static ASKED: Mutex<Vec<(Vec<String>, String)>> = Mutex::new(Vec::new());
-    let mut asked = ASKED.lock().unwrap();
-    if let Some((_, plan)) = asked.iter().find(|a| a.0 == flags) {
-        return Some(plan.clone());
+/// of its own or takes from the environment, among them the folders of the system's headers. `until` says whether it compiles, `-c`,
+/// or only reads headers, `-E`. Nothing if it does not say.
+pub fn clang(flags: &[String], until: &'static str) -> Option<String> {
+    type Plan = (Vec<String>, &'static str, String);
+    static ASKED: Mutex<Vec<Plan>> = Mutex::new(Vec::new());
+    let known = |asked: &Vec<Plan>| asked.iter().find(|a| a.0 == flags && a.1 == until).map(|a| a.2.clone());
+    if let Some(plan) = known(&ASKED.lock().unwrap()) {
+        return Some(plan);
     }
     // It names the folder it runs in, which must not make a difference.
-    let done = Command::new("clang").current_dir("/").args(flags).args(["-c", "-o", OBJECT, "-###"]).stdin(Stdio::null()).output().ok()?;
+    let done = Command::new("clang").current_dir("/").args(flags).args([until, "-o", OBJECT, "-###"]).stdin(Stdio::null()).output().ok()?;
     let mut plan = String::from_utf8_lossy(&done.stderr).into_owned();
     // That program may be built anew and still say that it is the same version, and a new header in one of the folders may hide
     // one that is known.
@@ -139,12 +145,16 @@ fn clang(flags: &[String]) -> Option<String> {
         return None;
     }
     plan.push_str(&named);
-    asked.push((flags.to_vec(), plan.clone()));
-    Some(plan)
+    // Another thread may have asked at the same time, and all go on with what the first one heard.
+    let mut asked = ASKED.lock().unwrap();
+    Some(known(&asked).unwrap_or_else(|| {
+        asked.push((flags.to_vec(), until, plan.clone()));
+        plan
+    }))
 }
 
 /// The object at `place`, if it is there, whole, and made with the headers that the system has now.
-fn kept(place: &Path) -> Option<Vec<u8>> {
+pub fn kept(place: &Path) -> Option<Vec<u8>> {
     let (object, sum) = (fs::read(place.join(OBJECT)).ok(), fs::read_to_string(place.join(SUM)).ok());
     let fits = |object: &Vec<u8>| {
         let sum = sum?;
@@ -161,7 +171,7 @@ fn kept(place: &Path) -> Option<Vec<u8>> {
 }
 
 /// Two builds may make the same result at once, so it is written under a name of its own and moved to its place in one step.
-fn keep(place: &Path, object: &[u8], made_from: &str) -> Result<()> {
+pub fn keep(place: &Path, object: &[u8], made_from: &str) -> Result<()> {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     let mut sum = sha256(object) + "\n";
     for path in headers(made_from) {
@@ -203,7 +213,7 @@ fn headers(rule: &str) -> Vec<String> {
 }
 
 /// Without a folder for this user nothing is kept.
-fn results() -> Option<PathBuf> {
+pub fn results() -> Option<PathBuf> {
     place::cache().ok().map(|f| f.join(RESULTS))
 }
 

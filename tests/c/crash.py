@@ -172,6 +172,13 @@ def before(room, c):
     return wrong(room / "main", "inside", (9, WORDS["inside"][1] + "theirs\n"))
 
 
+def of_clang(results):
+    """The objects without the record of a package and the one object that it names, which has the same again."""
+    records = [p.read_text().splitlines() for p in results if p.read_bytes()[:1].isdigit()]
+    whole = {line[2:] for lines in records for line in lines if line.startswith("= ")}
+    return [p for p in results if not p.read_bytes()[:1].isdigit() and p.parent.name not in whole]
+
+
 def in_pieces(room, strip):
     """Each function in an object of its own, as Clang made them, then as the cache has them, and linked without what nobody needs."""
     os.environ["WAVE_CACHE"] = str(room / "cache")
@@ -186,7 +193,7 @@ def in_pieces(room, strip):
         # A full stack takes all memory here, and the words for a helper thread need its small one.
         yield from (w for word, expected in words.items() if word != "deep" or name == "waits" if (w := wrong(room / "cut", word, expected)))
     (room / "start.c").write_text(START if platform.machine() == "x86_64" and not MAC else "")
-    made(["clang", strip, *results[0], "-x", "c", room / "start.c", "-lm", "-lpthread", "-o", room / "less"])
+    made(["clang", strip, *of_clang(results[0]), "-x", "c", room / "start.c", "-lm", "-lpthread", "-o", room / "less"])
     yield from (w for word in ["inside", "third", "back", "locked"] if (w := wrong(room / "less", word, WORDS[word])))
 
 
