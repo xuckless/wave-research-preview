@@ -286,7 +286,7 @@ impl<'a> Emit<'a> {
                     self.owned(want.clone(), &copy).c
                 }
                 (How::Lend(mutable), _) if self.by_pointer(want, mutable) => self.pointer(got),
-                (How::Lend(_), Form::Pointer) => self.temp(want, how, &format!("*{}", got.c)),
+                (How::Lend(_), Form::Pointer) => self.temp(want, how, &pointee(&got.c)),
                 (How::Own, Form::Owned | Form::Value) | (How::Lend(_), Form::Owned | Form::Value) => got.c,
             };
         }
@@ -493,6 +493,9 @@ impl<'a> Emit<'a> {
             ExKind::Index(b, k) => {
                 let (base, ty) = self.opened(b, keys);
                 let key = keys.next().unwrap();
+                if let (Key::One(k), Some(len)) = (&key, self.length(b, &ty)) && k.parse().is_ok_and(|k: i128| (0..len).contains(&k)) {
+                    return (format!("{base}.{}[{k}]", if ty.is("array") { "at" } else { "data" }), real);
+                }
                 let check = if self.clause { "index_wide" } else if natural(k, &self.naturals) { "index_natural" } else { "index_in" };
                 (self.element(&base, &ty, key, check, &real, e.at), real)
             }
@@ -500,6 +503,15 @@ impl<'a> Emit<'a> {
                 Some(Key::Base(place)) => (place, real),
                 _ => unreachable!("a place starts with a value"),
             },
+        }
+    }
+
+    /// How many elements `e` has, if that is written in the program.
+    fn length(&self, e: &Ex, ty: &Ty) -> Option<i128> {
+        match (ty, &e.kind) {
+            (Ty::Named(n, args), _) if n == "array" => if let Ty::Int(n) = args[1] { Some(n) } else { None },
+            (_, ExKind::Local(i)) => self.lengths.get(i).copied(),
+            _ => None,
         }
     }
 
@@ -542,7 +554,9 @@ impl<'a> Emit<'a> {
             }
             (_, Key::Span(a, b, n)) => {
                 self.line(format!("range_in({a}, {b}, {n}, {len}, {at});"));
-                self.temp(result, How::Lend(false), &format!("{{{data} + (int64_t){a}, (int64_t){n}}}"))
+                // In a clause they may be wider.
+                let c = if self.clause { "(int64_t)" } else { "" };
+                self.temp(result, How::Lend(false), &format!("{{{data} + {c}{a}, {c}{n}}}"))
             }
             (_, Key::Base(_)) => unreachable!("an index"),
         }
@@ -599,7 +613,11 @@ impl<'a> Emit<'a> {
                 let mut keys = vec![];
                 self.keys(e, how == How::Lend(true), &mut keys);
                 let (place, ty) = self.resolve(e, &mut keys.into_iter());
-                self.lent(place, ty)
+                // While `let b = v[at..at + 8]` is there, nothing changes `v`. So `b[0]` can stand where it is used.
+                match &e.kind {
+                    ExKind::Index(b, k) if matches!((&b.kind, &k.kind), (ExKind::Local(i), ExKind::Int(_)) if self.lengths.contains_key(i)) && int_range(&ty).is_some() && how == How::Lend(false) => small(place, ty),
+                    _ => self.lent(place, ty),
+                }
             }
             ExKind::Const(name) => self.constant(name, e.at),
             ExKind::Range(..) => small(self.refuse(e.at, "a range that is kept".into()), Ty::Never),
@@ -720,12 +738,16 @@ impl<'a> Emit<'a> {
             ExKind::Convert(a) => {
                 let (v, from) = self.operand(a);
                 let (c, whole) = (self.c(&ty), int_range(&ty));
+                // A larger type has every number of a smaller one. That is short enough to stand where it is used.
+                if let (Some((lo, hi)), Some((least, most))) = (int_range(&from), whole) && !self.clause && lo >= least && hi <= most {
+                    return small(format!("(({c}){v})"), ty);
+                }
                 let v = match (int_range(&from), whole) {
-                    (Some((lo, hi)), Some((least, most))) if self.clause || lo < least || hi > most => format!("fit_{}({v}, {})", number(&ty), self.at(e.at)),
+                    (Some(_), Some(_)) => format!("fit_{}({v}, {})", number(&ty), self.at(e.at)),
                     // Through the larger type first, as the interpreter does.
                     (Some(_), None) => format!("({c})(double){v}"),
                     (None, Some(_)) => format!("from_float_{}({v}, {})", number(&ty), self.at(e.at)),
-                    (Some(_), Some(_)) | (None, None) => format!("({c}){v}"),
+                    (None, None) => format!("({c}){v}"),
                 };
                 small(self.temp(&ty, How::Lend(false), &v), ty)
             }
@@ -847,22 +869,31 @@ impl<'a> Emit<'a> {
     }
 
     pub(super) fn arithmetic(&mut self, op: BinOp, a: &str, b: &str, ty: &Ty, span: Span) -> String {
-        let (n, wide, at) = (number(ty), self.width(ty), self.at(span));
-        let plain = |sign: &str| if is_float(ty) || ty.is("bool") { format!("{a} {sign} {b}") } else { format!("({})({a} {sign} {b})", if self.clause { "big" } else { "int64_t" }) };
+        let (n, wide, at) = (number(ty), self.width(ty), || self.at(span));
+        let plain = |sign: &str| format!("{a} {sign} {b}");
         let call = |name: &str| if is_float(ty) {
             format!("{a} {} {b}", match name { "add" => "+", "sub" => "-", "mul" => "*", _ => "/" })
         } else {
-            format!("{name}_{wide}({a}, {b}, {at})")
+            format!("{name}_{wide}({a}, {b}, {})", at())
         };
         let v = match op {
             BinOp::Add => call("add"),
             BinOp::Sub => call("sub"),
             BinOp::Mul => call("mul"),
             BinOp::Div => call("div"),
-            BinOp::Rem if self.clause => format!("rem_big({a}, {b}, {}, {at})", literal(int_range(ty).unwrap().0)),
+            BinOp::Rem if self.clause => format!("rem_big({a}, {b}, {}, {})", literal(int_range(ty).unwrap().0), at()),
             BinOp::Rem => call("rem"),
-            BinOp::Shr if self.clause => format!("shr_big({a}, {b}, {}, {at})", width(int_range(ty).unwrap())),
-            BinOp::Shl | BinOp::Shr => format!("{}_{n}({a}, {b}, {at})", if op == BinOp::Shl { "shl" } else { "shr" }),
+            BinOp::Shr if self.clause => format!("shr_big({a}, {b}, {}, {})", width(int_range(ty).unwrap()), at()),
+            // By how much is written there, so nothing is to be looked at, and it is short enough to stand where it is used.
+            BinOp::Shl | BinOp::Shr if b.parse().is_ok_and(|by: u32| by < width(int_range(ty).unwrap())) => {
+                let c = self.c(ty);
+                return match op {
+                    _ if ty.is("u64") => format!("({a} {} {b})", if op == BinOp::Shl { "<<" } else { ">>" }),
+                    BinOp::Shl => format!("(({c})((uint64_t){a} << {b}))"),
+                    _ => format!("(({c})({a} >> {b}))"),
+                };
+            }
+            BinOp::Shl | BinOp::Shr => format!("{}_{n}({a}, {b}, {})", if op == BinOp::Shl { "shl" } else { "shr" }, at()),
             BinOp::AddWrap => format!("add_wrap_{n}({a}, {b})"),
             BinOp::SubWrap => format!("sub_wrap_{n}({a}, {b})"),
             BinOp::MulWrap => format!("mul_wrap_{n}({a}, {b})"),

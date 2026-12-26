@@ -1,0 +1,20 @@
+// Numbers out of bytes and out of bits, shifts by what is written there, and parts of a list whose length is.
+import binary
+import bits
+import term
+
+fn both(v: slice[u8], at: i64) -> string needs { alloc } {
+    "{binary.u16_at(v, at, little)} {binary.u32_at([0, 0, 0, 1], 0, big)} {binary.u64_at(v, at, big)} {binary.u64_at(v, at, little)}"
+}
+
+// Each type is as wide when it is shifted as anywhere else, and a sign goes along.
+fn shifted(a: u8, b: i8, c: i32) -> vec[i64] needs { alloc } {
+    let small = [a, 3]
+    [i64(small[1] << 7 >> 5), i64(a << 3), i64(u8(-(b >> 1))), i64(c) >> 40 & 255, i64(trunc[u8](c >> 28)) >> 1 & 7]
+}
+
+fn main() needs { io.term, alloc } {
+    let v: vec[u8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    term.print("{both(v, 0)} {bits.ones(0x3_ffff)} {bits.trailing_zeros(8)} {8 - 4}")
+    term.print("{shifted(3, -64, -1)}")
+}
