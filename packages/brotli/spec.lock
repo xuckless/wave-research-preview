@@ -2,16 +2,16 @@ What this package promises to others. `wave accept` writes it, and `wave check` 
 
 brotli.close_packer
     is fn(p: move brotli.packer) -> unit
-    needs ffi
+    needs C, for which the package answers
 
 brotli.close_unpacker
     is fn(u: move brotli.unpacker) -> unit
-    needs ffi
+    needs C, for which the package answers
 
 brotli.finish
     is fn(p: mut brotli.packer) -> unit
-    needs ffi
     needs alloc
+    needs C, for which the package answers
     requires not p.finished
     ensures changes p
 
@@ -22,28 +22,28 @@ brotli.give
 
 brotli.new_packer
     is fn(quality: i64) -> brotli.packer
-    needs ffi
     needs alloc
+    needs C, for which the package answers
     requires quality >= 0 and quality <= 11
 
 brotli.new_unpacker
     is fn(most: i64) -> brotli.unpacker
     fails brotli.unpack_err
-    needs ffi
     needs alloc
+    needs C, for which the package answers
     requires most >= 0
 
 brotli.next
     is fn(u: mut brotli.unpacker) -> brotli.step
     fails brotli.unpack_err
-    needs ffi
     needs alloc
+    needs C, for which the package answers
     ensures changes u
 
 brotli.pack
     is fn(data: slice[u8], quality: i64) -> vec[u8]
-    needs ffi
     needs alloc
+    needs C, for which the package answers
     requires quality >= 0 and quality <= 11
 
 brotli.packer
@@ -68,8 +68,8 @@ brotli.take
 brotli.unpack
     is fn(data: slice[u8], most: i64) -> vec[u8]
     fails brotli.unpack_err
-    needs ffi
     needs alloc
+    needs C, for which the package answers
     requires most >= 0
 
 brotli.unpack_err
@@ -89,7 +89,7 @@ brotli.unpacker
 
 brotli.write
     is fn(p: mut brotli.packer, part: slice[u8]) -> unit
-    needs ffi
     needs alloc
+    needs C, for which the package answers
     requires not p.finished
     ensures changes p

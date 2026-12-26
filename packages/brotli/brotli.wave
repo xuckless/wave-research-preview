@@ -21,14 +21,13 @@
 
 type BrotliDecoderState = linear extern struct {}
 type BrotliEncoderState = linear extern struct {}
-type text = extern struct {}
 type wave_brotli_went = extern struct { used: c_size, made: c_size }
 
 extern "c" fn wave_brotli_unpacker() -> option[cptr[BrotliDecoderState]] needs { ffi, alloc }
 extern "c" fn wave_brotli_packer(quality: c_int) -> cptr[BrotliEncoderState] needs { ffi, alloc }
 extern "c" fn BrotliDecoderDestroyInstance(state: move cptr[BrotliDecoderState]) needs { ffi }
 extern "c" fn BrotliEncoderDestroyInstance(state: move cptr[BrotliEncoderState]) needs { ffi }
-extern "c" fn wave_brotli_said(code: c_int) -> cptr[text] needs { ffi }
+extern "c" fn wave_brotli_said(code: c_int) -> cptr[c_char] needs { ffi }
 
 extern "c" fn wave_brotli_unpack(state: cptr[BrotliDecoderState], from: slice[u8], have: c_size, to: mut slice[u8], room: c_size, went: mut wave_brotli_went) -> c_int needs { ffi, alloc }
     requires i64(have) <= len(from) and i64(room) <= len(to)
@@ -75,7 +74,7 @@ pub type unpacker = linear struct {
 
 const ROOM: i64 = 65536
 
-pub fn new_unpacker(most: i64) -> unpacker fails unpack_err needs { ffi, alloc }
+pub fn new_unpacker(most: i64) -> unpacker fails unpack_err needs { alloc }
     requires most >= 0
 {
     match wave_brotli_unpacker() {
@@ -84,7 +83,7 @@ pub fn new_unpacker(most: i64) -> unpacker fails unpack_err needs { ffi, alloc }
     }
 }
 
-pub fn close_unpacker(u: move unpacker) needs { ffi } {
+pub fn close_unpacker(u: move unpacker) needs {} {
     let unpacker(state, _, _, _, _, _, _, _, _, _) = move u
     BrotliDecoderDestroyInstance(move state)
 }
@@ -96,7 +95,7 @@ fn zeros(n: i64) -> vec[u8] needs { alloc } {
 }
 
 // All of `data` at once.
-pub fn unpack(data: slice[u8], most: i64) -> vec[u8] fails unpack_err needs { ffi, alloc }
+pub fn unpack(data: slice[u8], most: i64) -> vec[u8] fails unpack_err needs { alloc }
     requires most >= 0
 {
     var u = try new_unpacker(most)
@@ -131,7 +130,7 @@ pub fn give(u: mut unpacker, part: slice[u8]) needs { alloc }
 }
 
 // Goes on until there is a part of the data, or another part is needed. After a failure it fails in the same way again.
-pub fn next(u: mut unpacker) -> step fails unpack_err needs { ffi, alloc }
+pub fn next(u: mut unpacker) -> step fails unpack_err needs { alloc }
     changes u
 {
     match catch go_on(mut u) {
@@ -196,19 +195,19 @@ pub type packer = linear struct { state: cptr[BrotliEncoderState], out: vec[u8],
 
 // From 0, the fastest, to 11, which takes a hundred times as long and is for what is packed once and sent often. A server that
 // packs while somebody waits takes about 5. It stops the program if there is no memory, as anything here does that allocates.
-pub fn new_packer(quality: i64) -> packer needs { ffi, alloc }
+pub fn new_packer(quality: i64) -> packer needs { alloc }
     requires quality >= 0 and quality <= 11
 {
     packer(state: wave_brotli_packer(c_int(quality)), out: [], room: zeros(ROOM), finished: false)
 }
 
-pub fn close_packer(p: move packer) needs { ffi } {
+pub fn close_packer(p: move packer) needs {} {
     let packer(state, _, _, _) = move p
     BrotliEncoderDestroyInstance(move state)
 }
 
 // All of `data` at once.
-pub fn pack(data: slice[u8], quality: i64) -> vec[u8] needs { ffi, alloc }
+pub fn pack(data: slice[u8], quality: i64) -> vec[u8] needs { alloc }
     requires quality >= 0 and quality <= 11
 {
     var p = new_packer(quality)
@@ -218,7 +217,7 @@ pub fn pack(data: slice[u8], quality: i64) -> vec[u8] needs { ffi, alloc }
     take(mut p)
 }
 
-pub fn write(p: mut packer, part: slice[u8]) needs { ffi, alloc }
+pub fn write(p: mut packer, part: slice[u8]) needs { alloc }
     requires not p.finished
     changes p
 {
@@ -226,7 +225,7 @@ pub fn write(p: mut packer, part: slice[u8]) needs { ffi, alloc }
 }
 
 // Nothing can be written after that.
-pub fn finish(p: mut packer) needs { ffi, alloc }
+pub fn finish(p: mut packer) needs { alloc }
     requires not p.finished
     changes p
 {
@@ -260,7 +259,7 @@ fn put(p: mut packer, part: slice[u8], last: bool) needs { ffi, alloc }
 // ---- Tests. They call C, so `wave ci` runs them.
 
 // What comes out when it is given in parts of so many bytes, and the parts that go in to pack it.
-fn in_parts(data: slice[u8], size: i64, most: i64) -> vec[u8] fails unpack_err needs { ffi, alloc } {
+fn in_parts(data: slice[u8], size: i64, most: i64) -> vec[u8] fails unpack_err needs { alloc } {
     var u = try new_unpacker(most)
     defer close_unpacker(move u)
     var out = vec.new[u8]()
@@ -279,7 +278,7 @@ fn in_parts(data: slice[u8], size: i64, most: i64) -> vec[u8] fails unpack_err n
     out
 }
 
-fn packed_in_parts(data: slice[u8], size: i64, quality: i64) -> vec[u8] needs { ffi, alloc } {
+fn packed_in_parts(data: slice[u8], size: i64, quality: i64) -> vec[u8] needs { alloc } {
     var p = new_packer(quality)
     defer close_packer(move p)
     var out = vec.new[u8]()
@@ -332,11 +331,11 @@ test "no more comes out than is allowed, and it stays at that" {
     stays(small) catch e { assert e == too_large(99999) }
 }
 
-fn is_right(small: slice[u8]) -> bool needs { ffi, alloc } {
+fn is_right(small: slice[u8]) -> bool needs { alloc } {
     (catch unpack(small, 9223372036854775807)) == ok(sample(100000))
 }
 
-fn stays(small: slice[u8]) fails unpack_err needs { ffi, alloc } {
+fn stays(small: slice[u8]) fails unpack_err needs { alloc } {
     var u = try new_unpacker(99999)
     defer close_unpacker(move u)
     give(mut u, small)
