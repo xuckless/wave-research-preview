@@ -1,0 +1,130 @@
+// A list that grows and shrinks at both ends, such as a queue: first in, first out.
+
+// Two stacks, back to back: the front one has the first element on top, and the back one the last. Both have the
+// same room, so nothing is allocated when one runs empty and gets elements from the other.
+pub type deque[t: any] = struct { ends: array[buf[t], 2] }
+
+const FRONT: i64 = 0
+const BACK: i64 = 1
+
+pub fn new[t: any]() -> deque[t] needs { alloc } {
+    deque(ends: [buf.new[t](0), buf.new[t](0)])
+}
+
+pub fn len[t: any](d: deque[t]) -> i64 needs {} {
+    buf.len(d.ends[FRONT]) + buf.len(d.ends[BACK])
+}
+
+pub fn push_back[t: any](d: mut deque[t], x: move t) needs { alloc }
+    audit ensures len(d) == old(len(d)) + 1
+{
+    put(mut d, BACK, move x)
+}
+
+pub fn push_front[t: any](d: mut deque[t], x: move t) needs { alloc }
+    audit ensures len(d) == old(len(d)) + 1
+{
+    put(mut d, FRONT, move x)
+}
+
+pub fn pop_back[t: any](d: mut deque[t]) -> option[t] needs {}
+    audit ensures len(d) == max(old(len(d)) - 1, 0)
+{
+    take(mut d, BACK)
+}
+
+pub fn pop_front[t: any](d: mut deque[t]) -> option[t] needs {}
+    audit ensures len(d) == max(old(len(d)) - 1, 0)
+{
+    take(mut d, FRONT)
+}
+
+// The element that has `i` before it.
+pub fn at[t: any](d: deque[t], i: i64) -> t from d needs {}
+    requires 0 <= i and i < len(d)
+{
+    let front = buf.len(d.ends[FRONT])
+    if i < front { d.ends[FRONT][front - 1 - i] } else { d.ends[BACK][i - front] }
+}
+
+// The same, to change it.
+pub access fn mut_at[t: any](d: mut deque[t], i: i64) -> mut t from d needs {}
+    requires 0 <= i and i < len(d)
+{
+    let front = buf.len(d.ends[FRONT])
+    if i < front { yield mut d.ends[FRONT][front - 1 - i] } else { yield mut d.ends[BACK][i - front] }
+}
+
+// All of them, the first one first.
+pub iter fn each[t: any](d: deque[t]) -> t from d needs {} {
+    for i in 0..len(d) { yield at(d, i) }
+}
+
+// Hands every element to `f`, the first one first.
+pub fn drain[t: any](d: move deque[t], f: mut fn(move t)) needs { await f } {
+    let deque(ends) = move d
+    var both = move ends
+    reverse(mut both[FRONT])
+    await array.drain(move both, fn[mut f](end: move buf[t]) { await buf.drain(move end, mut f) })
+}
+
+fn put[t: any](d: mut deque[t], end: i64, x: move t) needs { alloc } {
+    if buf.len(d.ends[end]) == buf.cap(d.ends[end]) { grow(mut d) }
+    buf.push(mut d.ends[end], move x)
+}
+
+fn grow[t: any](d: mut deque[t]) needs { alloc } {
+    let room = 2 * max(buf.cap(d.ends[FRONT]), buf.cap(d.ends[BACK])) + 4
+    for e in 0..2 {
+        let full = replace(mut d.ends[e], buf.new[t](room))
+        buf.drain(move full, fn[mut d](x: move t) { buf.push(mut d.ends[e], move x) })
+    }
+}
+
+fn take[t: any](d: mut deque[t], end: i64) -> option[t] needs {} {
+    if buf.len(d.ends[end]) == 0 {
+        let other = buf.len(d.ends[1 - end])
+        if other == 0 { return none }
+        if other == 1 { return some(buf.pop(mut d.ends[1 - end])) }
+        share(mut d, end)
+    }
+    some(buf.pop(mut d.ends[end]))
+}
+
+// Gives most of what the other end has to `end`, which has nothing. An eighth stays, so whoever takes from both
+// ends in turn does not move all of them each time.
+fn share[t: any](d: mut deque[t], end: i64) needs {} {
+    let other = 1 - end
+    for _ in 0..min(buf.len(d.ends[other]) / 8, buf.cap(d.ends[end])) {
+        let x = buf.pop(mut d.ends[other])
+        buf.push(mut d.ends[end], move x)
+    }
+    for e in 0..2 { reverse(mut d.ends[e]) }
+    swap(mut d.ends, 0, 1)
+}
+
+fn reverse[t: any](b: mut buf[t]) needs {} {
+    let last = buf.len(b) - 1
+    for i in 0..buf.len(b) / 2 { swap(mut b, i, last - i) }
+}
+
+test "both ends hold what a plain list would" {
+    var d = new[i64]()
+    var plain = vec.new[i64]()
+    for i in 0..600 {
+        let front = i * i % 7 < 3
+        if i * i % 11 < 5 or i / 100 % 2 == 0 {
+            if front { push_front(mut d, i) } else { push_back(mut d, i) }
+            insert_at(mut plain, if front { 0 } else { slice.len(plain) }, i)
+        } else {
+            let want: option[i64] = if slice.len(plain) == 0 { none } else { some(remove_at(mut plain, if front { 0 } else { slice.len(plain) - 1 })) }
+            assert (if front { pop_front(mut d) } else { pop_back(mut d) }) == want
+        }
+        var n = 0
+        for x in each(d) {
+            assert x == plain[n]
+            n += 1
+        }
+        assert n == slice.len(plain)
+    }
+}

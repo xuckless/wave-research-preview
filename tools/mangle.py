@@ -19,7 +19,7 @@ import cache, parse, split, verdict
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"
 JOBS = int(os.environ.get("JOBS", 2))
-FOLDERS = ["tests/run", "tests/tasks", "tests/reject", "tests/reject", "tests/remark", "tests/format", "tests/explain", "examples"]
+FOLDERS = ["src/std", "tests/run", "tests/tasks", "tests/reject", "tests/reject", "tests/remark", "tests/format", "tests/explain", "examples"]
 SOURCES = [p.read_text() for f in FOLDERS for p in sorted((ROOT / f).glob("*.wave"))] + re.findall(r"```lang\n(.*?)```", (ROOT / "SPEC.md").read_text(), re.S)
 # What stands in few programs or in none.
 ODD = ["\0", "\t", "\r", "\r\n", "\u200b", "\u200d", "\u202e", "\u00ad", "// \U000e0041", "\"\U000e0101\"", "\"\ufe0f\"", "\u2066", "\u200f", "// \u202e", "\"\u2069\"", "\ufeff", "é", "ñame", "x²", "а", "\U0001f600", "\x7f", "'", '"', "\\", "#", "`", ";", "$", "@", "//", "r#\"", "\"#", "'\\u{d800}'", '"\\u{110000}"', "0x", "0b2", "1e999", "1__0", "1e", ".5", "5.", "9223372036854775808", "340282366920938463463374607431768211456", "''", "'ab'"]

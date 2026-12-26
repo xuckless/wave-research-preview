@@ -380,10 +380,18 @@ pub fn library() -> &'static File {
     STD.get_or_init(|| crate::parse::parse(LIBRARY).expect("std.wave parses").0)
 }
 
+/// The modules of the library that are written in Wave, each in a file of `std/`. A program that imports one has it
+/// among its files.
+const WRITTEN: &[(&str, &str)] = &[("deque", include_str!("std/deque.wave")), ("heap", include_str!("std/heap.wave"))];
+
+pub fn written(module: &str) -> Option<&'static str> {
+    WRITTEN.iter().find(|w| w.0 == module).map(|w| w.1)
+}
+
 /// The modules of the library, also those of a later version.
 pub fn library_modules() -> impl Iterator<Item = &'static str> {
     let named = |i: &'static Item| if let ItemKind::Interface(name, _) = &i.kind { Some(name.text.as_str()) } else { None };
-    library().items.iter().filter_map(named).filter(|n| !DERIVES.contains(n)).chain(LATER_MODULES.iter().copied())
+    library().items.iter().filter_map(named).filter(|n| !DERIVES.contains(n)).chain(WRITTEN.iter().map(|w| w.0)).chain(LATER_MODULES.iter().copied())
 }
 
 fn types_of(file: &File) -> impl Iterator<Item = &TypeDef> {
@@ -573,7 +581,10 @@ impl World {
 
     fn keep_out(&self, at: Span, what: String, module: &str) -> Diag {
         let mut d = Diag::new("E0127", at, format!("{what} is private to the module `{module}`"));
-        d.hint(format!("write `pub` in front of it there, or let a public function of `{}` do this", short(module)));
+        d.hint(match written(module) {
+            Some(_) => format!("`wave explain {module}` shows what it offers"),
+            None => format!("write `pub` in front of it there, or let a public function of `{}` do this", short(module)),
+        });
         d
     }
 
@@ -603,10 +614,13 @@ impl World {
     /// What to say where `module` stands for one of the program that this file does not import.
     pub fn unimported(&self, module: &str, at: Span) -> Option<Diag> {
         let known = self.modules.iter().any(|m| m == module) || self.source.part(at)?.names.contains_key(module);
+        let library = written(module).filter(|_| !known).map(|_| module.to_string());
         let mut all = self.source.parts.iter().filter(|p| !known && !p.module.is_empty() && short(&p.module) == module);
-        let (Some(one), None) = (all.next(), all.next()) else { return None };
+        let name = library.or_else(|| {
+            let (Some(one), None) = (all.next(), all.next()) else { return None };
+            self.source.import_of(one, at)
+        })?;
         let mut d = Diag::new("E0101", at, format!("`{module}` is not imported"));
-        let name = self.source.import_of(one, at)?;
         d.fix(Fixer::Mechanical, format!("add `import {name}`"), vec![Edit::AddImport(at, name)]);
         Some(d)
     }

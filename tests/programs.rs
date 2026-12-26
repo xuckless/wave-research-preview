@@ -16,6 +16,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Where the programs are that pass, with the library's own first.
+const GOOD: &[&str] = &["src/std", "tests/run", "tests/tasks", "tests/net", "tests/lib", "tests/explain", "tests/headers", "tests/c", "examples"];
+
 /// The programs in a folder. One of several files is a folder of its own, and `wave` is given the file with its name.
 fn programs(dir: &str) -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
@@ -67,6 +70,7 @@ fn errors_show_the_line_and_its_repair() {
         ("for_await_missing", &["    >     for await x in rx { n += len(x) }"]),
         ("for_await_turned", &["    >     for await x in rx { n += len(x) }"]),
         ("name_hides_library", &["    fix: this `entry` hides the function `entry` of the library; rename yours to call that one"]),
+        ("name_not_imported_written", &["    fix: add `import heap`"]),
         ("match_only_looks", &["    fix: take what is matched apart with `match move …`", "    >     match move v {"]),
         ("match_lent_result", &["    >         some(x) => copy x,"]),
         ("match_struct", &["    fix: take it apart with `let point(x, y) = …`"]),
@@ -164,7 +168,7 @@ fn one_mistake_gives_one_error() {
 
 #[test]
 fn good_programs_are_accepted() {
-    let all = ["tests/run", "tests/tasks", "tests/net", "tests/lib", "tests/explain", "tests/headers", "tests/c", "examples"].into_iter().flat_map(programs).filter(|p| !is_later(p));
+    let all = GOOD.iter().copied().flat_map(programs).filter(|p| !is_later(p));
     report(all.filter_map(|p| Some((check(&p), p)).filter(|((ok, _), _)| !ok).map(|((_, text), p)| format!("{}: {text}", p.display()))).collect());
 }
 
@@ -691,7 +695,7 @@ fn a_context_is_enough_for_an_edit() {
 /// `tools/parse.py` was written separately from the same grammar.
 #[test]
 fn both_parsers_agree() {
-    let wrong = ["tests/run", "tests/tasks", "tests/net", "tests/lib", "tests/explain", "tests/reject", "tests/unbuilt", "tests/headers", "tests/c", "examples"].into_iter().flat_map(programs).filter_map(|p| {
+    let wrong = GOOD.iter().copied().chain(["tests/reject", "tests/unbuilt"]).flat_map(programs).filter_map(|p| {
         let (python, said) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).args(files(&p)));
         let (_, text) = check(&p);
         (python == text.contains(": E0002 ")).then(|| format!("{}: python: {said} rust: {text}", p.display()))
@@ -879,6 +883,14 @@ fn every_module_is_explained() {
         (!ok || missing.is_some()).then(|| format!("{name} lacks {missing:?}: {text}"))
     });
     report(wrong.collect());
+    let wrong = programs("src/std").into_iter().filter_map(|p| {
+        let name = p.file_stem().unwrap().to_str().unwrap();
+        let (_, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["explain", name]));
+        let own = std::fs::read_to_string(&p).unwrap();
+        let mut heads = own.lines().filter(|l| l.starts_with("pub ")).map(|l| l.trim_end_matches([' ', '{']));
+        heads.find(|l| !text.contains(l)).map(|l| format!("{name} lacks {l}: {text}"))
+    });
+    report(wrong.collect());
 }
 
 /// Options, a program under `tests/options`, whether it passes, and the code of each remark in order.
@@ -927,6 +939,7 @@ const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
 
 /// Program, arguments, what it prints, and its exit code.
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
+    ("tests/run/queues", &[], "job(due: 0, name: cook)\ncook, 5 left\nread, 4 left\nrest, 3 left\nwash, 2 left\nsleep, 1 left\neat, 0 left\n[some(f9), some(f6)] 9 b1!\nf3\nf0\nb1!\nb2\nb4\nb5\nb7\nb8\nb10\n0 1 2 -9-3-4-5-6-7-8\n", 0),
     ("tests/run/box_taken_apart", &[], "1 token 1\nl 0\n3 token 3\n5 token 4 of note\ntoken 0\ntoken 0\ntoken 1!\nno 2\n", 0),
     ("tests/run/limits_reached", &[], "5 1\n1e-45 3.4028235e38 5e-324 1.7976931348623157e308 0.0 0.0001 10 255 3\nnone\n", 0),
     ("tests/run/seen_characters", &[], "نمی\u{200c}خواهم 👩\u{200d}💻 ❤\u{fe0f}\nanother\n", 0),
@@ -1115,6 +1128,15 @@ fn pieces_share_what_can_change() {
         }
     }
     std::fs::remove_dir_all(&cache).unwrap();
+}
+
+/// The library is itself a program: what `check` tries of it holds when compiled too.
+#[test]
+fn the_library_holds_when_compiled() {
+    all_of(&programs("src/std"), |p| match build(p, "std", &["--pieces", "--tests"]).map(|program| output(&mut Command::new(program))) {
+        Ok((true, _)) => None,
+        Ok((_, said)) | Err(said) => Some(format!("{}: {said}", p.display())),
+    });
 }
 
 fn prints_the_same(how: &str, extra: &[&str]) {

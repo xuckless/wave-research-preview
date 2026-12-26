@@ -38,6 +38,8 @@ pub struct Package {
     /// It may do what all of them allow.
     pub ceilings: Vec<Ceiling>,
     pub c: Option<C>,
+    /// It has the modules of the library that are written in Wave, which are no files of this machine.
+    pub library: bool,
 }
 
 #[derive(Clone)]
@@ -55,7 +57,11 @@ impl Default for Project {
 impl Package {
     /// A folder that no `wave.toml` calls a package.
     fn plain(folder: PathBuf) -> Package {
-        Package { label: String::new(), name: String::new(), version: None, real: real(&folder), folder, public: vec![], uses: vec![], ceilings: vec![], c: None }
+        Package { label: String::new(), name: String::new(), version: None, real: real(&folder), folder, public: vec![], uses: vec![], ceilings: vec![], c: None, library: false }
+    }
+
+    fn library() -> Package {
+        Package { name: "std".into(), real: None, library: true, ..Package::plain("std".into()) }
     }
 
     /// The full name of its module `own`, which is a file in its folder.
@@ -287,6 +293,14 @@ impl Project {
     /// The package around the folder that `wave` was started in.
     pub fn here() -> Result<Option<Project>, Refused> {
         package_around(Path::new(""))?.map(|(folder, manifest)| Project::of(folder, manifest)).transpose()
+    }
+
+    /// The number of the package with the library's modules, which is there once somebody asks for it.
+    pub fn library(&mut self) -> usize {
+        self.packages.iter().position(|p| p.library).unwrap_or_else(|| {
+            self.packages.push(Package::library());
+            self.packages.len() - 1
+        })
     }
 
     /// Where the package starts as a program, or as a library.

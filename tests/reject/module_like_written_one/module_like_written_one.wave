@@ -1,0 +1,4 @@
+// E0902 `heap` is a module of the library too, though it is written in Wave
+import heap
+
+fn f() -> i64 needs {} { heap.mile() }

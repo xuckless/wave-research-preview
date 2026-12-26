@@ -9,6 +9,7 @@ Wave (working name) is a programming language for agents to write and people to 
 |---|---|
 | `SPEC.md` | The language |
 | `src/` | The checker and interpreter, in Rust, no dependencies |
+| `src/std.wave`, `src/std/` | The library: signatures of what the compiler has rows for, and one file for each module that is written in Wave. Try one with `check src/std/heap.wave`; other programs see a change after `cargo build` |
 | `src/emit.rs`, `src/emit/`, `src/runtime.h`, `src/alloc.h` | The C backend. What `wave run` does is what it must do |
 | `src/tasks.h` | What compiled tasks stand on: turns, nurseries, channels, how a task pauses. Only programs with tasks hold it. `tests/c/tasks.py` tests it alone |
 | `src/net.h`, `src/interp/loopback.rs` | Operations of `net`, and the network in memory that tests have, compiled and interpreted |

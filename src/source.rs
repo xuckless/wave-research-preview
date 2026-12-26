@@ -8,7 +8,7 @@ use crate::package::file_of;
 use crate::parse::parse_all;
 use crate::project::Project;
 use crate::settings::{C, Refused};
-use crate::types::library_modules;
+use crate::types::{library_modules, written};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -277,7 +277,18 @@ impl Loader<'_> {
         if library_modules().any(|m| m == short(&own)) {
             let mut d = Diag::new("E0902", at, format!("`{path}` has the name of the library's module `{}`", short(&own)));
             d.hint("rename the file");
-            return if own.contains('.') || there { Err(d) } else { Ok(None) };
+            let ours = written(&own);
+            // What is known of one of ours is its own text.
+            if own.contains('.') || !home.library && (file.is_file() || there && ours.is_none()) {
+                return Err(d);
+            }
+            return Ok(ours.map(|text| {
+                if !self.source.has(&own) {
+                    let package = Arc::make_mut(&mut self.source.project).library();
+                    self.add(own.clone(), own.clone(), format!("std/{own}.wave"), text, package);
+                }
+                own
+            }));
         }
         if !there {
             let what = if home.name.is_empty() { "neither in the library nor as".into() } else { format!("neither in the library, nor among the dependencies of `{}`, nor as", home.name) };

@@ -888,7 +888,7 @@ The tool speaks JSON. It answers one question per call, names code by definition
 | `edit` | Applies edits by definition | Yes |
 | `check` | Checks what changed and everything that depends on it | Yes |
 | `facts FILE DEF` | Lists possible traps, remaining runtime checks, frame and stack size or the reason there is no bound, the vector width of each loop or the reason it has none, effects by call path, and what an arm drops because another one moved it (`drops`). It runs Clang, which `check` never does | Yes |
-| `explain CODE` | The rule, a failing example and a passing one. With the name of a module of the library, its types and the signatures of its functions | Yes |
+| `explain CODE` | The rule, a failing example and a passing one. With the name of a module of the library, its types and the signatures of its functions, and for one written in Wave their contracts and comments too | Yes |
 | `blocked DEF --reason …` | Records that a spec cannot be met as written | Yes; it counts as an outcome, not a failure |
 | `accept` | Accepts a spec change or an authority request | No |
 
@@ -1283,7 +1283,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque` |
 | `os` | `fs`, `net`, `term`, `clock`, `rand`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1798,6 +1798,35 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 | `::1` and `127.0.0.1` reach the same listener | A listener has one of them |
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
+
+**Modules written in Wave.** `heap` and `deque` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+
+```lang
+import heap
+import term
+
+type job = struct { due: i64, name: string } derives eq, order
+
+pub fn main() needs { alloc, io.term } {
+    var jobs = heap.new[job]()
+    push(mut jobs, job(due: 20, name: "wash"))
+    push(mut jobs, job(due: 10, name: "cook"))
+    match pop(mut jobs) {
+        some(next) => { term.print(next.name) },     // cook
+        none => { },
+    }
+}
+```
+
+- A program that imports one has it among its files, so it is checked, compiled where it is used and cached like the rest. Whoever imports none pays nothing.
+- `wave explain heap` shows its public types and signatures with their contracts and what is written above them. `context` and `facts` answer about `heap.pop` as about any function, and a trap inside names `std/heap.wave` and the line.
+- Its examples and tests are run by whoever changes the library. It is not changed from a program, and no fix offers that.
+- What it promises about each call is an `audit` clause where a check would cost a good part of the call.
+
+| Module | What | Cost of a step |
+|---|---|---|
+| `heap` | The least comes out first, by the order of the type: `new`, `from_vec`, `push`, `pop`, `first`, `len` | `push` and `pop` grow with the logarithm of the length |
+| `deque` | A list that grows and shrinks at both ends: `new`, `push_back`, `push_front`, `pop_back`, `pop_front`, `at`, `mut_at`, `each`, `drain`, `len`. It also takes what must be used up | The same for every length, over many calls. Only a `push` allocates |
 
 Interfaces name the implementing type `self`: `interface kv { fn get(db: self, key: str) -> option[blob] fails net_err needs { io.net } }`. String escapes are `\n`, `\r`, `\t`, `\\`, `\"`, `\{` and `\u{…}`.
 

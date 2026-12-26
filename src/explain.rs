@@ -1,6 +1,8 @@
 //! What each code means, with a program that is refused for it and one that is not. The programs are tests.
 
-use crate::types::LIBRARY;
+use crate::defs;
+use crate::parse::parse;
+use crate::types::{LIBRARY, written};
 
 pub struct Entry {
     pub code: &'static str,
@@ -18,8 +20,15 @@ pub fn shown(files: Files) -> String {
     crate::unseen::harmless(&[files[0].1.to_string()].into_iter().chain(more).collect::<String>())
 }
 
-/// The types and functions of a module of the library, as it declares them.
+/// The types and functions of a module of the library, as it declares them, with what stands above each.
 pub fn module(name: &str) -> Option<String> {
+    if let Some(text) = written(name) {
+        let (file, _) = parse(text).expect("the library parses");
+        let defs = defs::all(name, &file);
+        let above = |at: usize| text[..at].rfind("\n\n").map_or(0, |i| i + 2);
+        let shown = file.items.iter().filter(|i| i.public).filter_map(|i| defs.iter().find(|d| d.at.start == i.at.start)).map(|d| format!("\n{}{}\n", &text[above(d.at.start)..d.at.start], d.head(text)));
+        return Some(text.split_once("\n\n").map(|t| format!("{}\n", t.0)).into_iter().chain(shown).collect());
+    }
     let of = |line: &str| line.strip_prefix("type ").and_then(|l| l.strip_prefix(name)).is_some_and(|l| l.starts_with(['.', '_']));
     let types: String = LIBRARY.lines().filter(|l| of(l)).map(|l| format!("{l}\n")).collect();
     let (_, rest) = LIBRARY.split_once(&format!("\ninterface {name} {{\n"))?;
