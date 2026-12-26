@@ -1,0 +1,8 @@
+// E0203 a failure drops what was made before, and a `held` must be used up
+type held = linear struct { n: i64 }
+fn f() -> array[held, 2] fails string needs {} {
+    try array.from_fn(fn(i: i64) {
+        if i == 1 { fail "no" }
+        held(n: i)
+    })
+}

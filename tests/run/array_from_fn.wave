@@ -1,0 +1,44 @@
+// `array.from_fn` makes each element with a function, in order, also those that nobody can copy.
+import term
+
+type part = struct { own: box[i64], name: string }
+
+fn one(i: i64) -> part needs { alloc } {
+    part(own: box (i * i), name: "a name that lies on the heap, {i}")
+}
+
+type unfit = struct { at: i64 }
+
+fn parts(bad: i64) -> array[part, 4] fails unfit needs { alloc, io.term } {
+    try array.from_fn(fn(i: i64) {
+        term.print("asked for {i}")
+        if i == bad { fail unfit(at: i) }
+        one(i)
+    })
+}
+
+fn table[n: int](by: i64) -> array[i64, n] needs {} {
+    array.from_fn(fn(i: i64) { i * by })
+}
+
+pub fn main() needs { alloc, io.term } {
+    let each: array[part, 3] = array.from_fn(one)
+    for x in each { term.print("{x.own} {x.name}") }
+    // Element 2 fails, so 0 and 1 are dropped, and 3 is never asked for.
+    for bad in [2, 0, 9] {
+        let got = parts(bad) catch e {
+            term.print("no {e.at}")
+            continue
+        }
+        term.print("{got[3].name}")
+    }
+    var a = 1
+    let twos = array.from_fn[i64, 6](fn[mut a](_: i64) {
+        a *= 2
+        a
+    })
+    term.print("{twos} {table[4](3)} {len(array.from_fn[part, 0](one))}")
+    var ends: array[option[string], 2] = array.from_fn(fn(i: i64) { some("{i}") })
+    ends[0] = none
+    term.print("{ends}")
+}

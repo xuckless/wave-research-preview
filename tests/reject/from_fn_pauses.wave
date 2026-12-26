@@ -1,0 +1,7 @@
+// E0503 an array is made in one go, so its function cannot wait
+import clock
+fn slow(i: i64) -> i64 needs { suspend, alloc, io.clock } {
+    await clock.sleep(ms(1))
+    i
+}
+fn f() -> array[i64, 3] needs { suspend, alloc, io.clock } { array.from_fn(slow) }
