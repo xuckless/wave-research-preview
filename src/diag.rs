@@ -94,6 +94,9 @@ const HABITS: &[(&str, &str, Option<&str>)] = &[
     ("raise", "fail e", None), ("throw", "fail e", None), ("elif", "else if", None),
 ];
 
+/// The word for a test that only a compiled program can run.
+pub const CALLS_C: &str = "calls_c";
+
 /// Stands for `E0001` until all else is checked.
 pub const UNBUILT: &str = "unbuilt";
 
@@ -105,6 +108,11 @@ impl Diag {
     /// Something that is checked here and that nothing runs yet. It refuses a program that is right in every other way.
     pub fn unbuilt(at: Span, what: &str) -> Diag {
         Diag::new(UNBUILT, at, format!("not in 0.3: {what}, and every other check passed"))
+    }
+
+    /// Whether it is a test that nothing was found out about yet.
+    pub fn waits_for_c(&self) -> bool {
+        self.code == CALLS_C
     }
 
     pub fn refuses(&self) -> bool {
