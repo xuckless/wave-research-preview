@@ -119,13 +119,30 @@ pub struct Trap {
     pub message: String,
     /// The calls that led there, innermost first.
     pub calls: Vec<String>,
-    /// Out of steps, stack or memory: about the machine, not the program.
-    pub exhausted: bool,
+    pub cause: Cause,
     /// The contract clause that was being checked, and how many calls deep.
     pub clause: Option<(Span, usize)>,
 }
 
+/// What a trap is about.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Cause {
+    Program,
+    /// No room for another call.
+    Stack,
+    /// The isolate with this number is full.
+    Isolate(usize),
+    /// Out of steps or memory, or something that only a compiled program can do.
+    Machine,
+}
+
 impl Trap {
+    /// Prints it as a compiled program does, and the calls that led there.
+    pub fn tell(&self, source: &crate::Source) {
+        eprintln!("{}:{}:{}: trap: {}", source.path(self.at), self.at.line, self.at.col, self.message);
+        self.calls.iter().for_each(|c| eprintln!("    in `{c}`"));
+    }
+
     /// Whether this is about clause `c` of the function that was called first.
     pub fn broke(&self, c: &Ex) -> bool {
         self.clause == Some((c.at, 2))
@@ -204,8 +221,12 @@ pub struct Interp<'a> {
     consts: HashMap<&'a str, Value>,
     contracts: Contracts,
     steps_left: Cell<u64>,
-    /// How much this thread may hold while the program is only checked.
+    /// How much this thread may hold, while the program is only checked or in an isolate, and what it means if that is over.
     most: isize,
+    full: Cause,
+    isolates: usize,
+    /// How many steps the last isolate had before it was cut off, and how many this one has. See `WAVE_CUT` in alloc.h.
+    cut: (u64, Cell<u64>),
     /// What the frames of all calls that run hold by their types, and what one of each function does.
     frames: usize,
     frame_sizes: Table<*const Func, Vec<(Vec<Ty>, usize)>>,
@@ -246,7 +267,7 @@ impl<'a> Interp<'a> {
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, turn: None }
+        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, full: Cause::Machine, isolates: 0, cut: (0, 0.into()), frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, turn: None }
     }
 
     /// One that the checker saw.
@@ -331,12 +352,12 @@ impl<'a> Interp<'a> {
 
     fn trap<T>(&self, at: Span, message: String) -> Run<T> {
         let calls = self.calls.iter().rev().take(16).map(|c| c.to_string()).collect();
-        Err(Leave::Trap(Box::new(Trap { at, message, calls, exhausted: false, clause: None })))
+        Err(Leave::Trap(Box::new(Trap { at, message, calls, cause: Cause::Program, clause: None })))
     }
 
-    fn exhausted<T>(&self, at: Span, message: String) -> Run<T> {
+    fn exhausted<T>(&self, cause: Cause, at: Span, message: String) -> Run<T> {
         self.trap(at, message).map_err(|l| match l {
-            Leave::Trap(t) => Leave::Trap(Box::new(Trap { exhausted: true, ..*t })),
+            Leave::Trap(t) => Leave::Trap(Box::new(Trap { cause, ..*t })),
             other => other,
         })
     }
@@ -345,7 +366,13 @@ impl<'a> Interp<'a> {
     fn spend(&mut self, steps: usize, at: Span) -> Run<()> {
         self.pay(steps);
         self.room(0, at)?;
-        if self.steps_left.get() == 0 { self.exhausted(at, "still running after all the steps it was given".into()) } else { Ok(()) }
+        if cfg!(debug_assertions) && self.isolates > 0 && self.cut.1.get() > 0 {
+            self.cut.1.set(self.cut.1.get() - 1);
+            if self.cut.1.get() == 0 {
+                return self.trap(at, "cut off".into());
+            }
+        }
+        if self.steps_left.get() == 0 { self.exhausted(Cause::Machine, at, "still running after all the steps it was given".into()) } else { Ok(()) }
     }
 
     /// Asks for `bytes` more, before something takes them at once.
@@ -353,8 +380,11 @@ impl<'a> Interp<'a> {
         if held().saturating_add_unsigned(bytes) <= self.most {
             return Ok(());
         }
+        if self.full != Cause::Machine {
+            return self.exhausted(self.full, at, "out of memory: the isolate has no more than it was given".into());
+        }
         let most = memory();
-        self.exhausted(at, format!("out of memory: this holds more than {most} MiB, and `WAVE_MEMORY={}` would allow more", 2 * most))
+        self.exhausted(Cause::Machine, at, format!("out of memory: this holds more than {most} MiB, and `WAVE_MEMORY={}` would allow more", 2 * most))
     }
 
     /// For work that grows with a value, where it is done. If nothing is left after it, the next expression stops.
@@ -1608,7 +1638,7 @@ impl<'a> Interp<'a> {
                     // What is inside a `dyn` has forgotten its type.
                     [f] => self.enter(f, impl_types(sig, &given, &f.sig).unwrap_or_default(), values),
                     [] => panic!("internal error: `{name}` was called on a type without it"),
-                    _ => self.exhausted(e.at, format!("the interpreter cannot tell which `{name}` this is: two types with it look the same when they run")),
+                    _ => self.exhausted(Cause::Machine, e.at, format!("the interpreter cannot tell which `{name}` this is: two types with it look the same when they run")),
                 }
             }
             Callee::Value(_) => self.apply(&callee_value.unwrap(), values),
@@ -1696,6 +1726,44 @@ impl<'a> Interp<'a> {
         out
     }
 
+    /// Runs `work` with so many bytes, rounded up as in C, and goes on behind it if it traps. A value here takes as much as
+    /// the largest in C or more, so whatever has room there has it here.
+    fn isolate(&mut self, bytes: usize, work: &Value) -> Run<Result<Value, Value>> {
+        self.isolates += 1;
+        if cfg!(debug_assertions) && std::env::var_os("WAVE_CUT").is_some() {
+            self.cut.0 += 1 + self.cut.0 / 16;
+            self.cut.1.set(self.cut.0);
+        }
+        let outer = (self.most, self.full);
+        let most = held().saturating_add_unsigned(bytes.next_multiple_of(1 << 16).saturating_mul(size_of::<Value>()));
+        if most < self.most {
+            (self.most, self.full) = (most, Cause::Isolate(self.isolates));
+        }
+        let (base, contracts, frames) = (self.base, self.contracts, self.frames);
+        let marks = (self.slots.len(), self.calls.len(), self.types.len(), self.resumes.len());
+        let out = self.apply(work, vec![]);
+        let full = Cause::Isolate(self.isolates);
+        (self.most, self.full) = outer;
+        self.isolates -= 1;
+        let trap = match out {
+            Err(Leave::Trap(t)) if [Cause::Program, Cause::Stack, full].contains(&t.cause) => t,
+            out => return out,
+        };
+        (self.base, self.contracts, self.frames) = (base, contracts, frames);
+        self.slots.truncate(marks.0);
+        self.calls.truncate(marks.1);
+        self.types.truncate(marks.2);
+        self.resumes.truncate(marks.3);
+        // Checks print nothing.
+        if matches!(self.files, Files::Real) {
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            trap.tell(&self.w.source);
+        }
+        // `trapped` or `too_much`.
+        let why = u32::from(trap.cause == full);
+        Ok(Err(Value::Variant("isolate.ended".into(), why, vec![])))
+    }
+
     /// The slots of a closure that runs apart from the function around it: references to what it uses there, and then
     /// its own locals, of which `given` are the first.
     fn frame(&self, base: usize, closure: &Ex, given: Vec<Value>) -> Vec<Option<Value>> {
@@ -1737,11 +1805,11 @@ impl<'a> Interp<'a> {
 
     fn enter(&mut self, f: &'a Func, types: Vec<Ty>, args: Vec<Value>) -> Run<Result<Value, Value>> {
         if self.calls.len() >= MAX_CALLS {
-            return self.exhausted(f.at, format!("the stack is full: {MAX_CALLS} calls deep, in `{}`", f.name));
+            return self.exhausted(Cause::Stack, f.at, format!("the stack is full: {MAX_CALLS} calls deep, in `{}`", f.name));
         }
         let frame = self.frame_size(f, &types);
         if self.frames + frame > FRAMES {
-            return self.exhausted(f.at, format!("the stack is full, in `{}`", f.name));
+            return self.exhausted(Cause::Stack, f.at, format!("the stack is full, in `{}`", f.name));
         }
         self.frames += frame;
         let outer = (self.base, self.slots.len());

@@ -223,6 +223,8 @@ pub struct Program {
     /// What each arm of an `if`, `match` or `with` drops when it has ended, because another arm gave it away: `_ = move x`
     /// for each, by where the whole stands and the number of the arm. An `else` that nobody wrote is an arm too.
     pub let_go: LetGo,
+    /// Whether it calls `isolate.run`.
+    pub isolates: bool,
     /// How the C that is written names each C function for the linker, which may know it by another name than its header.
     pub symbols: HashMap<String, String>,
 }

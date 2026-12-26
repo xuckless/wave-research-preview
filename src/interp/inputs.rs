@@ -181,7 +181,7 @@ impl<'a> Interp<'a> {
         });
         let types = self.stand_ins(f).map_or(vec![], |map| f.sig.generics.iter().map(|g| map[&g.name.text].clone()).collect());
         match self.enter(f, types, values.collect()) {
-            Err(Leave::Trap(t)) if t.exhausted => Outcome::Exhausted,
+            Err(Leave::Trap(t)) if t.cause != Cause::Program => Outcome::Exhausted,
             Err(Leave::Trap(t)) if f.all_requires().any(|c| t.broke(c)) => Outcome::Refused,
             Err(Leave::Trap(t)) => Outcome::Trapped(t),
             Ok(_) | Err(_) => Outcome::Fine,

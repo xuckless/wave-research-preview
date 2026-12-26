@@ -614,7 +614,7 @@ impl<'a> Interp<'a> {
 
     /// Whether `next` can have a thread, and what waits enough memory.
     fn room_for(&self, next: usize) -> Result<(), Box<Trap>> {
-        let full = |what| Err(self.trap_at(self.tasks.all[next].at, what, true));
+        let full = |what| Err(self.trap_at(self.tasks.all[next].at, what, Cause::Machine));
         let begins = matches!(self.tasks.all[next].state, State::New(_) | State::Hand(_));
         if begins && self.tasks.idle.is_empty() && self.tasks.threads == THREADS {
             return full(format!("too many tasks wait at once: the interpreter has threads for {THREADS}"));
@@ -707,7 +707,7 @@ impl<'a> Interp<'a> {
                 Timer::Within(n) => self.tasks.fail(n, Value::Variant("timed_out".into(), 0, vec![])),
                 Timer::Cleanup(n) if self.tasks.cleans(n) => {
                     let message = format!("this nursery was cancelled, and its cleanup took more than five seconds{}", self.states());
-                    return Err(self.trap_at(self.tasks.nurseries[n].at, message, false));
+                    return Err(self.trap_at(self.tasks.nurseries[n].at, message, Cause::Program));
                 }
                 Timer::Cleanup(n) => self.tasks.nurseries[n].cleanup = Cleanup::Late,
             }
@@ -717,14 +717,14 @@ impl<'a> Interp<'a> {
 
     // ---- what can go wrong
 
-    fn trap_at(&self, at: Span, message: String, exhausted: bool) -> Box<Trap> {
-        Box::new(Trap { at, message, calls: vec![], exhausted, clause: None })
+    fn trap_at(&self, at: Span, message: String, cause: Cause) -> Box<Trap> {
+        Box::new(Trap { at, message, calls: vec![], cause, clause: None })
     }
 
     /// It is shown where the main task waits.
     fn deadlock(&self) -> Box<Trap> {
         let State::Waits(_, at) = self.tasks.all[0].state else { unreachable!("nothing is ready") };
-        self.trap_at(at, format!("deadlock: no task can go on, and nothing is left that could wake one{}", self.states()), false)
+        self.trap_at(at, format!("deadlock: no task can go on, and nothing is left that could wake one{}", self.states()), Cause::Program)
     }
 
     /// Every task on a line of its own, with what it does.

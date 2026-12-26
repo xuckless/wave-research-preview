@@ -2,9 +2,12 @@
 
 use super::*;
 
+/// Whether something may be needed, or why not.
+pub(super) type Fit = Result<(), &'static str>;
+
 /// What the body of a plain loop may need, or why it may not. One that may wait can do io as well. Whatever is not here is refused as well: its name stands for what a caller
 /// passes in, and that may be anything.
-const IN_ITEMS: &[(&str, Result<(), &str>)] = &[
+const IN_ITEMS: &[(&str, Fit)] = &[
     ("alloc", Ok(())),
     ("par", Ok(())),
     ("io.clock", Ok(())),
@@ -50,7 +53,7 @@ impl Cx<'_> {
         self.scopes.pop();
         let Frame { fails, needs, .. } = self.frames.pop().unwrap();
         for n in &needs {
-            if let Some(why) = self.unfit(n).filter(|_| !(waits && IN_WAITING.iter().any(|w| covers(w, n)))) {
+            if let Some(why) = self.unfit(IN_ITEMS, n).filter(|_| !(waits && IN_WAITING.iter().any(|w| covers(w, n)))) {
                 self.say("E0712", at, format!("the body of this `par for` needs `{n}`, {why}"));
             }
             self.need(n, at, "the body of this `par for`");
@@ -92,9 +95,9 @@ impl Cx<'_> {
         if certain { run } else { Ex { at, ty: unit(), kind: ExKind::Try(Box::new(run)) } }
     }
 
-    /// Why a body may not need `n`. A method that a bound names does at most what its interface says.
-    fn unfit(&self, n: &str) -> Option<&'static str> {
-        if let Some(row) = IN_ITEMS.iter().find(|row| covers(row.0, n)) {
+    /// Why what `table` is about may not need `n`. A method that a bound names does at most what its interface says.
+    pub(super) fn unfit(&self, table: &[(&str, Fit)], n: &str) -> Option<&'static str> {
+        if let Some(row) = table.iter().find(|row| covers(row.0, n)) {
             return row.1.err();
         }
         let method = passed(n).split_once('.').and_then(|(own, name)| {
@@ -102,7 +105,7 @@ impl Cx<'_> {
             bounds.map(ast::Path::text).find_map(|b| self.w.interfaces.get(&b)?.iter().find(|s| s.name == name).cloned())
         });
         match method {
-            Some(sig) => sig.needs.iter().filter(|n| !sig.params.iter().any(|p| p.0 == passed(n))).find_map(|n| self.unfit(n)),
+            Some(sig) => sig.needs.iter().filter(|n| !sig.params.iter().any(|p| p.0 == passed(n))).find_map(|n| self.unfit(table, n)),
             None => Some("and nothing says what that does; write `needs { … }` in its type"),
         }
     }

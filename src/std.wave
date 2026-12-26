@@ -30,6 +30,8 @@ type channel.closed = enum { closed } derives eq, show
 // What `poll` found: the oldest item, nothing for now, or nothing ever again.
 type channel.next[t: any] = enum { item(t), empty, over }
 type timed_out = enum { timed_out } derives eq, show
+// Why work in an isolate did not come to its end. What trapped was printed.
+type isolate.ended = enum { trapped, too_much } derives eq, show
 
 interface core {
     fn min[t: number](a: t, b: t) -> t needs {}
@@ -42,6 +44,8 @@ interface core {
     fn replace[t: any](place: mut t, new: move t) -> t needs {}
     fn ms(n: i64) -> clock.duration needs {}
     fn sec(n: i64) -> clock.duration needs {}
+    // So many MiB, in bytes.
+    fn mb(n: i64) -> i64 needs {}
 }
 /// What `"{x}"` calls for a type that says itself how it looks. `out` is empty each time.
 interface show {
@@ -218,6 +222,11 @@ interface signal {
     fn new() -> signal needs {}
     fn notify(s: signal) needs {}
     fn wait(s: signal) needs { suspend }
+}
+interface isolate {
+    // Runs `work` on a heap of its own of at most so many bytes, and copies out what it gives. A trap or too much memory ends
+    // `work` alone. It is written as the name of a function and what that takes: `isolate.run(mb(16), page, r)`.
+    fn run[t](most: i64, work: fn() -> t) -> t fails work | isolate.ended needs { work, alloc }
 }
 interface clock {
     fn sleep(d: clock.duration) needs { suspend, io.clock }
