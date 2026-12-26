@@ -85,7 +85,8 @@ static void *owners(void *seeded) {
   uint64_t mine[SHOWN / 2];
   _Atomic uint64_t *show = &shown[seed % 2 * (SHOWN / 2)];
   for (int i = 0; i < SHOWN / 2; i++) atomic_store_explicit(&show[i], mine[i] = state_new(), memory_order_relaxed);
-  for (int round = 0; round < ROUNDS; round++) {
+  // On a busy machine these may be done before anybody else has begun, so they go on until a caller came too late.
+  for (int round = 0; round < ROUNDS || !atomic_load_explicit(&refused, memory_order_relaxed); round++) {
     uint32_t i = draw(&seed) % (SHOWN / 2);
     call(mine[i], ALONE);
     wave_hook_shut(mine[i]);
