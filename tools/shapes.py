@@ -848,9 +848,17 @@ class Function:
         self.put(f"let channel({tx}, {rx}) = channel.new[{ty}](2)")
         self.put(f"defer await drain(move {rx}, fn({e}: move {ty}) {{ {gone(e)} }})")
         for _ in range(r.randrange(1, 3)): self.put(f"with slot = await reserve({tx}) catch _ {{ {self.leaves()} }} {{ put(move slot, {self.value(ty, 0)}) }}")
-        self.put(f"match await recv({rx}) {{ some({e}) =>")
+        if r.random() < 0.4:
+            self.put(f"_ = move {tx}")
+            self.put(f"for await {e} in {rx}")
+            self.loops += 1
+            self.block([Var(e, ty, True, False)], "for", need)
+            self.loops -= 1
+            return self.put("}")
+        head, rest = r.choice([(f"await recv({rx}) {{ some", "none"), (f"poll({rx}) {{ item", "empty | over")])
+        self.put(f"match {head}({e}) =>")
         self.block([Var(e, ty, True, False)], "match", need)
-        self.put(", none => {} }")
+        self.put(f", {rest} => {{}} }}")
         self.put("}")
 
     def catch(self, need):

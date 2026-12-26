@@ -49,12 +49,7 @@ fn serve(l: mut net.listener, cores: i64) fails net_err | channel.closed needs {
         spawn(n, fn[mut l, move tx] { try await accepts(mut l, move tx) })
         await par for _core in 0..cores {
             await nursery visitors {
-                while true {
-                    match await recv(rx) {
-                        some(c) => { spawn(visitors, fn[move c] { await session(move c) }) },
-                        none => { break },
-                    }
-                }
+                for await c in rx { spawn(visitors, fn[move c] { await session(move c) }) }
             }
         }
     }

@@ -1,0 +1,4 @@
+// E0208 a round that gives away what the next one needs
+import channel
+fn eat(s: move string) needs {} { _ = move s }
+fn go(rx: channel.receiver[string], s: move string) needs { suspend } { for await _ in rx { eat(move s) } }

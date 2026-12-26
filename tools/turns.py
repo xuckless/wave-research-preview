@@ -80,7 +80,7 @@ CALLED = [1, 1, 2, 3, 49152, 49152, 49153]
 
 def inside(s):
     """The blocks directly inside a statement."""
-    return {"loop": s[2:], "either": s[4:], "defer": s[2:], "nursery": [b for b in s[3:] if b is not None], "spawn": s[3:4], "listen": s[4:], "connect": s[4:], "accept": s[4:], "serve": s[5:], "halves": s[4:]}.get(s[0], ())
+    return {"loop": s[2:], "each": s[3:], "either": s[4:], "defer": s[2:], "nursery": [b for b in s[3:] if b is not None], "spawn": s[3:4], "listen": s[4:], "connect": s[4:], "accept": s[4:], "serve": s[5:], "halves": s[4:]}.get(s[0], ())
 
 
 def fails(block, name=None):
@@ -171,8 +171,8 @@ class Program:
             return self.r.choice(found) if found else None
         for _ in range(self.r.randrange(1, size + 2)):
             reads, writes = (any_of("conn", 1) or any_of(half, 1) for half in HALVES)
-            kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "poll", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave", "halves", "read", "read_all", "write", "finish", "listen", "connect", "accept", "serve", "either"],
-                                  [3, 6, 3, 1, 2, 3, 5, 2, 5, 3, 3, 2, 2, 1, 3 * (not deferred), 5 * (depth < 5), 8 * bool(open), 1 * (depth > 1 and bool(ways)),
+            kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "poll", "each", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave", "halves", "read", "read_all", "write", "finish", "listen", "connect", "accept", "serve", "either"],
+                                  [3, 6, 3, 1, 2, 3, 5, 2, 5, 3, 4, 3, 2, 2, 1, 3 * (not deferred), 5 * (depth < 5), 8 * bool(open), 1 * (depth > 1 and bool(ways)),
                                    25 * bool(any_of("conn", 1) and depth < 5), *([30, 2] if reads else [0] * 2), *([30, 5] if writes else [0] * 2), *([self.net * (depth < 4)] * 2), *([3, 3 * bool(open)] if any_of("listener", 1) else [0] * 2), 3 * (depth < 5)])[0]
             tx, rx, sig, c, l = any_of("tx", 1), any_of("rx", 1), any_of("signal", 1), any_of("conn", 1), any_of("listener", 1)
             small = (size + 1) // 2
@@ -205,6 +205,13 @@ class Program:
             elif kind == "offer" and tx: out.append(("offer", self.name("offer "), tx))
             elif kind == "recv" and rx: out.append(("recv", self.name("recv "), rx))
             elif kind == "poll" and rx: out.append(("poll", self.name("poll "), rx))
+            elif kind == "each" and rx and depth < 4:
+                # Who puts in a new item for each one that comes would never end.
+                takers = lambda some: [v for v in some if v[0] != "tx"]
+                body = self.block(takers(seen), small, [(n, takers(theirs)) for n, theirs in open], {*ways, "break", "continue"}, depth + 1, deferred)
+                # Most end before the senders do.
+                if not (body and body[-1][0] in LEAVES) and self.r.random() < 0.5: body.append(("break", None))
+                out.append(("each", self.name("each "), rx, body))
             elif kind == "notify" and sig: out.append(("notify", sig))
             elif kind == "wait" and sig: out.append(("wait", sig))
             elif kind == "loop" and depth < 4: out.append(("loop", self.r.randrange(1, 4), self.block(seen, small, open, {*ways, "break", "continue"}, depth + 1, deferred)))
@@ -317,6 +324,9 @@ class Program:
                 put("}")
             elif kind == "fail": put(f"fail {s[1]}")
             elif kind in LEAVES: put(kind)
+            elif kind == "each":
+                x = self.name("x")
+                braces(f"for await {x} in {s[2]}", [("say", f"{s[1]} {{{x}}}"), *s[3]])
             elif kind == "loop": braces(f"for {self.name('_i')} in 0..{s[1]}", s[2])
             elif kind == "either":
                 # Two patterns bind the name, and it outlasts the waits of the arm.
@@ -596,6 +606,15 @@ class Run:
                 c.draining = None
             else: return
 
+    def takes(self, c, me):
+        self.begins(me)
+        if c.items or not c.senders:
+            got = f"some({c.items.pop(0)})" if c.items else "none"
+            self.moves(c)
+            yield from self.happened(me)
+            return got
+        return (yield from self.wait(me, c.getting))
+
     def lose(self, what, c):
         if what == "tx": c.senders -= 1
         else: c.shut, c.gone, c.items = True, True, []
@@ -670,14 +689,15 @@ class Run:
                 self.moves(c)
             self.said.append(f"{s[1]} {str(fits).lower()}")
         elif kind == "recv":
-            c = env[s[2]]
-            self.begins(me)
-            if c.items or not c.senders:
-                got = f"some({c.items.pop(0)})" if c.items else "none"
-                self.moves(c)
-                yield from self.happened(me)
-            else: got = yield from self.wait(me, c.getting)
+            got = yield from self.takes(env[s[2]], me)
             self.said.append(f"{s[1]} {got}")
+        elif kind == "each":
+            while (got := (yield from self.takes(env[s[2]], me))) != "none":
+                self.said.append(f"{s[1]} {got[5:-1]}")
+                try: yield from self.block(s[3], env, me, [])
+                except Leave as e:
+                    if e.kind == "break": break
+                    if e.kind != "continue": raise
         elif kind == "poll":
             c = env[s[2]]
             self.said.append(f"{s[1]} " + (f"some({c.items.pop(0)})" if c.items else "empty" if c.senders else "over"))

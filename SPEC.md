@@ -119,7 +119,7 @@ Every second-class value has roots: the variables it may refer into. Whatever co
 |---|---|
 | A call argument | The call returns |
 | `with r = … { }` | The block ends |
-| `for x in … { }` | The loop ends |
+| `for x in … { }`, `for await x in … { }` | The loop ends |
 | `match x { }`, whose patterns bind references into `x` | The match ends |
 | `let r = …` | The enclosing block ends |
 | `return`, or a function's final value | The caller's receiver ends, through `from` |
@@ -708,6 +708,7 @@ Only these can change through a read reference.
 
 - `let channel(tx, rx) = channel.new[job](16)` makes a channel with a fixed capacity. `copy tx` adds a sender. Receivers and signals cannot be copied.
 - `recv` returns an `option`, which is none once every sender is gone. An unused `tx` that the parent keeps is a sender too. Items arrive in the order of their `put`. `recv` only reads the receiver, so several tasks may take from one channel, and each item goes to one of them.
+- `for await x in rx { … }` takes one item after the other, and ends when `recv` would give none. It is a `while true` with a `match await recv(rx)`, so it needs `suspend` and may be cancelled at each wait. The body owns `x`, and uses up one that is linear in every round. The receiver is only read, so what is left after a `break` is still in it, but nothing can move it inside the loop. A linear receiver needs its `defer await drain(move rx, …)` before the loop, because a cancel leaves from there. A plain `for x in rx` is refused, since it would not say that it waits.
 - `poll(rx)` never waits, and does not notice a cancel. It gives `item(x)`, `empty` when nothing is there yet, or `over` when `recv` would give none. The two look different because a loop that takes the first for the second loses what comes later. A loop that only polls never waits, so it keeps its thread, and no other task of it goes on. So wait with `recv`, and `poll` for what else is there:
 
   ```
@@ -1565,6 +1566,7 @@ stmt     = ( "let" | "var" ) ( name [ ":" type ] | path "(" name { "," name } ")
          | ( "defer" | "errdefer" ) stmt
          | leave | "yield" [ "mut" ] expr | "assert" expr
          | [ [ "await" ] "par" ] "for" bind { "," bind } "in" expr block
+         | "for" "await" name "in" expr block    (* what a channel receives *)
          | "while" expr block
          | "mut" expr                            (* a returned mut reference *)
          | expr [ assign_op expr ]
@@ -1755,12 +1757,8 @@ fn relay(r: mut net.reading, w: mut net.writing, out: channel.receiver[string], 
             }
         })
         spawn(n, fn[mut w] {
-            while true {
-                match await recv(out) {
-                    some(text) => { try await net.write(mut w, bytes(text)) },
-                    none => { return try await net.finish(mut w) },
-                }
-            }
+            for await text in out { try await net.write(mut w, bytes(text)) }
+            try await net.finish(mut w)
         })
     }
 }
@@ -2119,7 +2117,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 
 | Version | Holds |
 |---|---|
-| 0.3 | Nurseries, `spawn`, cancellation, deadlines, channels, `par for` and `await par for`, atomics, signals, `net`, `clock`, `rand`, `env`, `proc`; the simulated runtime for tests |
+| 0.3 | Nurseries, `spawn`, cancellation, deadlines, channels, `for await`, `par for` and `await par for`, atomics, signals, `net`, `clock`, `rand`, `env`, `proc`; the simulated runtime for tests |
 | 0.4 | Programs of several files, `pub extern fn`, `hook`, `wave cc`, `wave bind`, packages with `add`, `update`, `outdated` and `publish`, the lockfile, `--lib` with `--for bun`, runtime grants, `accept` and the spec lock, merging edits by several agents |
 | 0.5 | Isolates, `mutex`, `irq`, the `core` profile, fixed-size nurseries and channels |
 | 0.9 | `--prove` |

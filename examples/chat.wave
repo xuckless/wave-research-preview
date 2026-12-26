@@ -111,12 +111,8 @@ fn read_side(r: mut net.reading, id: i64, hub: channel.sender[event], ended: sig
 
 // Ends when the hub has let go of this member, and then says so to the other end.
 fn write_side(w: mut net.writing, lines: channel.receiver[blob]) fails net_err | timed_out needs { suspend, io.clock, alloc } {
-    while true {
-        match await recv(lines) {
-            some(text) => { try await nursery n within ms(patience) { try await net.write(mut w, bytes(text)) } },
-            none => { return try await net.finish(mut w) },
-        }
-    }
+    for await text in lines { try await nursery n within ms(patience) { try await net.write(mut w, bytes(text)) } }
+    try await net.finish(mut w)
 }
 
 fn converse(r: mut net.reading, w: mut net.writing, id: i64, hub: channel.sender[event], lines: channel.receiver[blob])

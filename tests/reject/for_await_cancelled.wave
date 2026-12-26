@@ -1,0 +1,8 @@
+// E0402 a linear receiver that a cancel would drop while the loop waits
+import channel
+type part = linear struct { n: i64 }
+fn done(p: move part) needs {} { let part(_n) = move p }
+fn all_of(rx: move channel.receiver[part]) needs { suspend } {
+    for await p in rx { done(move p) }
+    await drain(move rx, done)
+}

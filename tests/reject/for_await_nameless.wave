@@ -1,0 +1,9 @@
+// E0402 a linear receiver that nothing could drain after the loop
+import channel
+type part = linear struct { n: i64 }
+fn done(p: move part) needs {} { let part(_n) = move p }
+fn parts() -> channel.receiver[part] needs { alloc } {
+    let channel(_tx, rx) = channel.new[part](1)
+    rx
+}
+fn all_of() needs { suspend, alloc } { for await p in parts() { done(move p) } }

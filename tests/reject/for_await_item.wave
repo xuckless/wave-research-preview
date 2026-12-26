@@ -1,0 +1,10 @@
+// E0402 a linear item that one round leaves without using it up
+import channel
+type part = linear struct { n: i64 }
+fn done(p: move part) needs {} { let part(_n) = move p }
+fn big(rx: channel.receiver[part]) needs { suspend } {
+    for await p in rx {
+        if p.n < 9 { continue }
+        done(move p)
+    }
+}

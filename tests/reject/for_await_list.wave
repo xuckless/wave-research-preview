@@ -1,0 +1,6 @@
+// E0114 a list, for whose items nobody waits
+fn sum(xs: slice[i64]) -> i64 needs { suspend } {
+    var n = 0
+    for await x in xs { n += x }
+    n
+}

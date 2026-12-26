@@ -1066,7 +1066,7 @@ impl Cx<'_> {
                     (None, Returns::Deferred) => drop(self.say("E0114", s.at, STAYS.into())),
                     (None, Returns::Item(_)) if breaks => return St { at: s.at, kind: StKind::Do(self.leaves_items("break", s.at)) },
                     (None, Returns::Item(Across::AwaitPar)) => {}
-                    (None, Returns::Item(Across::Par | Across::Turn)) => return St { at: s.at, kind: leave(ExKind::Return(None)) },
+                    (None, Returns::Item(Across::Par | Across::Turn | Across::Await)) => return St { at: s.at, kind: leave(ExKind::Return(None)) },
                     (None, Returns::Value(_) | Returns::Undecided | Returns::Clause) => drop(self.say("E0121", s.at, "there is no loop to leave here".into())),
                 }
                 leave(if breaks { ExKind::Break } else { ExKind::Continue })
@@ -1089,8 +1089,12 @@ impl Cx<'_> {
             }
             StmtKind::Assert(e) => StKind::Assert(self.expr_as(e, &Ty::named("bool"))),
             StmtKind::For { across: across @ (Across::Par | Across::AwaitPar), binds, seq, body } => self.par(*across, binds, seq, body, s.at),
+            StmtKind::For { across: Across::Await, binds, seq, body } => {
+                let seq = self.expr(seq, None);
+                StKind::Do(self.each_of(seq, &binds[0], body, s.at))
+            }
             StmtKind::For { across: Across::Turn, binds, seq, body } => {
-                let (seq, items) = self.sequence(binds, seq);
+                let (seq, items) = self.sequence(Across::Turn, binds, seq);
                 self.scopes.push(Vec::new());
                 let binds = items.into_iter().map(|(name, ty, origin)| self.declare(name, ty, origin)).collect();
                 let body = self.loop_body(body);
@@ -1171,13 +1175,66 @@ impl Cx<'_> {
         value
     }
 
+    /// `for await x in rx`, which is a `match` that holds `rx` for the loop, with a `while true` that matches on what
+    /// `recv` gives. So all that is true of those is true of it.
+    fn each_of(&mut self, rx: Ex, bind: &Bind, body: &ast::Block, at: Span) -> Ex {
+        let ty = peel(&rx.ty).clone();
+        let item = match &ty {
+            Ty::Named(n, of) if n == "channel.receiver" => of[0].clone(),
+            _ => {
+                if ty != Ty::Never {
+                    let d = self.say("E0114", rx.at, format!("`for await` takes what a channel receives, and this is a `{ty}`"));
+                    d.hint("write `for x in …` for a list, a range or an `iter fn`");
+                }
+                Ty::Never
+            }
+        };
+        self.need("suspend", at, "`for await`");
+        let fresh = rx.fresh(self.w);
+        if fresh && self.w.class_in(&ty, &self.generics) == Class::Linear {
+            self.say("E0402", rx.at, "this receiver must be used up on every path, and nothing could name it after the loop".into()).hint("give it a name first, and `defer await drain(move …, …)`");
+        }
+        let (mode, origin) = if fresh { (Mode::Move, Origin::Owned { mutable: false }) } else { (Mode::Read, Origin::Ref { mutable: false }) };
+        let from = self.hidden(ty.clone(), origin, rx.at);
+        self.scopes.push(Vec::new());
+        let x = self.declare(&bind.name, item.clone(), Origin::Owned { mutable: false });
+        let body = self.loop_body(body);
+        self.scopes.pop();
+        let (start, end) = (rx.at, body.end);
+        let ex = |ty: Ty, kind| Ex { at: start, ty, kind };
+        let block = |kind| hir::Block { at, stmts: vec![St { at, kind }], end, value: None, ty: unit() };
+        let whole = |b: hir::Block| Ex { at, ty: unit(), kind: ExKind::Block(b) };
+        let option = Ty::of("option", item.clone());
+        let recv = ExKind::Call {
+            callee: Callee::Fn("channel".into(), "recv".into(), self.w.fns[&("channel".into(), "recv".into())].clone()),
+            types: vec![item],
+            args: vec![(Mode::Read, ex(ty, ExKind::Local(from)))],
+            fails: vec![],
+            wait: Wait::Inside,
+            heap: false,
+        };
+        let some = |parts, i| vec![Pat::Variant("option".into(), i, parts)];
+        let arms = vec![
+            hir::Arm { patterns: some(vec![Pat::Bind(x)], 1), body: whole(body) },
+            hir::Arm { patterns: some(vec![], 0), body: Ex { at, ty: Ty::Never, kind: ExKind::Break } },
+        ];
+        let next = Ex { at, ty: unit(), kind: ExKind::Match { mode: Mode::Move, value: Box::new(ex(option, recv)), arms } };
+        let turns = block(StKind::While(ex(Ty::named("bool"), ExKind::Bool(true)), block(StKind::Do(next))));
+        let held = hir::Arm { patterns: vec![Pat::Bind(from)], body: whole(turns) };
+        Ex { at, ty: unit(), kind: ExKind::Match { mode, value: Box::new(rx), arms: vec![held] } }
+    }
+
     /// What a loop goes over, and the name, type and origin of each part of an item.
-    fn sequence<'n>(&mut self, binds: &'n [Bind], seq: &Expr) -> (Ex, Vec<(&'n Name, Ty, Origin)>) {
+    fn sequence<'n>(&mut self, across: Across, binds: &'n [Bind], seq: &Expr) -> (Ex, Vec<(&'n Name, Ty, Origin)>) {
         let seq = self.opening(seq, FnKind::Iter);
         let types = match peel(&seq.ty) {
             Ty::Named(n, args) => match n.as_str() {
                 "range" | "vec" | "slice" | "array" | "buf" | "items" => vec![args[0].clone()],
                 "map" => args.clone(),
+                "channel.receiver" if across == Across::Turn => {
+                    self.unmarked(binds[0].name.at, "a loop over a receiver waits for each item".into());
+                    vec![args[0].clone()]
+                }
                 _ => vec![],
             },
             _ => vec![],

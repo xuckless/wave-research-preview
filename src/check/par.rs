@@ -24,7 +24,7 @@ const PIECES: &[(&str, &str)] = &[("slice", "chunks")];
 impl Cx<'_> {
     pub(super) fn par(&mut self, across: Across, binds: &[Bind], seq: &Expr, body: &ast::Block, at: Span) -> StKind {
         self.need("par", at, "`par for`");
-        let (seq, items) = self.sequence(binds, seq);
+        let (seq, items) = self.sequence(across, binds, seq);
         let pieces = matches!(&seq.kind, ExKind::Call { callee: Callee::Fn(m, n, _), .. } if PIECES.contains(&(m, n)));
         if (seq.opens().is_some() || peel(&seq.ty).is("items")) && !pieces {
             self.say("E0711", seq.at, "this gives one item after the other, and a `par for` needs all of them at once".into()).hint("loop over a list, a range, a map or `chunks`; `collect` makes a list");
@@ -68,7 +68,7 @@ impl Cx<'_> {
         StKind::Par { seq, item: Ex { at, ty: Ty::Fn(Arc::new(ty)), kind } }
     }
 
-    fn hidden(&mut self, ty: Ty, origin: Origin, at: Span) -> usize {
+    pub(super) fn hidden(&mut self, ty: Ty, origin: Origin, at: Span) -> usize {
         self.locals.push(Local { name: "shared".into(), at, ty, origin });
         self.locals.len() - 1
     }

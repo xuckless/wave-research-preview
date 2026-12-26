@@ -1,0 +1,92 @@
+// Loops over what a channel receives: they end when every sender is gone, and leave the rest when they are left.
+import channel
+import clock
+import term
+
+type part = linear struct { n: i64 }
+
+fn done(p: move part) needs {} { let part(_n) = move p }
+
+// The receiver is only lent to the loop, so what is left can be had afterwards.
+fn until_stop(rx: channel.receiver[string]) needs { suspend, io.term } {
+    for await x in rx {
+        if x == "skip" { continue }
+        if x == "stop" { break }
+        term.print(x)
+    }
+}
+
+// An item belongs to the body, which may give it away.
+fn all_of(rx: channel.receiver[string]) -> vec[string] needs { suspend, alloc } {
+    var got = vec.new[string]()
+    for await x in rx { push(mut got, move x) }
+    got
+}
+
+fn first_long(rx: channel.receiver[string], n: i64) -> option[string] needs { suspend } {
+    for await x in rx {
+        if len(x) >= n { return some(move x) }
+    }
+    none
+}
+
+// A linear one is drained whatever happens, also when the task is cancelled while the loop waits.
+fn sum(rx: move channel.receiver[part], most: i64) -> i64 needs { suspend } {
+    defer await drain(move rx, done)
+    var got = 0
+    for await p in rx {
+        let n = p.n
+        done(move p)
+        got += n
+        if got > most { return -1 }
+    }
+    got
+}
+
+fn count(n: i64) -> channel.receiver[i64] needs { alloc, par } {
+    let channel(tx, rx) = channel.new[i64](8)
+    for i in 0..n { assert offer(tx, i) }
+    rx
+}
+
+fn give(tx: channel.sender[part], n: i64) fails channel.closed needs { suspend } {
+    with slot = try await reserve(tx) { put(move slot, part(n: n)) }
+}
+
+fn parts(most: i64) -> i64 needs { suspend, alloc } {
+    let channel(tx, rx) = channel.new[part](1)
+    var got = 0
+    await nursery n {
+        spawn(n, fn[move tx]() { for i in 1..5 { await give(tx, i) catch _ { return } } })
+        got = await sum(move rx, most)
+    }
+    got
+}
+
+pub fn main() needs { suspend, alloc, par, io.term, io.clock } {
+    let channel(tx, rx) = channel.new[string](8)
+    for w in ["a", "skip", "b", "stop", "c", "long", "d"] { assert offer(tx, copy w) }
+    _ = move tx
+    await until_stop(rx)
+    term.print("{await first_long(rx, 3)} {await all_of(rx)} {await all_of(rx)}")
+
+    // Nobody need have a name for it.
+    var sums = 0
+    for await a in count(4) {
+        for await b in count(a) { sums += 10 * a + b }
+    }
+    term.print("{sums}")
+
+    let channel(slow_tx, slow) = channel.new[i64](1)
+    await nursery n {
+        spawn(n, fn[move slow_tx]() {
+            for i in 0..3 {
+                await clock.sleep(ms(1))
+                await send(slow_tx, i) catch _ { return }
+            }
+        })
+        // Two tasks share what comes.
+        for _ in 0..2 { spawn(n, fn() { for await x in slow { term.print("got {x}") } }) }
+    }
+    term.print("{await parts(100)} {await parts(3)}")
+}

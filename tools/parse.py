@@ -284,7 +284,10 @@ class Parser:
         wait = self.at("await") and self.t[self.i + 1][1] == "par" and self.adv()[1]
         par = self.opt("par")
         if par or self.at("for"):
-            self.eat("for"); b = self.binds(); self.eat("in"); return ("for", wait, par, b, self.expr(), self.block())
+            self.eat("for")
+            each = not par and self.opt("await")
+            b = [self.name()] if each else self.binds()
+            self.eat("in"); return ("for", wait, par, each, b, self.expr(), self.block())
         if self.opt("while"): return ("while", self.expr(), self.block())
         e = self.expr()
         if self.at(*ASSIGN): return ("assign", self.adv()[1], e, self.expr())

@@ -282,10 +282,12 @@ pub struct Stmt {
     pub kind: StmtKind,
 }
 
-/// How a `for` runs its items: in turn, on every core, or on every core where each may wait.
+/// How a `for` runs its items: in turn, in turn as they come from a channel, on every core, or on every core where each
+/// may wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Across {
     Turn,
+    Await,
     Par,
     AwaitPar,
 }

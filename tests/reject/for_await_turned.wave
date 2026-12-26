@@ -1,0 +1,7 @@
+// E0002 `await for` instead of `for await`
+import channel
+fn count(rx: channel.receiver[string]) -> i64 needs { suspend } {
+    var n = 0
+    await for x in rx { n += len(x) }
+    n
+}

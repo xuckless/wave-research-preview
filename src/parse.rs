@@ -571,6 +571,12 @@ impl Parser<'_> {
         if self.opt("mut") {
             return Ok(StmtKind::MutRef(self.expr()?));
         }
+        if self.is("await") && self.next_is("for") {
+            let mut d = Diag::new("E0002", at, "`await for x in …` is written `for await x in …`".into());
+            let word = self.toks[self.i + 1].at;
+            d.fix(Class::Semantic, "put `await` behind `for`, if a channel receives them", vec![Edit::up_to(at, word, ""), Edit::after(word, " await")]);
+            return Err(d);
+        }
         // `await` in front of anything else is an expression.
         let waits = self.next_is("par") && self.opt("await");
         let across = match (waits, self.opt("par")) {
@@ -580,7 +586,11 @@ impl Parser<'_> {
         };
         if !matches!(across, Across::Turn) || self.is("for") {
             self.eat("for")?;
-            let binds = self.binds()?;
+            let (across, binds) = if across == Across::Turn && self.opt("await") {
+                (Across::Await, vec![Bind { mutable: false, name: self.name()? }])
+            } else {
+                (across, self.binds()?)
+            };
             self.eat("in")?;
             return Ok(StmtKind::For { across, binds, seq: self.expr()?, body: self.block()? });
         }

@@ -1,0 +1,10 @@
+// E0312 a receiver given away while the loop has it
+import channel
+fn skip(rx: move channel.receiver[string]) needs { suspend } {
+    for await x in rx {
+        if x == "stop" {
+            _ = move rx
+            return
+        }
+    }
+}
