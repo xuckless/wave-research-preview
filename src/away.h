@@ -6,7 +6,7 @@
 
 /// How long work has on the thread of its task, in nanoseconds. That is what one request can cost all the others there.
 /// experiments/away/ has what more and less cost.
-enum { FIRST_TRY = 1000000 };
+enum { FIRST_TRY = 200000 };
 
 typedef struct wave_away {
   wave_call call;           // comes first

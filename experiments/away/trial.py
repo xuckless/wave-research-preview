@@ -33,7 +33,7 @@ fn spins(rounds: i64) -> reply needs { alloc } {
 # Puts another time in the place of FIRST_TRY in src/away.h, on the way to the real `clang`.
 CLANG = """#!/bin/sh
 case " $* " in
-*" - "*) sed 's/FIRST_TRY = 1000000 /FIRST_TRY = %d /' | exec %s -DWAVE_CORES=%d "$@" ;;
+*" - "*) sed 's/FIRST_TRY = 200000 /FIRST_TRY = %d /' | exec %s -DWAVE_CORES=%d "$@" ;;
 *) exec %s "$@" ;;
 esac
 """
