@@ -1,58 +1,57 @@
 // A list that grows and shrinks at both ends, such as a queue: first in, first out.
 
-// Two stacks, back to back: the front one has the first element on top, and the back one the last. Both have the
-// same room, so nothing is allocated when one runs empty and gets elements from the other.
-pub type deque[t: any] = struct { ends: array[buf[t], 2] }
-
-const FRONT: i64 = 0
-const BACK: i64 = 1
+// The elements lie side by side, with free places before and behind. When an end has none left, all of them move
+// at once, and that makes enough room for many more, so each push and pop takes the same time on the whole.
+pub type deque[t: any] = struct { items: buf[t] }
 
 pub fn new[t: any]() -> deque[t] needs { alloc } {
-    deque(ends: [buf.new[t](0), buf.new[t](0)])
+    deque(items: buf.new[t](0))
 }
 
 pub fn len[t: any](d: deque[t]) -> i64 needs {} {
-    buf.len(d.ends[FRONT]) + buf.len(d.ends[BACK])
+    buf.len(d.items)
 }
 
 pub fn push_back[t: any](d: mut deque[t], x: move t) needs { alloc }
     audit ensures len(d) == old(len(d)) + 1
 {
-    put(mut d, BACK, move x)
+    if buf.before(d.items) + len(d) == buf.cap(d.items) { make_room(mut d, false) }
+    buf.push(mut d.items, move x)
 }
 
 pub fn push_front[t: any](d: mut deque[t], x: move t) needs { alloc }
     audit ensures len(d) == old(len(d)) + 1
 {
-    put(mut d, FRONT, move x)
+    if buf.before(d.items) == 0 { make_room(mut d, true) }
+    buf.push_front(mut d.items, move x)
 }
 
 pub fn pop_back[t: any](d: mut deque[t]) -> option[t] needs {}
     audit ensures len(d) == max(old(len(d)) - 1, 0)
 {
-    take(mut d, BACK)
+    if len(d) == 0 { return none }
+    some(buf.pop(mut d.items))
 }
 
 pub fn pop_front[t: any](d: mut deque[t]) -> option[t] needs {}
     audit ensures len(d) == max(old(len(d)) - 1, 0)
 {
-    take(mut d, FRONT)
+    if len(d) == 0 { return none }
+    some(buf.pop_front(mut d.items))
 }
 
 // The element that has `i` before it.
 pub fn at[t: any](d: deque[t], i: i64) -> t from d needs {}
     requires 0 <= i and i < len(d)
 {
-    let front = buf.len(d.ends[FRONT])
-    if i < front { d.ends[FRONT][front - 1 - i] } else { d.ends[BACK][i - front] }
+    d.items[i]
 }
 
 // The same, to change it.
 pub access fn mut_at[t: any](d: mut deque[t], i: i64) -> mut t from d needs {}
     requires 0 <= i and i < len(d)
 {
-    let front = buf.len(d.ends[FRONT])
-    if i < front { yield mut d.ends[FRONT][front - 1 - i] } else { yield mut d.ends[BACK][i - front] }
+    yield mut d.items[i]
 }
 
 // All of them, the first one first.
@@ -62,50 +61,22 @@ pub iter fn each[t: any](d: deque[t]) -> t from d needs {} {
 
 // Hands every element to `f`, the first one first.
 pub fn drain[t: any](d: move deque[t], f: mut fn(move t)) needs { await f } {
-    let deque(ends) = move d
-    var both = move ends
-    reverse(mut both[FRONT])
-    await array.drain(move both, fn[mut f](end: move buf[t]) { await buf.drain(move end, mut f) })
+    let deque(items) = move d
+    await buf.drain(move items, mut f)
 }
 
-fn put[t: any](d: mut deque[t], end: i64, x: move t) needs { alloc } {
-    if buf.len(d.ends[end]) == buf.cap(d.ends[end]) { grow(mut d) }
-    buf.push(mut d.ends[end], move x)
-}
-
-fn grow[t: any](d: mut deque[t]) needs { alloc } {
-    let room = 2 * max(buf.cap(d.ends[FRONT]), buf.cap(d.ends[BACK])) + 4
-    for e in 0..2 {
-        let full = replace(mut d.ends[e], buf.new[t](room))
-        buf.drain(move full, fn[mut d](x: move t) { buf.push(mut d.ends[e], move x) })
-    }
-}
-
-fn take[t: any](d: mut deque[t], end: i64) -> option[t] needs {} {
-    if buf.len(d.ends[end]) == 0 {
-        let other = buf.len(d.ends[1 - end])
-        if other == 0 { return none }
-        if other == 1 { return some(buf.pop(mut d.ends[1 - end])) }
-        share(mut d, end)
-    }
-    some(buf.pop(mut d.ends[end]))
-}
-
-// Gives most of what the other end has to `end`, which has nothing. An eighth stays, so whoever takes from both
-// ends in turn does not move all of them each time.
-fn share[t: any](d: mut deque[t], end: i64) needs {} {
-    let other = 1 - end
-    for _ in 0..min(buf.len(d.ends[other]) / 8, buf.cap(d.ends[end])) {
-        let x = buf.pop(mut d.ends[other])
-        buf.push(mut d.ends[end], move x)
-    }
-    for e in 0..2 { reverse(mut d.ends[e]) }
-    swap(mut d.ends, 0, 1)
-}
-
-fn reverse[t: any](b: mut buf[t]) needs {} {
-    let last = buf.len(b) - 1
-    for i in 0..buf.len(b) / 2 { swap(mut b, i, last - i) }
+// Leaves three of four free places at the end that ran out of them, and one at the other. When fewer places are free
+// than taken, there will be twice as many first.
+fn make_room[t: any](d: mut deque[t], front: bool) needs { alloc } {
+    let n = len(d)
+    let grows = buf.cap(d.items) - n <= n
+    let free = if grows { n + 8 } else { buf.cap(d.items) - n }
+    let before = if front { free - free / 4 } else { free / 4 }
+    if not grows { return buf.shift(mut d.items, before) }
+    var larger = buf.new[t](n + free)
+    buf.shift(mut larger, before)
+    let full = replace(mut d.items, move larger)
+    buf.drain(move full, fn[mut d](x: move t) { buf.push(mut d.items, move x) })
 }
 
 test "both ends hold what a plain list would" {

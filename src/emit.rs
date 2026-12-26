@@ -1153,7 +1153,9 @@ impl<'a> Emit<'a> {
         let row = format!("  {{{}, {}, {}}},\n", quoted(name), self.at(f.at), quoted(&f.name));
         self.names.push_str(&row);
         // What makes a room and fills it is slow by itself, and a copy of it in its caller is in the way of the rest.
-        let fills = f.body.loops() && f.body.exprs().iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(m, n, _), .. } if m == "buf" && n == "new"));
+        let calls = f.body.exprs();
+        let calls = |name: &str| calls.iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(m, n, _), .. } if m == "buf" && n == name));
+        let fills = calls("new") && (f.body.loops() || calls("drain"));
         let apart = if fills { "__attribute__((noinline)) " } else { "" };
         let head = format!("{inline}static {apart}{ret} {name}({}{list})", self.context());
         let deep = if foreign { "(void)depth;\n".into() } else { format!("if (UNLIKELY(WAVE_FULL(depth))) trap_depth({}, {});\n", quoted(&f.name), self.at(f.at)) };
