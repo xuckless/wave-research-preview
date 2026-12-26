@@ -349,6 +349,20 @@ fn whole(v: slice[i64], less: bool) -> i64 needs {} {
     n
 }
 
+// Both read what they wrote. A block that runs again has to find what was there before.
+fn running(v: mut slice[i64], from: i64) needs {} {
+    for i in from..len(v) { v[i] += v[i - from] }
+}
+
+fn ahead(v: mut slice[i64], by: i64) needs {} {
+    var i = 0
+    while i < len(v) - 1 {
+        let next = i + 1
+        v[next] = v[next] * 2 - v[i] + by
+        i += 1
+    }
+}
+
 fn in_loops(name: str, n: i64) -> i64 needs { alloc } {
     let a = long_list(3000, 1500, 2147483647)
     var c = long_list(3000, 0, 0)
@@ -364,6 +378,13 @@ fn in_loops(name: str, n: i64) -> i64 needs { alloc } {
     if name == "loop_leaps" { return leaps(a) }
     if name == "loop_hill" { hill(mut c, a[0..500]) }
     if name == "loop_adding" { return summed(a, -9223372036854775807 + 6000) }
+    var numbers = many(1700, 9223372036854775807)
+    if name == "loop_running" { running(mut numbers, 1) }
+    if name == "loop_running_far" { running(mut numbers, 3) }
+    numbers[1300] = -4611686018427387904
+    if name == "while_running" { ahead(mut numbers, 1) }
+    numbers[1300] = 9223372036854775807 - 3 * 1300
+    if name == "loop_running_on" { running(mut numbers, 1) }
     if name == "while_past" { every(mut c, 3001, 10) }
     if name == "while_back" { every(mut c, 3000, -1) }
     if name == "while_edge" { return to_the_edge(a, 9223372036854775807 - 5000, 3) }
