@@ -1,0 +1,14 @@
+// Reads a file on which somebody else has a lease, by its path or below a folder.
+import fs
+import term
+
+fn length(below: bool) -> i64 fails fs_err needs { io, suspend, alloc } {
+    var f = if below { try await fs.open_under(".", "leased") } else { try await fs.open("leased") }
+    defer await fs.close(move f)
+    len(try await fs.read_all(mut f))
+}
+
+fn main(args: vec[string]) needs { io, suspend, alloc } {
+    let n = catch await length(args[1] == "below")
+    term.print("{n}")
+}
