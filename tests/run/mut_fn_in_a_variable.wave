@@ -8,6 +8,10 @@ fn two(f: mut fn(i64), g: mut fn(i64)) needs { f, g } {
     g(2)
 }
 
+fn shown(x: move i64) needs { io.term, alloc } { term.print("{x}") }
+
+fn through(v: move vec[i64], f: mut fn(move i64)) needs { f } { drain(move v, mut f) }
+
 fn main() needs { io.term, alloc } {
     var sum = 0
     if sum == 0 {
@@ -17,6 +21,8 @@ fn main() needs { io.term, alloc } {
         var plain: mut fn(i64) needs { io.term, alloc } = fn(x: i64) { term.print("{x}") }
         on(mut plain)
         two(mut add, mut plain)
+        // A function with a name, handed on by a function that got it with `mut`.
+        through([5, 6], shown)
     }
     term.print("{sum}")
 }

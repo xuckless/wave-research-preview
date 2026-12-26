@@ -1713,6 +1713,8 @@ impl<'a> Interp<'a> {
                 self.enter(self.fun(module, name), vec![], args)
             },
             Value::Closure(base, closure, moved) => (*base, *closure, moved.clone()),
+            // Handed on with `mut`.
+            Value::Ref(_) => return self.apply(&self.own(f.clone()), args),
             _ => unreachable!("only functions are called"),
         };
         // SAFETY: closures point into the program, which outlives the interpreter and never changes.
