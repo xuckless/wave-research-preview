@@ -834,7 +834,7 @@ fn contained(c: move net.conn) needs { suspend, io.clock, alloc } {
 - **Cancelled** from outside, it ends as any task does: its `defer`s run, with five seconds for them.
 - **It has one task.** A `spawn` or a `par for` in there, also far down, is refused with `E0715`, since a trap ends the task that it comes from and no other. Not built yet: tasks inside.
 - **Memory.** Its heap begins with 1 KB instead of 64, since many that wait hold little. What the runtime keeps for it, such as a timer, is not counted. An answer is counted as soon as the work has it, and one that is larger than what is left is refused before it is there.
-- **Cost.** A connection that has asked once and waits holds 9.3 KB in an isolate and 6.3 without. The example server answered 1.9% fewer requests with each session in one, on top of each answer, than the 266,557 a second without. Both on an i7-14700F, the middle of 7 runs in turns, measured on C that was changed by hand before the compiler made it.
+- **Cost.** The example server before `http` answered 4% fewer requests a second with each session in one, on top of each answer, and a connection that has asked once and waits holds 8.8 KB instead of 6.9 (an i7-14700F, the middle of seven runs in turns). A program without such work has nothing of this in it.
 
 ### Interrupts
 
