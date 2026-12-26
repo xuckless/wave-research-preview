@@ -2256,14 +2256,18 @@ static int wave_try(const wave_case *cases, int count) {
   wave_tests_on = pthread_self();
   int wrong = 0;
   pid_t parent = getpid();
-  // `wave ci` has what a case comes to in a file of its own, apart from what the case prints, and with it which one runs.
+  // C may end the process of a case, and with 0 at that. So a case says here that it came to its end.
+  volatile bool *through = mmap(0, sizeof *through, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+  if (through == MAP_FAILED) wave_trap(0, "out of memory");
+  // `wave ci` has what becomes of each case, by its number, in a file apart from what the cases print.
   const char *file = getenv("WAVE_CASES");
-  FILE *told = file ? fopen(file, "w") : stderr;
-  if (!told) wave_trap(0, "%s: %s", file, strerror(errno));
+  FILE *told = file ? fopen(file, "w") : 0;
+  if (file && !told) wave_trap(0, "%s: %s", file, strerror(errno));
   // It is in a group of its own there, which no key ends.
   if (file) wave_ends_with(getppid());
   for (int i = 0; i < count; i++) {
-    if (file) fprintf(told, "%s:%u: %s begins\n", WAVE_PATH(cases[i].at), WAVE_LINE(cases[i].at), cases[i].what), fflush(told);
+    if (told) fprintf(told, "%d begins\n", i), fflush(told);
+    *through = false;
     fflush(stdout);
     pid_t child = fork();
     if (!child) {
@@ -2275,15 +2279,23 @@ static int wave_try(const wave_case *cases, int count) {
 #endif
       wave_thread_over();
       if (wave_live) fprintf(stderr, "%lld allocations were never freed\n", (long long)wave_live);
+      *through = true;
       _Exit(wave_live ? LEAKED : held ? 0 : 1);
     }
     int status = 0;
     while (waitpid(child, &status, 0) < 0 && errno == EINTR);
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
-    if (code == (cases[i].traps ? TRAPPED : 0)) continue;
-    wrong++;
-    fprintf(told, "%s:%u: %s went wrong: exit %d\n", WAVE_PATH(cases[i].at), WAVE_LINE(cases[i].at), cases[i].what, code);
-    fflush(told);
+    bool early = !status && !*through, right = !early && code == (cases[i].traps ? TRAPPED : 0);
+    wrong += !right;
+    if (told) {
+      if (right || early) fprintf(told, "%d %s\n", i, right ? "fine" : "early");
+      else fprintf(told, "%d exit %d\n", i, code);
+      fflush(told);
+    } else if (early) {
+      fprintf(stderr, "%s:%u: %s ended the program with exit code 0 before it was through\n", WAVE_PATH(cases[i].at), WAVE_LINE(cases[i].at), cases[i].what);
+    } else if (!right) {
+      fprintf(stderr, "%s:%u: %s went wrong: exit %d\n", WAVE_PATH(cases[i].at), WAVE_LINE(cases[i].at), cases[i].what, code);
+    }
   }
   return wrong;
 }

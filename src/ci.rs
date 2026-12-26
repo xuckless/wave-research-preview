@@ -18,15 +18,24 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 unsafe extern "C" {
     fn dup2(from: c_int, to: c_int) -> c_int;
     fn getentropy(to: *mut c_void, len: usize) -> c_int;
     fn kill(pid: c_int, signal: c_int) -> c_int;
+    fn raise(signal: c_int) -> c_int;
+    fn signal(which: c_int, how: usize) -> usize;
+    fn waitid(kind: c_int, id: c_int, info: *mut [u64; 32], options: c_int) -> c_int;
 }
 
 const SIGKILL: c_int = 9;
+/// What asks a program to end: that its terminal is gone, a key, and whoever stops a job.
+const ENDS: [c_int; 3] = [1, 2, 15];
+const P_PID: c_int = 1;
+/// Whether it has ended (4), without waiting for it (1) and without giving its number back.
+const HAS_ENDED: c_int = 4 | 1 | if cfg!(target_os = "macos") { 0x20 } else { 0x0100_0000 };
 
 /// How long the examples and tests of one program may take. `check` stops one that takes more than some seconds, and this is
 /// for those that it does not run, for sanitizers and for slow servers.
@@ -150,6 +159,8 @@ pub fn ci() -> ExitCode {
     if let Some(word) = &github {
         println!("::stop-commands::{word}");
     }
+    // SAFETY: `ended_by` does only what a handler may.
+    ENDS.iter().for_each(|which| unsafe { signal(*which, ended_by as extern "C" fn(c_int) as usize); });
     let mut work = Work { folder, scratch, project: None, programs: None, failed: HashSet::new() };
     let (mut lines, mut found, mut fine) = (Vec::new(), Vec::new(), true);
     for (name, needs, run) in STEPS {
@@ -276,96 +287,154 @@ fn wanted(kind: Made, out: String) -> Build {
 
 fn compiled(work: &mut Work) -> (String, Vec<Finding>) {
     let programs: Vec<Mutex<&mut Checked>> = work.programs.as_mut().expect("the step needs them").iter_mut().filter(|p| cases(&p.program) > 0).map(Mutex::new).collect();
-    let ran = programs.iter().map(|p| cases(&p.lock().unwrap().program)).sum();
     let done = crew::all(programs.len(), || (), |(), i| tried(&work.scratch.join(i.to_string()), &mut programs[i].lock().unwrap(), &work.failed));
-    let known: usize = done.iter().map(|d| d.1).sum();
-    let says = tried_out(ran) + &if known == 0 { String::new() } else { format!(", with {known} that failed in `check` already") };
+    let (fine, known) = done.iter().fold((0, 0), |sum, d| (sum.0 + d.fine, sum.1 + d.known));
+    let says = tried_out(fine + known) + &if known == 0 { String::new() } else { format!(", with {known} that failed in `check` already") };
     // Two programs may have a file in common, and with it its tests.
     let mut found: Vec<Finding> = vec![];
-    done.into_iter().flat_map(|d| d.0).for_each(|f| if !found.contains(&f) { found.push(f) });
+    done.into_iter().flat_map(|d| d.found).for_each(|f| if !found.contains(&f) { found.push(f) });
     (says, found)
+}
+
+/// What became of the examples and tests of a program.
+#[derive(Default)]
+struct Tried {
+    fine: usize,
+    /// Those that go wrong as they did in `check`.
+    known: usize,
+    found: Vec<Finding>,
+}
+
+/// How far an example or a test came.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stand {
+    Waits,
+    Runs,
+    Fine,
+    /// C ended its process, and said that all was well.
+    Early,
+    Exit(i32),
 }
 
 /// Compiles the examples and tests of a program and runs them. What they print is C's as well, so it goes into a file: nobody
 /// else hears a process that C left behind. They start in an empty folder, where no path leads to the project by accident.
-/// Beside what it found it gives how many go wrong as they did in `check`.
-fn tried(folder: &Path, p: &mut Checked, failed: &HashSet<(String, u32)>) -> (Vec<Finding>, usize) {
-    let [tests, log, cases, inside] = ["tests", "log", "cases", "inside"].map(|name| folder.join(name));
+fn tried(folder: &Path, p: &mut Checked, failed: &HashSet<(String, u32)>) -> Tried {
+    let only = |found| Tried { found, ..Tried::default() };
+    let [tests, log, told, inside] = ["tests", "log", "cases", "inside"].map(|name| folder.join(name));
     if let Err(e) = std::fs::create_dir_all(&inside) {
-        return (Finding::of(Fault::io(&inside.display().to_string(), e)), 0);
+        return only(Finding::of(Fault::io(&inside.display().to_string(), e)));
     }
     if let Err(faults) = wanted(Made::Tests, tests.display().to_string()).make(&p.world, &mut p.program, &p.path) {
-        return (Finding::all(faults), 0);
+        return only(Finding::all(faults));
     }
     let ended = std::fs::File::create(&log).and_then(|file| {
         let mut command = Command::new(&tests);
-        command.current_dir(&inside).env("WAVE_CASES", &cases).stdin(Stdio::null()).stdout(file.try_clone()?).stderr(file);
+        command.current_dir(&inside).env("WAVE_CASES", &told).stdin(Stdio::null()).stdout(file.try_clone()?).stderr(file);
         ended_within(&mut command, LIMIT)
     });
     let ended = match ended {
-        Ok(Some(ended)) if ended.success() => return (vec![], 0),
         Ok(ended) => ended,
-        Err(e) => return (Finding::of(Fault::io(&tests.display().to_string(), e)), 0),
+        Err(e) => return only(Finding::of(Fault::io(&tests.display().to_string(), e))),
     };
+    let how = ended.map_or_else(|| format!("was stopped after {} minutes", LIMIT.as_secs() / 60), |ended| format!("ended with {ended}"));
     let read = |path| String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
-    let paths: Vec<&str> = p.world.source.parts.iter().filter(|part| part.package == 0).map(|part| part.path.as_str()).collect();
-    let said = read(&cases);
-    let (wrong, last) = results(&said, &paths);
-    // As there, it said no or it trapped. A crash or a leak is something else.
-    let (known, new): (Vec<_>, Vec<_>) = wrong.into_iter().partition(|c| [1, i32::from(TRAPPED)].contains(&c.exit) && failed.contains(&(c.path.to_string(), c.line)));
-    let mut found: Vec<Finding> = new.iter().map(|c| Finding::new(Path::new(c.path), c.line, format!("{} goes wrong when it is compiled: exit {}", c.what, c.exit))).collect();
-    match (ended, last) {
-        (None, Some(c)) => {
-            let why = format!("{} runs when the examples and tests of this program have had {} minutes, so they were stopped", c.what, LIMIT.as_secs() / 60);
-            found.push(Finding::new(Path::new(c.path), c.line, why));
-        }
-        (None, None) => found.push(Finding::new(Path::new(&p.path), 1, format!("its examples and tests, compiled, did not end within {} minutes", LIMIT.as_secs() / 60))),
-        (Some(ended), _) if found.is_empty() && known.is_empty() => found.push(Finding::new(Path::new(&p.path), 1, format!("its examples and tests, compiled, ended with {ended}"))),
-        (Some(_), _) => {}
+    let cases = named(p);
+    let mut out = Tried::default();
+    let mut waits = vec![];
+    for ((path, line, what), stand) in cases.iter().zip(stands(&read(&told), cases.len())) {
+        let why = match stand {
+            Stand::Fine => {
+                out.fine += 1;
+                continue;
+            }
+            // As there, it said no or it trapped. A crash or a leak is something else.
+            Stand::Exit(code) if [1, i32::from(TRAPPED)].contains(&code) && failed.contains(&(path.clone(), *line)) => {
+                out.known += 1;
+                continue;
+            }
+            Stand::Waits => {
+                waits.push((path, *line, what));
+                continue;
+            }
+            Stand::Exit(code) => format!("{what} goes wrong when it is compiled: exit {code}"),
+            Stand::Early => format!("{what} ended the program with exit code 0 before it was through"),
+            Stand::Runs => format!("{what} was running when the program with the examples and tests {how}"),
+        };
+        out.found.push(Finding::new(Path::new(path), *line, why));
     }
-    if !found.is_empty() {
+    if let Some((path, line, what)) = waits.first() {
+        let why = format!("not run, since the program with the examples and tests {how}: {what}{}", if waits.len() == 1 { String::new() } else { format!(" and {} behind it", waits.len() - 1) });
+        out.found.push(Finding::new(Path::new(path), *line, why));
+    }
+    if out.found.is_empty() && out.known == 0 && !ended.is_some_and(|e| e.success()) {
+        out.found.push(Finding::new(Path::new(&p.path), 1, format!("the program with its examples and tests {how}")));
+    }
+    if !out.found.is_empty() {
         Turn::to_print();
         read(&log).lines().for_each(|l| println!("{}", harmless(l)));
     }
-    (found.into_iter().map(Finding::told).collect(), known.len())
+    out.found = out.found.into_iter().map(Finding::told).collect();
+    out
 }
 
-/// What `wave_try` in runtime.h says of an example or a test.
-#[derive(Debug, PartialEq)]
-struct Case<'a> {
-    path: &'a str,
-    line: u32,
-    what: &'a str,
-    exit: i32,
+/// Where each example and test stands and what it is, in the order in which `Root::Tests` in emit.rs runs them.
+fn named(p: &Checked) -> Vec<(String, u32, String)> {
+    let examples = p.program.fns.iter().flat_map(|f| f.examples.iter().map(move |e| (e.at, format!("example of {}", f.name))));
+    let tests = p.program.tests.iter().map(|t| (t.1, format!("test {}", t.0)));
+    examples.chain(tests).map(|(at, what)| (p.world.source.path(at).into(), at.line, what)).collect()
 }
 
-/// Those that went wrong, and the one that began last. C can write into the file too, so only places in `paths` count.
-fn results<'a>(text: &'a str, paths: &[&'a str]) -> (Vec<Case<'a>>, Option<Case<'a>>) {
-    let case = |place: &'a str, exit| {
-        let (path, rest) = paths.iter().find_map(|path| Some((*path, place.strip_prefix(path)?.strip_prefix(':')?)))?;
-        let (line, what) = rest.split_once(": ")?;
-        Some(Case { path, line: line.parse().ok()?, what, exit })
-    };
-    let wrong = text.lines().filter_map(|l| l.rsplit_once(" went wrong: exit ")).filter_map(|(place, exit)| case(place, exit.parse().ok()?));
-    let began = text.lines().filter_map(|l| l.strip_suffix(" begins")).filter_map(|place| case(place, 0));
-    (wrong.collect(), began.last())
+/// What `wave_try` in runtime.h says of so many cases. One of which it says nothing did not run.
+fn stands(told: &str, cases: usize) -> Vec<Stand> {
+    let mut all = vec![Stand::Waits; cases];
+    for (case, word) in told.lines().filter_map(|l| l.split_once(' ')) {
+        let Some(stand) = case.parse().ok().and_then(|i: usize| all.get_mut(i)) else { continue };
+        *stand = match word {
+            "begins" => Stand::Runs,
+            "fine" => Stand::Fine,
+            "early" => Stand::Early,
+            _ => word.strip_prefix("exit ").and_then(|code| code.parse().ok()).map_or(*stand, Stand::Exit),
+        };
+    }
+    all
 }
 
-/// How it ended, or nothing if it took longer. Then all that it has started is ended with it, but for what left its group.
+/// The groups of the programs that run, or 0. Whoever ends `wave ci` ends them.
+static GROUPS: [AtomicI32; crew::MOST] = [const { AtomicI32::new(0) }; crew::MOST];
+
+/// Goes on as the signal wants once the groups are gone.
+extern "C" fn ended_by(which: c_int) {
+    for group in GROUPS.iter().map(|g| g.load(Ordering::SeqCst)).filter(|g| *g > 0) {
+        // SAFETY: a group is taken off the list before its number is given back.
+        unsafe { kill(-group, SIGKILL) };
+    }
+    // SAFETY: 0 is what the system does by itself, which it does when this returns.
+    unsafe {
+        signal(which, 0);
+        raise(which);
+    }
+}
+
+/// How it ended, or nothing if it took longer. All that it has started is ended with it, but for what left its group.
 fn ended_within(command: &mut Command, limit: Duration) -> std::io::Result<Option<ExitStatus>> {
     let (mut child, start) = (command.process_group(0).spawn()?, Instant::now());
-    loop {
-        if let Some(ended) = child.try_wait()? {
-            return Ok(Some(ended));
-        }
-        if start.elapsed() > limit {
-            // SAFETY: nobody has waited for it, so the number is still that of its group.
-            unsafe { kill(-(child.id() as c_int), SIGKILL) };
-            child.wait()?;
-            return Ok(None);
+    let group = child.id() as c_int;
+    let place = GROUPS.iter().find(|g| g.compare_exchange(0, group, Ordering::SeqCst, Ordering::SeqCst).is_ok());
+    // Until it is waited for, its number is that of its group and of nobody else.
+    let in_time = loop {
+        let mut about = [0; 32];
+        // SAFETY: there is room for more than any system's `siginfo_t`, whose first number is the signal of a child that has ended.
+        let asked = unsafe { waitid(P_PID, group, &mut about, HAS_ENDED) };
+        if asked < 0 || about[0] != 0 || start.elapsed() > limit {
+            break asked < 0 || about[0] != 0;
         }
         std::thread::sleep(Duration::from_millis(5));
-    }
+    };
+    // SAFETY: as said above.
+    unsafe { kill(-group, SIGKILL) };
+    place.inspect(|g| g.store(0, Ordering::SeqCst));
+    let ended = child.wait()?;
+    Ok(in_time.then_some(ended))
 }
 
 fn built(work: &mut Work) -> (String, Vec<Finding>) {
@@ -453,9 +522,9 @@ fn placed(file: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Case, Finding, command, ended_within, results};
+    use super::{Finding, Stand, command, ended_within, stands};
     use std::process::Command;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn nothing_in_a_finding_is_a_command() {
@@ -472,22 +541,23 @@ mod tests {
     }
 
     #[test]
-    fn what_takes_too_long_ends_with_all_it_started() {
-        // Both hold the pipe, so it ends with the last of them.
-        let (mut hears, says) = std::io::pipe().unwrap();
-        let mut long = Command::new("sh");
-        long.args(["-c", "sleep 60 & sleep 60"]).stdout(says);
-        assert!(ended_within(&mut long, Duration::from_millis(100)).unwrap().is_none());
-        drop(long);
-        assert_eq!(std::io::Read::read(&mut hears, &mut [0]).unwrap(), 0);
-        assert!(ended_within(&mut Command::new("true"), Duration::from_secs(60)).unwrap().unwrap().success());
+    fn what_ends_takes_along_all_that_it_started() {
+        for (script, limit) in [("sleep 60 & sleep 60", Duration::from_millis(100)), ("sleep 60 & exit 3", Duration::from_secs(50))] {
+            // All of them hold the pipe, so it ends with the last.
+            let (mut hears, says) = std::io::pipe().unwrap();
+            let mut command = Command::new("sh");
+            command.args(["-c", script]).stdout(says);
+            let (start, ended) = (Instant::now(), ended_within(&mut command, limit).unwrap());
+            drop(command);
+            assert_eq!(std::io::Read::read(&mut hears, &mut [0]).unwrap(), 0);
+            assert!(start.elapsed() < Duration::from_secs(50));
+            assert_eq!(ended.and_then(|e| e.code()), script.ends_with('3').then_some(3));
+        }
     }
 
     #[test]
-    fn a_case_is_told_by_its_place() {
-        let text = "a.wave:3: test x: y begins\na.wave:3: test x: y went wrong: exit -11\nelse.wave:1: test z went wrong: exit 1\nb.wave:7: example of f begins\n::error::no begins\nb.wave:x: test w begins\n";
-        let (wrong, last) = results(text, &["a.wave", "b.wave"]);
-        assert_eq!(wrong, [Case { path: "a.wave", line: 3, what: "test x: y", exit: -11 }]);
-        assert_eq!(last, Some(Case { path: "b.wave", line: 7, what: "example of f", exit: 0 }));
+    fn what_is_not_told_did_not_run() {
+        let told = "0 begins\n0 fine\n1 begins\n1 exit -11\n2 begins\n2 early\n9 fine\n::error::no\n3 begins\n3 else\n";
+        assert_eq!(stands(told, 5), [Stand::Fine, Stand::Exit(-11), Stand::Early, Stand::Runs, Stand::Waits]);
     }
 }

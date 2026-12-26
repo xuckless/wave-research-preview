@@ -10,7 +10,7 @@ use std::thread::{Builder, available_parallelism, scope};
 
 /// The computer belongs to somebody who works on it, so half of it is left alone. Nor may there be more than this: the
 /// interpreter gives each task that waits a thread, up to 500 of them, and macOS lets a process have 4,096.
-const MOST: usize = 8;
+pub const MOST: usize = 8;
 /// No further job begins while those that run hold more bytes than this together. None is stopped for it, so what a job
 /// gives does not depend on how many run beside it.
 const FULL: isize = 1 << 30;
