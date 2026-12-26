@@ -84,12 +84,16 @@ WHOLE = [("hook", "", "thread", 10), ("wrong", "ends", "thread", 5), ("wrong", "
 
 
 def run(command, limit=120):
-    """Ends whatever it started when that takes too long."""
+    """Ends whatever it started when that takes too long, or when this is ended itself."""
     p = subprocess.Popen(["nice", *map(str, command)], env={**os.environ, "TSAN_OPTIONS": "atexit_sleep_ms=0"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     try: out = p.communicate(timeout=limit)[0]
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
         out = p.communicate()[0] + b"\ntook too long\n"
+    finally:
+        # A child that a row forked may be left as well.
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError): pass
     return p.returncode, out.decode(errors="replace")
 
 
@@ -153,4 +157,6 @@ def main():
     sys.exit(bool(notices))
 
 
+# Otherwise it would end without any `finally`.
+for ends in (signal.SIGTERM, signal.SIGHUP): signal.signal(ends, lambda number, _: sys.exit(128 + number))
 main()
