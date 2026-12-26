@@ -3,6 +3,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 /// How often the system still has memory.
 static int regions_left = 1 << 20;
 static void *map_some(void *at, size_t n, int may, int how, int file, off_t from) { return regions_left-- > 0 ? mmap(at, n, may, how, file, from) : MAP_FAILED; }
@@ -227,7 +228,7 @@ static void too_large(void) { CHECK(*(volatile uint8_t *)wave_alloc(INT64_MAX, 1
 /// of it do the same.
 static void work(uint32_t *seed, int rounds, int deep) {
   wave_work own;
-  wave_isolate_in(&own, 1 + draw(seed) % 2000000);
+  wave_isolate_in(&own, 1 + draw(seed) % 2000000, INT64_MAX);
   if (!_setjmp(own.own.back)) {
     block held[HELD] = {{0}};
     for (int n = 0; n < rounds; n++) {
@@ -238,7 +239,9 @@ static void work(uint32_t *seed, int rounds, int deep) {
       if (deep && draw(seed) % 500 == 0) work(seed, rounds / 4, deep - 1);
     }
     if (draw(seed) % 2) wave_trap(0, "enough");
-    for (int i = 0; i < HELD; i++) if (held[i].p) block_look(held[i], held[i].bytes);
+    // Large ones leave with what is in them, and are like any other there. The rest goes with the isolate.
+    wave_isolate_out(&own);
+    for (int i = 0; i < HELD; i++) if (held[i].p && wave_let_out(held[i].p, (size_t)held[i].bytes)) block_end(held[i]); else if (held[i].p) block_look(held[i], held[i].bytes);
   }
   wave_isolate_out(&own);
   wave_isolate_over(&own);
@@ -258,11 +261,77 @@ static void isolates(void) {
   wave_free(wave_alloc(1, 32), 1, 32);
   nothing_is_out();
 }
+
+#define MS INT64_C(1000000)
+/// Rounds for so long in an isolate that may take so long, with others in it that may take less or more. None ends before its
+/// time, and only one that is late.
+static void rounds(uint32_t *seed, int deep) {
+  wave_work own;
+  int64_t may = draw(seed) % 2000 * 1000, takes = draw(seed) % 2000 * 1000, start = wave_moment();
+  wave_isolate_in(&own, 1, may);
+  if (!_setjmp(own.own.back)) {
+    if (deep) rounds(seed, deep - 1);
+    while (wave_moment() - start < takes) WAVE_LOOK(0);
+  } else {
+    CHECK(own.own.why == TOO_LATE && wave_moment() - start >= may);
+  }
+  wave_isolate_out(&own);
+  wave_isolate_over(&own);
+}
+/// Work without an end in two isolates. Whichever has less time ends it, and at once.
+static void for_ever(int64_t outer, int64_t inner) {
+  wave_work a, b;
+  int64_t start = wave_moment();
+  wave_isolate_in(&a, 1, outer);
+  if (!_setjmp(a.own.back)) {
+    wave_isolate_in(&b, 1, inner);
+    if (!_setjmp(b.own.back)) for (;;) WAVE_LOOK(0);
+    CHECK(b.own.why == TOO_LATE);
+    wave_isolate_out(&b);
+    wave_isolate_over(&b);
+  }
+  CHECK((a.own.why == TOO_LATE) == (outer < inner) && wave_moment() - start < LINGERS / 2);
+  wave_isolate_out(&a);
+  wave_isolate_over(&a);
+}
+static void *hurries(void *of) {
+  uint32_t seed = (uint32_t)(uintptr_t)of;
+  for (int i = 0; i < 50; i++) rounds(&seed, 2);
+  CHECK(!wave_in && atomic_load(&wave_mine_watched->due) == INT64_MAX);
+  return NULL;
+}
+static void deadlines(void) {
+  // Whoever is never told would wait for ever.
+  alarm(10);
+  CHECK(!wave_watch.runs && freopen("/dev/null", "w", stderr));
+  pthread_t all[THREADS];
+  for (int i = 0; i < THREADS; i++) all[i] = start(hurries, (void *)(uintptr_t)(i + 1));
+  for (int i = 0; i < THREADS; i++) pthread_join(all[i], NULL);
+  CHECK(!wave_watch.all);
+  for_ever(MS, INT64_MAX);
+  // The helper has gone to sleep by then, and has to be woken.
+  nanosleep(&(struct timespec){0, 20 * MS}, NULL);
+  for_ever(5000 * MS, MS);
+  // A child has no helper, and gets one.
+  pid_t child = fork();
+  if (!child) alarm(5), for_ever(MS, 2 * MS), _exit(0);
+  int how;
+  CHECK(waitpid(child, &how, 0) == child && how == 0);
+  // The helper ends with nothing to do.
+  for (int i = 0; i < 300; i++) {
+    pthread_mutex_lock(&wave_watch.lock);
+    bool runs = wave_watch.runs;
+    pthread_mutex_unlock(&wave_watch.lock);
+    if (!runs) return for_ever(MS, 2 * MS);
+    nanosleep(&(struct timespec){0, 10000000}, NULL);
+  }
+  CHECK(!"the helper has ended");
+}
 #endif
 
 static const struct { const char *name; void (*run)(void); } rows[] = {
 #ifdef WAVE_ISOLATES
-  {"isolates", isolates},
+  {"isolates", isolates}, {"deadlines", deadlines},
 #endif
   {"classes", classes}, {"threads", threads}, {"one_way", one_way}, {"ends", ends}, {"late", late}, {"gaps", gaps}, {"returns", returns}, {"full", full}, {"too_much", too_much}, {"too_large", too_large},
 };

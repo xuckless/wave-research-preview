@@ -123,6 +123,16 @@ static void wave_last_words(void) {
 /// The one that this thread works in. A trap in there ends that work alone. See alloc.h and isolate.h.
 typedef struct wave_isolate wave_isolate;
 static WAVE_OWN wave_isolate *wave_in;
+/// Zero, or a moment that has passed when some isolate should have ended before it. Each round of a loop looks here, or each
+/// block of them. A function that may recurse compares its depth with `wave_most_calls`, which is zero in that case, since a
+/// second branch there costs a quarter of a small function. See isolate.h.
+static _Atomic int64_t wave_passed;
+static _Atomic int wave_most_calls = MAX_CALLS;
+#define WAVE_MOST_CALLS atomic_load_explicit(&wave_most_calls, memory_order_relaxed)
+/// Called where it almost never is, so it saves the registers and not the loop.
+#define WAVE_SELDOM __attribute__((cold, noinline, preserve_most))
+WAVE_SELDOM static void wave_late(wave_at at);
+#define WAVE_LOOK(at) if (UNLIKELY(atomic_load_explicit(&wave_passed, memory_order_relaxed))) wave_late(at)
 COLD static void wave_isolate_ends(void);
 #endif
 #ifdef WAVE_LIBRARY
@@ -172,7 +182,7 @@ typedef pthread_once_t wave_first;
 COLD static void trap_depth(const char *name, wave_at at) { wave_trap(at, "the stack is full: %d calls deep, in `%s`", MAX_CALLS, name); }
 /// How many calls deep a function is.
 typedef int wave_deep;
-#define WAVE_FULL(depth) ((depth) >= MAX_CALLS)
+#define WAVE_FULL(depth, most) ((depth) >= (most))
 #define WAVE_ON_THIS(depth) (depth)
 #endif
 COLD static void wave_trap_text(wave_at at, string message) { wave_trap(at, "%.*s", (int)message.len, (const char *)message.data); }

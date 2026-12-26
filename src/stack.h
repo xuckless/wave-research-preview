@@ -5,7 +5,7 @@
 enum { DEEPEST = 1 << 14 };
 _Static_assert(MAX_CALLS < DEEPEST, "the number of calls runs into the place");
 typedef int64_t wave_deep;
-#define WAVE_FULL(depth) (((depth) & (DEEPEST - 1)) >= MAX_CALLS || (uintptr_t)__builtin_frame_address(0) < (uintptr_t)(depth))
+#define WAVE_FULL(depth, most) (((depth) & (DEEPEST - 1)) >= (most) || (uintptr_t)__builtin_frame_address(0) < (uintptr_t)(depth))
 COLD static void trap_depth(const char *name, wave_at at) { wave_trap(at, "the stack is full, in `%s`", name); }
 
 /// What is left free for the C that a call needs, such as that which says why it traps. Small stacks leave an eighth.

@@ -1,4 +1,4 @@
-//! `isolate.run(mb(16), page, r)`: the call `page(r)` becomes a function that takes nothing along, and whatever its memory
+//! `isolate.run(mb(16), ms(500), page, r)`: the call `page(r)` becomes a function that takes nothing along, and whatever its memory
 //! would outlive, or a trap would leave half changed, is refused.
 
 use super::par::Fit;
@@ -22,10 +22,12 @@ const STAYS_OUT: &[(&str, &str)] = &[
     ("cptr", "and only C knows whose memory that is"),
 ];
 
+const SUCH_AS: &str = "such as `isolate.run(mb(16), ms(500), page, r)` for `page(r)`";
+
 impl Cx<'_> {
     pub(super) fn isolate(&mut self, sig: &Sig, types: Vec<Ty>, args: &[ast::Arg], want: Option<&Ty>, at: Span, marks: Marks) -> Ex {
-        let [most, f, given @ ..] = args else {
-            return self.no_work("E0105", at, "`isolate.run` takes a limit in bytes, the name of a function, and what that takes", "such as `isolate.run(mb(16), page, r)` for `page(r)`");
+        let [most, within, f, given @ ..] = args else {
+            return self.no_work("E0105", at, "`isolate.run` takes a limit in bytes, one in time, the name of a function, and what that takes", SUCH_AS);
         };
         if let Err(bad) = self.work_named(&f.value) {
             return bad;
@@ -82,7 +84,7 @@ impl Cx<'_> {
         let body = hir::Block { at: at_work, end: Span { start: at_work.end, ..at_work }, stmts: vec![], value: Some(Box::new(call)), ty: ret.clone() };
         let ty = FnTy { pointer: false, mode: Mode::Read, params: vec![], ret, fails, needs: Some(needs) };
         let work = Ex { at: at_work, ty: Ty::Fn(Arc::new(ty)), kind: ExKind::Closure { captures: vec![], params: vec![], locals: (first, self.locals.len()), body } };
-        self.through(sig, Make::Fn("isolate".into()), types, &[most.clone(), f.clone()], Some((1, work)), want, at, marks)
+        self.through(sig, Make::Fn("isolate".into()), types, &[most.clone(), within.clone(), f.clone()], Some((2, work)), want, at, marks)
     }
 
     /// The function is named, so that what it can reach is known here.
@@ -98,8 +100,7 @@ impl Cx<'_> {
             Ty::Never => Err(Ex { at: f.at, ty, kind: ExKind::Bad }),
             Ty::Fn(f) if f.pointer => Ok(()),
             Ty::Fn(_) => Err(self.no_work("E0715", f.at, "this may be a closure, and that could change what is around it", "take a `fnptr`, which has nothing with it")),
-            ty if ty.is("clock.duration") => Err(self.no_work("E0001", f.at, "not in 0.3: a time limit for `isolate.run`", "leave it out; only the memory is limited so far")),
-            ty => Err(self.no_work("E0110", f.at, &format!("`isolate.run` takes the name of a function here, and this is a `{ty}`"), "such as `isolate.run(mb(16), page, r)` for `page(r)`")),
+            ty => Err(self.no_work("E0110", f.at, &format!("`isolate.run` takes the name of a function here, after both limits, and this is a `{ty}`"), SUCH_AS)),
         }
     }
 

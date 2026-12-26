@@ -171,7 +171,7 @@ const ROWS: &[Row] = &[
     ("term", "print_error", Any, "term_print_error($0)"),
     ("term", "write", Any, "term_write($0.data, $0.len)"),
     ("term", "read_line", Any, "$r.tag = term_read_line(&$r.as.v1._0);"),
-    ("isolate", "run", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`isolate.run` allows at least one byte, not %lld\", (long long)$0); $r = $isolated($1, $0, $depth);"),
+    ("isolate", "run", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`isolate.run` allows at least one byte, not %lld\", (long long)$0); $r = $isolated($2, $0, $1, $depth);"),
     ("clock", "sleep", Any, "$wait{wave_sleep(t, &$w, $0, $at)} (void)$r;"),
     ("clock", "now", Any, "(int64_t)wave_now(t ? t->x : NULL)"),
     // One step each, as C has it. The one order of all of them is `__ATOMIC_SEQ_CST`.
@@ -487,9 +487,9 @@ impl Emit<'_> {
         out
     }
 
-    /// A function that runs the second parameter of `sig` in an isolate, and copies what comes out of it.
+    /// A function that runs the third parameter of `sig` in an isolate, and copies what comes out of it.
     fn isolated(&mut self, sig: &Signature) -> String {
-        let work = sig.params[1].1.clone();
+        let work = sig.params[2].1.clone();
         let key = format!("isolated {work:?}");
         if let Some(name) = self.instances.get(&key) {
             return name.clone();
@@ -506,7 +506,7 @@ impl Emit<'_> {
             cx.line(if gives_nothing(&from) { format!("{call};") } else { format!("{given} r = {call};") });
             cx.line("wave_isolate_out(&own);".into());
             let place = if from.err == Ty::Never { "&r" } else { "&r.ok" };
-            let copy = if gives_nothing(&from) || from.ret == Ty::Never { String::new() } else { format!("out.ok = {};", cx.copy_of(&from.ret, place)) };
+            let copy = if gives_nothing(&from) || from.ret == Ty::Never { String::new() } else { format!("out.ok = {};", cx.taken_out(&from.ret, place)) };
             if from.err == Ty::Never {
                 cx.line(copy);
             } else {
@@ -520,12 +520,12 @@ impl Emit<'_> {
             cx.line("} else {\nwave_isolate_out(&own);".into());
             let ended = Ty::named("isolate.ended");
             let c = cx.c(&ended);
-            cx.line(format!("{c} e = {{.tag = own.own.full}};"));
+            cx.line(format!("{c} e = {{.tag = own.own.why}};"));
             let error = cx.widened("e", &ended, &sig.err);
             cx.line(format!("out.err = {error}, out.failed = true;"));
             cx.state = before;
         });
-        let text = format!("__attribute__((noinline)) static {wanted} {name}({takes} work, int64_t most, {}) {{\n{wanted} out = {{0}};\nwave_work own;\nwave_isolate_in(&own, most);\nif (!_setjmp(own.own.back)) {{\n{code}}}\nwave_isolate_over(&own);\nreturn out;\n}}\n", self.context());
+        let text = format!("__attribute__((noinline)) static {wanted} {name}({takes} work, int64_t most, int64_t within, {}) {{\n{wanted} out = {{0}};\nwave_work own;\nwave_isolate_in(&own, most, within);\nif (!_setjmp(own.own.back)) {{\n{code}}}\nwave_isolate_over(&own);\nreturn out;\n}}\n", self.context());
         self.item(Part::Methods, &name, text);
         name
     }

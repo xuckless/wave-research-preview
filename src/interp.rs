@@ -136,8 +136,9 @@ pub enum Cause {
     Program,
     /// No room for another call.
     Stack,
-    /// The isolate with this number is full.
-    Isolate(usize),
+    /// The isolate with this number is full, or late.
+    Full(usize),
+    Late(usize),
     /// Out of steps or memory, or something that only a compiled program can do.
     Machine,
 }
@@ -231,6 +232,9 @@ pub struct Interp<'a> {
     most: isize,
     full: Cause,
     isolates: usize,
+    /// When the first of them has to end, and what it means if that is over. The clock is not asked at every step.
+    due: (i128, Cause),
+    looks: Cell<u32>,
     /// How many steps the last isolate had before it was cut off, and how many this one has. See `WAVE_CUT` in alloc.h.
     cut: (u64, Cell<u64>),
     /// What the frames of all calls that run hold by their types, and what one of each function does.
@@ -260,6 +264,9 @@ const MAX_CALLS: usize = 10_000;
 const NO_VALUE: &str = "internal error: a byte of a text was asked for as a value";
 /// Enough for any example, and a stop for one that never ends.
 const CHECK_STEPS: u64 = 50_000_000;
+/// What one of them counts for in an isolate, in nanoseconds: about what it takes when the program is run.
+const STEP: i128 = 50;
+const LOOK_EVERY: u32 = 256;
 /// The same for memory, in MiB. `check` runs code that nobody asked it to, with inputs that nobody chose.
 const CHECK_MEMORY: isize = 512;
 /// What the frames may hold, as in a compiled program, where it is `WAVE_STACK`. Values are larger here.
@@ -273,7 +280,7 @@ impl<'a> Interp<'a> {
 
     /// What is left in a thread that gave the interpreter away.
     fn hollow(w: &'a World, p: &'a Program) -> Interp<'a> {
-        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, full: Cause::Machine, isolates: 0, cut: (0, 0.into()), frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, turn: None }
+        Interp { w, p, slots: Stack::default(), base: 0, calls: vec![], types: vec![], resumes: vec![], olds: HashMap::new(), consts: HashMap::new(), contracts: Contracts::Checked, steps_left: 0.into(), most: 0, full: Cause::Machine, isolates: 0, due: (i128::MAX, Cause::Machine), looks: 0.into(), cut: (0, 0.into()), frames: 0, frame_sizes: Table::default(), sizes: Sizes::of_values(w, size_of::<Value>()), files: Files::Real, open: vec![], secrets: None, variables: HashMap::new(), roles: vec![], tasks: Tasks::default(), atomics: vec![], shares: p.tasks, lost: None, turn: None }
     }
 
     /// One that the checker saw.
@@ -378,7 +385,16 @@ impl<'a> Interp<'a> {
                 return self.trap(at, "cut off".into());
             }
         }
+        self.looks.set(self.looks.get().wrapping_add(1));
+        if self.isolates > 0 && self.looks.get().is_multiple_of(LOOK_EVERY) && self.moment() >= self.due.0 {
+            return self.exhausted(self.due.1, at, "the isolate took longer than it was given".into());
+        }
         if self.steps_left.get() == 0 { self.exhausted(Cause::Machine, at, "still running after all the steps it was given".into()) } else { Ok(()) }
+    }
+
+    /// The time as isolates see it. In a check it only goes on in sleep, so there each step takes a little.
+    fn moment(&self) -> i128 {
+        self.now() - if matches!(self.files, Files::Real) { 0 } else { i128::from(self.steps_left.get()) * STEP }
     }
 
     /// Asks for `bytes` more, before something takes them at once.
@@ -1732,27 +1748,31 @@ impl<'a> Interp<'a> {
         out
     }
 
-    /// Runs `work` with so many bytes, rounded up as in C, and goes on behind it if it traps. A value here takes as much as
-    /// the largest in C or more, so whatever has room there has it here.
-    fn isolate(&mut self, bytes: usize, work: &Value) -> Run<Result<Value, Value>> {
+    /// Runs `work` with so many bytes, rounded up as in C, for so many nanoseconds, and goes on behind it if it traps. A
+    /// value here takes as much as the largest in C or more, so whatever has room there has it here.
+    fn isolate(&mut self, bytes: usize, within: i128, work: &Value) -> Run<Result<Value, Value>> {
         self.isolates += 1;
         if cfg!(debug_assertions) && std::env::var_os("WAVE_CUT").is_some() {
             self.cut.0 += 1 + self.cut.0 / 16;
             self.cut.1.set(self.cut.0);
         }
-        let outer = (self.most, self.full);
+        let outer = (self.most, self.full, self.due);
+        let due = self.moment() + within;
+        if due < self.due.0 {
+            self.due = (due, Cause::Late(self.isolates));
+        }
         let most = held().saturating_add_unsigned(bytes.next_multiple_of(1 << 16).saturating_mul(size_of::<Value>()));
         if most < self.most {
-            (self.most, self.full) = (most, Cause::Isolate(self.isolates));
+            (self.most, self.full) = (most, Cause::Full(self.isolates));
         }
         let (base, contracts, frames) = (self.base, self.contracts, self.frames);
         let marks = (self.slots.len(), self.calls.len(), self.types.len(), self.resumes.len());
         let out = self.apply(work, vec![]);
-        let full = Cause::Isolate(self.isolates);
-        (self.most, self.full) = outer;
+        let ends = [Cause::Program, Cause::Stack, Cause::Full(self.isolates), Cause::Late(self.isolates)];
+        (self.most, self.full, self.due) = outer;
         self.isolates -= 1;
         let trap = match out {
-            Err(Leave::Trap(t)) if [Cause::Program, Cause::Stack, full].contains(&t.cause) => t,
+            Err(Leave::Trap(t)) if ends.contains(&t.cause) => t,
             out => return out,
         };
         (self.base, self.contracts, self.frames) = (base, contracts, frames);
@@ -1765,8 +1785,12 @@ impl<'a> Interp<'a> {
             let _ = std::io::Write::flush(&mut std::io::stdout());
             trap.tell(&self.w.source);
         }
-        // `trapped` or `too_much`.
-        let why = u32::from(trap.cause == full);
+        // The variant of `isolate.ended`.
+        let why = match trap.cause {
+            Cause::Program | Cause::Stack | Cause::Machine => 0,
+            Cause::Full(_) => 1,
+            Cause::Late(_) => 2,
+        };
         Ok(Err(Value::Variant("isolate.ended".into(), why, vec![])))
     }
 

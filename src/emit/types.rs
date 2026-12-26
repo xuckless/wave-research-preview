@@ -525,18 +525,33 @@ impl<'a> Emit<'a> {
         if self.needs_drop(ty) { format!("{}({from})", self.glue(Glue::Copy, ty)) } else { format!("*{from}") }
     }
 
+    /// What the work gave, for the caller to own. A large list of plain values changes its owner, and all else is copied.
+    pub fn taken_out(&mut self, ty: &Ty, from: &str) -> String {
+        let copy = self.copy_of(ty, from);
+        // A `buf` may have free places in front of its first element.
+        let (front, size) = match self.shape(ty) {
+            Shape::Text => ("", "1".into()),
+            Shape::List(elem, kept @ (Kept::Grows | Kept::Fixed)) if !self.needs_drop(&elem) => (if kept == Kept::Fixed { "before" } else { "" }, format!("sizeof({})", self.c(&elem))),
+            _ => return copy,
+        };
+        let front = if front.is_empty() { String::new() } else { format!(" - ({from})->{front}") };
+        format!("wave_let_out(({from})->data{front}, (size_t)({from})->cap * {size}) ? *({from}) : {copy}")
+    }
+
     /// Starts from the same bytes, and replaces what is owned.
     fn copy_body(&mut self, ty: &Ty, c: &str) -> String {
         let parts = match self.shape(ty) {
             Shape::Text => return "return string_copy(str_of(*x));".into(),
             Shape::List(_, Kept::Shared) => "if (x->copies) COUNT_UP(x->copies);".into(),
             Shape::List(elem, kept) => {
-                let each = self.copy_of(&elem, "&x->data[i]");
+                let (plain, each) = (!self.needs_drop(&elem), self.copy_of(&elem, "&x->data[i]"));
                 let elem = self.c(&elem);
+                // In a loop Clang would have to expect that each element changes `y`.
+                let all = if plain { format!("memcpy(y.data, x->data, (size_t)x->len * sizeof({elem}));") } else { format!("for (int64_t i = 0; i < x->len; i++) y.data[i] = {each};") };
                 if kept == Kept::Fixed {
-                    return format!("{c} y = *x; if (!y.cap) return y; y.data = ({elem} *)wave_alloc(y.cap, sizeof({elem})) + y.before; for (int64_t i = 0; i < x->len; i++) y.data[i] = {each}; return y;");
+                    return format!("{c} y = *x; if (!y.cap) return y; y.data = ({elem} *)wave_alloc(y.cap, sizeof({elem})) + y.before; {all} return y;");
                 }
-                return format!("{c} y = {{(void *)wave_nowhere, x->len, x->len}}; if (!y.cap) return y; y.data = wave_alloc(y.cap, sizeof({elem})); for (int64_t i = 0; i < x->len; i++) y.data[i] = {each}; return y;");
+                return format!("{c} y = {{(void *)wave_nowhere, x->len, x->len}}; if (!y.cap) return y; y.data = wave_alloc(y.cap, sizeof({elem})); {all} return y;");
             }
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) y.at[i] = {};", self.copy_of(&elem, "&x->at[i]")),
             Shape::Struct(fields) => fields.iter().filter(|f| self.needs_drop(&f.1)).cloned().collect::<Vec<_>>().iter().map(|(n, t)| format!("y.f_{n} = {}; ", self.copy_of(t, &format!("&x->f_{n}")))).collect(),

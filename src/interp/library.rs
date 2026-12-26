@@ -661,7 +661,7 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             option((read > 0).then(|| Value::Str(line.trim_end_matches(['\n', '\r']).into())))
         }
         ("isolate", "run") => match index_of(&args[0]) {
-            most @ 1.. => return cx.isolate(most as usize, &args[1]),
+            most @ 1.. => return cx.isolate(most as usize, index_of(&args[1]), &args[2]),
             most => return cx.trap(at, format!("`isolate.run` allows at least one byte, not {most}")),
         },
         ("env", "get") => {

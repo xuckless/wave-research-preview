@@ -1,6 +1,6 @@
 // E0714 a trap in the middle would leave `v` half changed, with memory in it that is gone
 import isolate
 fn add(v: mut vec[i64], x: i64) needs { alloc } { push(mut v, x) }
-fn told(v: mut vec[i64]) needs { alloc } {
-    isolate.run(mb(1), add, mut v, 3) catch _ { }
+fn told(v: mut vec[i64]) needs { io.clock, alloc } {
+    isolate.run(mb(1), ms(100), add, mut v, 3) catch _ { }
 }
