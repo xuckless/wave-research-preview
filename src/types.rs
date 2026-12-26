@@ -1777,27 +1777,44 @@ mod tests {
     }
 
     /// What the tables of SPEC.md name besides the library and the types of the language. `bare` is the end of some names.
-    const NO_NAMES: &[&str] = &["some", "none", "ok", "err", "main", "test", "_on", "bare"];
+    const NO_NAMES: &[&str] = &["some", "none", "ok", "err", "main", "test", "bare"];
+
+    /// The functions that programs may call, with their module.
+    fn functions() -> Vec<(&'static str, String)> {
+        let declared = library().items.iter().filter_map(|i| if let ItemKind::Interface(module, heads) = &i.kind { Some((module.text.as_str(), heads)) } else { None });
+        let declared = declared.filter(|(module, _)| !DERIVES.contains(module)).flat_map(|(module, heads)| heads.iter().map(move |h| (module, h.name.text.clone())));
+        let in_wave = |(module, text): &(&'static str, &str)| {
+            let (file, _) = crate::parse::parse(text).expect("the library parses");
+            let public = file.items.into_iter().filter(|i| i.public);
+            public.filter_map(|i| if let ItemKind::Fn(f) = i.kind { Some((*module, f.head.name.text)) } else { None }).collect::<Vec<_>>()
+        };
+        declared.chain(WRITTEN.iter().flat_map(in_wave)).collect()
+    }
 
     #[test]
-    fn the_library_has_what_the_spec_names() {
+    fn the_spec_and_the_library_name_the_same() {
         let words = |text: &str| -> Vec<String> { text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').map(str::to_string).collect() };
         let has = |module: &str| -> Vec<String> { crate::explain::module(module).unwrap_or_default().lines().filter(|l| !l.trim_start().starts_with("//")).flat_map(words).collect() };
+        // What stands between two of these, without what a call is given: `name`, `name(…)` or `module.name`.
+        let quoted = |text: &str| -> Vec<String> { text.split('`').skip(1).step_by(2).map(|q| q.split('(').next().unwrap().to_string()).collect() };
         let spec = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/SPEC.md")).unwrap();
-        let (mut rows, mut missing) = (0, vec![]);
+        let (mut unknown, mut named) = (vec![], HashMap::new());
         for row in spec.split("\n| Module | ").skip(1).flat_map(|table| table.lines().skip(2).take_while(|l| l.starts_with('|'))) {
-            let quoted = |text: &str| -> Vec<String> { text.split('`').skip(1).step_by(2).map(str::to_string).collect() };
             let modules = quoted(row.split('|').nth(1).unwrap());
             let known: Vec<String> = modules.iter().map(String::as_str).chain(["core", "vec", "slice", "items"]).flat_map(has).collect();
-            // `name`, `name(…)` or `module.name`.
-            for name in quoted(row).iter().map(|q| q.split('(').next().unwrap()).map(|q| q.split_once('.').map_or(q, |(m, name)| if modules.iter().any(|own| own == m) { name } else { q })) {
+            let own = |q: &String| q.split_once('.').filter(|(m, _)| modules.iter().any(|own| own == m)).map_or(q.clone(), |(_, name)| name.to_string());
+            for name in quoted(row).iter().map(own) {
                 let word = name.len() > 1 && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-                if word && !known.iter().any(|k| k == name) && !LANGUAGE.contains(&name) && !NO_NAMES.contains(&name) && !library_modules().any(|m| m == name) {
-                    missing.push(format!("{}: {name}", modules.join(", ")));
+                if word && !known.contains(&name) && ![LANGUAGE, NO_NAMES].concat().contains(&&*name) && !library_modules().any(|m| m == name) {
+                    unknown.push(format!("{}: {name}", modules.join(", ")));
                 }
             }
-            rows += 1;
+            // A row may leave names to the section that it points to.
+            let sections = spec.split("\n**").skip(1).filter(|s| s.split_once(".**").is_some_and(|(title, _)| row.contains(&format!("see {title}"))));
+            let all: Vec<String> = [row].into_iter().chain(sections).flat_map(quoted).map(|q| own(&q)).collect();
+            modules.into_iter().for_each(|m| named.entry(m).or_insert(vec![]).extend(all.clone()));
         }
-        assert!(rows > 30 && missing.is_empty(), "{rows} rows, not in the library: {missing:?}");
+        let unnamed: Vec<_> = functions().into_iter().filter(|(module, name)| !named.get(*module).is_some_and(|all| all.contains(name))).collect();
+        assert!(unknown.is_empty() && unnamed.is_empty(), "not in the library: {unknown:?}; not in the tables: {unnamed:?}");
     }
 }
