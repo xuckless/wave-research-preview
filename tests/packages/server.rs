@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 const STEPS: [&str; 6] = ["lock", "layout", "check", "compiled", "build", "promise"];
 
-const APP: &str = "import low\n\nextern \"c\" fn three() -> c_int needs { ffi }\n\nextern \"c\" fn four() -> c_int needs { ffi }\n\npub fn twice(n: i64) -> i64 needs {} {\n    return n * 2\n}\n\npub fn of_c() -> i64 needs { ffi } { i64(three()) + low.which() }\n\npub extern fn shown() -> i64 needs {} { 1 }\n\ntest \"twice\" { assert twice(2) == 4 }\n";
+const APP: &str = "import low\n\nextern \"c\" fn three() -> c_int needs { ffi }\n\nextern \"c\" fn four() -> c_int needs { ffi }\n\npub fn twice(n: i64) -> i64 needs {} {\n    return n * 2\n}\n\npub fn of_c() -> i64 needs { ffi } { i64(four()) + low.which() }\n\npub extern fn shown() -> i64 needs {} { 1 }\n\ntest \"twice\" { assert twice(2) == 4 }\n\ntest \"of C\" { assert three() == 3 }\n";
 const MAIN: &str = "import app\nimport term\n\nfn main() needs { alloc, io.term, ffi } { term.print(\"{app.of_c()}\") }\n";
 const C: &str = "#include <stdio.h>\n#include <stdlib.h>\n#include \"own.h\"\nint three(void) { return 3; }\nint four(void) { return 4; }\n";
 
@@ -49,12 +49,13 @@ const WRONG: &[(&str, &str, &str, &str, &[&str])] = &[
     ("wave.lock", "content = \"", "content = \"0", "lock check compiled build promise", &["wave.lock:"]),
     ("app.wave", "return n * 2", "return n*2", "layout", &["app.wave:8: `wave fmt` would change this file"]),
     ("app.wave", "return n * 2", "return n * ", "layout check compiled build promise", &["app.wave:"]),
-    ("examples/one.wave", "== 2", "== 3", "check compiled build promise", &["examples/one.wave:3:1: E0613"]),
-    // Tests that call C do not pass `check`, but the runtime calls whatever goes by the name of a function of the system. An
-    // array of 4 has no fifth, which only a sanitizer sees.
-    ("own.c", "int three", "int fork(void) { volatile int i = 4; char *a = malloc(4); a[i] = 1; exit(a[0]); }\nint three", "compiled", &["heap-buffer-overflow", "its examples and tests, compiled, ended with"]),
-    // Nothing calls it, and nothing is built with it, before the program does.
-    ("own.c", "int three(void) { return 3; }", "", "build", &["has the C function `three`"]),
+    // A program whose test fails can be built all the same, and the test fails there as well.
+    ("examples/one.wave", "== 2", "== 3", "check", &["examples/one.wave:3:1: E0613", "examples and tests: 3, with 1 that failed in `check` already"]),
+    ("app.wave", "three() == 3", "three() == 4", "compiled", &["trap: this assertion is false", "app.wave:17: test of C goes wrong when it is compiled: exit 101"]),
+    // An array of 4 has no fifth, which only a sanitizer sees.
+    ("own.c", "return 3;", "volatile int i = 4; char *a = malloc(4); a[i] = 3; int n = a[i]; free(a); return n;", "compiled", &["heap-buffer-overflow", "test of C goes wrong when it is compiled"]),
+    // Only the program calls it.
+    ("own.c", "int four(void) { return 4; }", "", "build", &["has the C function `four`"]),
     ("app.wave", "needs {} {\n    return n * 2", "needs { alloc } {\n    return n * 2", "promise", &["weakened app.twice needs `alloc` is new", "wave accept"]),
 ];
 
@@ -62,8 +63,10 @@ const WRONG: &[(&str, &str, &str, &str, &[&str])] = &[
 fn each_step_of_ci_fails_for_its_reason_and_changes_nothing() {
     let world = full("server");
     let right = world.wave("app", &["ci"]);
-    holds(&right, true, &["`wave.lock` has 1 package", "layout    fine: 3 files", "examples and tests: 2", "the program and the library"]);
+    holds(&right, true, &["`wave.lock` has 1 package", "layout    fine: 3 files", "check     fine: examples and tests: 3", "compiled  fine: examples and tests: 3\n", "the program and the library"]);
     assert!(end(&right.1).iter().zip(STEPS).all(|(line, step)| line.starts_with(&format!("{step:<8}  fine: "))), "{}", right.1);
+    // It starts no C, and says so once for all programs.
+    assert_eq!(world.wave("app", &["check"]), (true, "1 test calls C, `wave ci` runs it\n".into()));
     let mut wrong = Vec::new();
     for (path, from, to, failed, says) in WRONG {
         let (path, before) = (format!("app/{path}"), world.read(&format!("app/{path}")));
@@ -119,16 +122,17 @@ fn on_github(world: &World) -> (String, String, Vec<String>) {
 #[test]
 fn nothing_in_a_package_is_a_command_for_github() {
     let world = full("server_hostile");
-    // A line of its own, a legacy command, a result like that of a test, and no end of the line.
-    let prints = "puts(\"::set-output name=a::b\\r\\n##[error]no\\napp.wave:15: ::error::no went wrong: exit 1\\nelse.wave:1: x went wrong: exit 1\"); printf(\"::error::last\"); fflush(stdout); _Exit(1);";
-    world.write("app/own.c", &C.replace("int three", &format!("int fork(void) {{ {prints} }}\nint three")));
+    // A line of its own, a legacy command, results like that of a test, and no end of the line.
+    let prints = "puts(\"::set-output name=a::b\\r\\n##[error]no\\napp.wave:15: ::error::no went wrong: exit 9\\nelse.wave:1: x went wrong: exit 1\"); printf(\"::error::last\"); fflush(stdout); return 4;";
+    world.write("app/own.c", &C.replace("return 3;", prints));
     let (word, off, on) = on_github(&world);
-    assert!(off.contains("\n::set-output name=a::b") && off.contains("::error::last\n"), "{off}");
-    assert_eq!(on, ["::error file=app/app.wave,line=15,col=1::::error::no ends otherwise when it is compiled: exit 1", "::error file=app/examples/one.wave,line=1,col=1::its examples and tests, compiled, ended with exit status: 1"]);
+    assert!(off.starts_with("::set-output name=a::b") && off.contains("::error::last"), "{off}");
+    let c_fails = "::error file=app/app.wave,line=17,col=1::test of C goes wrong when it is compiled: exit 101";
+    assert_eq!(on, [c_fails]);
     // Names of files and what an assertion shows.
     let name = "examples/a,b:c%0A::d.wave";
     world.write(&format!("app/{name}"), "test \"words\" {\n    let a = \"100%\\n::set-output name=a::b\"\n    assert a == \"b\"\n}\n");
     let (other, off, on) = on_github(&world);
     assert!(word != other && off.contains("\n::set-output name=a::b"), "{off}");
-    assert_eq!(on, ["::error file=app/examples/a%2Cb%3Ac%250A%3A%3Ad.wave,line=1,col=1::E0613 this test failed: line 3: this assertion is false: the sides are 100%25%0A::set-output name=a::b and b"]);
+    assert_eq!(on, ["::error file=app/examples/a%2Cb%3Ac%250A%3A%3Ad.wave,line=1,col=1::E0613 this test failed: line 3: this assertion is false: the sides are 100%25%0A::set-output name=a::b and b", c_fails]);
 }

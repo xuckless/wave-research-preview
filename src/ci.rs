@@ -10,18 +10,27 @@ use crate::publish::{self, PROMISES};
 use crate::settings::FILE;
 use crate::store::LOCK;
 use crate::unseen::harmless;
-use crate::{Build, Fault, Look, Made, Todo, check, each_program, emit, export, hir, layout, load, package, types};
+use crate::{Build, Fault, Look, Made, TRAPPED, Todo, check, each_program, emit, export, hir, layout, load, package, types};
 use std::collections::HashSet;
 use std::ffi::{c_int, c_void};
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 unsafe extern "C" {
     fn dup2(from: c_int, to: c_int) -> c_int;
     fn getentropy(to: *mut c_void, len: usize) -> c_int;
+    fn kill(pid: c_int, signal: c_int) -> c_int;
 }
+
+const SIGKILL: c_int = 9;
+
+/// How long the examples and tests of one program may take. `check` stops one that takes more than some seconds, and this is
+/// for those that it does not run, for sanitizers and for slow servers.
+const LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// What a step works with.
 #[derive(Clone, Copy)]
@@ -29,7 +38,7 @@ enum Needs {
     Files,
     /// The package with all that it uses.
     Project,
-    /// Programs that passed `check`.
+    /// Programs that can be compiled, all of them.
     Checked,
 }
 
@@ -72,6 +81,8 @@ struct Work {
     scratch: PathBuf,
     project: Option<Project>,
     programs: Option<Vec<Checked>>,
+    /// Where the examples and tests stand that failed in `check`.
+    failed: HashSet<(String, u32)>,
 }
 
 /// One thing to be told in the pull request.
@@ -139,7 +150,7 @@ pub fn ci() -> ExitCode {
     if let Some(word) = &github {
         println!("::stop-commands::{word}");
     }
-    let mut work = Work { folder, scratch, project: None, programs: None };
+    let mut work = Work { folder, scratch, project: None, programs: None, failed: HashSet::new() };
     let (mut lines, mut found, mut fine) = (Vec::new(), Vec::new(), true);
     for (name, needs, run) in STEPS {
         let (right, says) = match needs.missing(&work) {
@@ -216,6 +227,9 @@ fn laid_out(work: &mut Work) -> (String, Vec<Finding>) {
     (counted(files.len(), "file"), found)
 }
 
+/// What `check` calls an example or a test that fails.
+const CASES: &[&str] = &["E0610", "E0611", "E0612", "E0613"];
+
 fn checked(work: &mut Work) -> (String, Vec<Finding>) {
     let project = work.project.as_ref().expect("the step needs it");
     let (todo, mut told, mut found) = (Todo::Check(vec![]), HashSet::new(), vec![]);
@@ -231,7 +245,8 @@ fn checked(work: &mut Work) -> (String, Vec<Finding>) {
         };
         let look = Look::at(source, &todo, Some(&mut told));
         look.people();
-        found.extend(look.diags.iter().map(|d| Finding::diag(look.source.path(d.at), d)));
+        found.extend(look.diags.iter().filter(|d| !d.waits_for_c()).map(|d| Finding::diag(look.source.path(d.at), d)));
+        work.failed.extend(look.diags.iter().filter(|d| CASES.contains(&d.code)).map(|d| (look.source.path(d.at).to_string(), d.at.line)));
         let files = look.files();
         right &= look.program.is_some();
         programs.extend(look.program.map(|(world, program)| Checked { path: path.into(), world, program }));
@@ -262,38 +277,95 @@ fn wanted(kind: Made, out: String) -> Build {
 fn compiled(work: &mut Work) -> (String, Vec<Finding>) {
     let programs: Vec<Mutex<&mut Checked>> = work.programs.as_mut().expect("the step needs them").iter_mut().filter(|p| cases(&p.program) > 0).map(Mutex::new).collect();
     let ran = programs.iter().map(|p| cases(&p.lock().unwrap().program)).sum();
-    let found = crew::all(programs.len(), || (), |(), i| tried(&work.scratch.join(i.to_string()), &mut programs[i].lock().unwrap()));
-    (tried_out(ran), found.into_iter().flatten().collect())
+    let done = crew::all(programs.len(), || (), |(), i| tried(&work.scratch.join(i.to_string()), &mut programs[i].lock().unwrap(), &work.failed));
+    let known: usize = done.iter().map(|d| d.1).sum();
+    let says = tried_out(ran) + &if known == 0 { String::new() } else { format!(", with {known} that failed in `check` already") };
+    // Two programs may have a file in common, and with it its tests.
+    let mut found: Vec<Finding> = vec![];
+    done.into_iter().flat_map(|d| d.0).for_each(|f| if !found.contains(&f) { found.push(f) });
+    (says, found)
 }
 
 /// Compiles the examples and tests of a program and runs them. What they print is C's as well, so it goes into a file: nobody
 /// else hears a process that C left behind. They start in an empty folder, where no path leads to the project by accident.
-fn tried(folder: &Path, p: &mut Checked) -> Vec<Finding> {
-    let (tests, log, inside) = (folder.join("tests"), folder.join("log"), folder.join("inside"));
+/// Beside what it found it gives how many go wrong as they did in `check`.
+fn tried(folder: &Path, p: &mut Checked, failed: &HashSet<(String, u32)>) -> (Vec<Finding>, usize) {
+    let [tests, log, cases, inside] = ["tests", "log", "cases", "inside"].map(|name| folder.join(name));
     if let Err(e) = std::fs::create_dir_all(&inside) {
-        return Finding::of(Fault::io(&inside.display().to_string(), e));
+        return (Finding::of(Fault::io(&inside.display().to_string(), e)), 0);
     }
     if let Err(faults) = wanted(Made::Tests, tests.display().to_string()).make(&p.world, &mut p.program, &p.path) {
-        return Finding::all(faults);
+        return (Finding::all(faults), 0);
     }
-    let ended = std::fs::File::create(&log).and_then(|file| Command::new(&tests).current_dir(&inside).stdin(Stdio::null()).stdout(file.try_clone()?).stderr(file).status());
+    let ended = std::fs::File::create(&log).and_then(|file| {
+        let mut command = Command::new(&tests);
+        command.current_dir(&inside).env("WAVE_CASES", &cases).stdin(Stdio::null()).stdout(file.try_clone()?).stderr(file);
+        ended_within(&mut command, LIMIT)
+    });
     let ended = match ended {
-        Ok(ended) if ended.success() => return vec![],
+        Ok(Some(ended)) if ended.success() => return (vec![], 0),
         Ok(ended) => ended,
-        Err(e) => return Finding::of(Fault::io(&tests.display().to_string(), e)),
+        Err(e) => return (Finding::of(Fault::io(&tests.display().to_string(), e)), 0),
     };
-    let said = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).into_owned();
-    Turn::to_print();
-    said.lines().for_each(|l| println!("{}", harmless(l)));
-    // `wave_try` in runtime.h writes a line for each, and C may write one that looks like it. So only a place that there is counts.
-    let one = |line: &str| {
-        let (place, code) = line.rsplit_once(" went wrong: exit ")?;
-        let part = p.world.source.parts.iter().filter(|part| part.package == 0).find(|part| place.strip_prefix(&part.path).is_some_and(|rest| rest.starts_with(':')))?;
-        let (line, what) = place[part.path.len() + 1..].split_once(": ")?;
-        Some(Finding::new(Path::new(&part.path), line.parse().ok()?, format!("{what} ends otherwise when it is compiled: exit {code}")))
+    let read = |path| String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
+    let paths: Vec<&str> = p.world.source.parts.iter().filter(|part| part.package == 0).map(|part| part.path.as_str()).collect();
+    let said = read(&cases);
+    let (wrong, last) = results(&said, &paths);
+    // As there, it said no or it trapped. A crash or a leak is something else.
+    let (known, new): (Vec<_>, Vec<_>) = wrong.into_iter().partition(|c| [1, i32::from(TRAPPED)].contains(&c.exit) && failed.contains(&(c.path.to_string(), c.line)));
+    let mut found: Vec<Finding> = new.iter().map(|c| Finding::new(Path::new(c.path), c.line, format!("{} goes wrong when it is compiled: exit {}", c.what, c.exit))).collect();
+    match (ended, last) {
+        (None, Some(c)) => {
+            let why = format!("{} runs when the examples and tests of this program have had {} minutes, so they were stopped", c.what, LIMIT.as_secs() / 60);
+            found.push(Finding::new(Path::new(c.path), c.line, why));
+        }
+        (None, None) => found.push(Finding::new(Path::new(&p.path), 1, format!("its examples and tests, compiled, did not end within {} minutes", LIMIT.as_secs() / 60))),
+        (Some(ended), _) if found.is_empty() && known.is_empty() => found.push(Finding::new(Path::new(&p.path), 1, format!("its examples and tests, compiled, ended with {ended}"))),
+        (Some(_), _) => {}
+    }
+    if !found.is_empty() {
+        Turn::to_print();
+        read(&log).lines().for_each(|l| println!("{}", harmless(l)));
+    }
+    (found.into_iter().map(Finding::told).collect(), known.len())
+}
+
+/// What `wave_try` in runtime.h says of an example or a test.
+#[derive(Debug, PartialEq)]
+struct Case<'a> {
+    path: &'a str,
+    line: u32,
+    what: &'a str,
+    exit: i32,
+}
+
+/// Those that went wrong, and the one that began last. C can write into the file too, so only places in `paths` count.
+fn results<'a>(text: &'a str, paths: &[&'a str]) -> (Vec<Case<'a>>, Option<Case<'a>>) {
+    let case = |place: &'a str, exit| {
+        let (path, rest) = paths.iter().find_map(|path| Some((*path, place.strip_prefix(path)?.strip_prefix(':')?)))?;
+        let (line, what) = rest.split_once(": ")?;
+        Some(Case { path, line: line.parse().ok()?, what, exit })
     };
-    let found: Vec<Finding> = said.lines().filter_map(one).collect();
-    if found.is_empty() { vec![Finding::new(Path::new(&p.path), 1, format!("its examples and tests, compiled, ended with {ended}")).told()] } else { found }
+    let wrong = text.lines().filter_map(|l| l.rsplit_once(" went wrong: exit ")).filter_map(|(place, exit)| case(place, exit.parse().ok()?));
+    let began = text.lines().filter_map(|l| l.strip_suffix(" begins")).filter_map(|place| case(place, 0));
+    (wrong.collect(), began.last())
+}
+
+/// How it ended, or nothing if it took longer. Then all that it has started is ended with it, but for what left its group.
+fn ended_within(command: &mut Command, limit: Duration) -> std::io::Result<Option<ExitStatus>> {
+    let (mut child, start) = (command.process_group(0).spawn()?, Instant::now());
+    loop {
+        if let Some(ended) = child.try_wait()? {
+            return Ok(Some(ended));
+        }
+        if start.elapsed() > limit {
+            // SAFETY: nobody has waited for it, so the number is still that of its group.
+            unsafe { kill(-(child.id() as c_int), SIGKILL) };
+            child.wait()?;
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn built(work: &mut Work) -> (String, Vec<Finding>) {
@@ -381,7 +453,9 @@ fn placed(file: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Finding, command};
+    use super::{Case, Finding, command, ended_within, results};
+    use std::process::Command;
+    use std::time::Duration;
 
     #[test]
     fn nothing_in_a_finding_is_a_command() {
@@ -395,5 +469,25 @@ mod tests {
         ] {
             assert_eq!(command(&finding, &same), want);
         }
+    }
+
+    #[test]
+    fn what_takes_too_long_ends_with_all_it_started() {
+        // Both hold the pipe, so it ends with the last of them.
+        let (mut hears, says) = std::io::pipe().unwrap();
+        let mut long = Command::new("sh");
+        long.args(["-c", "sleep 60 & sleep 60"]).stdout(says);
+        assert!(ended_within(&mut long, Duration::from_millis(100)).unwrap().is_none());
+        drop(long);
+        assert_eq!(std::io::Read::read(&mut hears, &mut [0]).unwrap(), 0);
+        assert!(ended_within(&mut Command::new("true"), Duration::from_secs(60)).unwrap().unwrap().success());
+    }
+
+    #[test]
+    fn a_case_is_told_by_its_place() {
+        let text = "a.wave:3: test x: y begins\na.wave:3: test x: y went wrong: exit -11\nelse.wave:1: test z went wrong: exit 1\nb.wave:7: example of f begins\n::error::no begins\nb.wave:x: test w begins\n";
+        let (wrong, last) = results(text, &["a.wave", "b.wave"]);
+        assert_eq!(wrong, [Case { path: "a.wave", line: 3, what: "test x: y", exit: -11 }]);
+        assert_eq!(last, Some(Case { path: "b.wave", line: 7, what: "example of f", exit: 0 }));
     }
 }

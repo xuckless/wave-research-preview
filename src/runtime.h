@@ -2256,7 +2256,14 @@ static int wave_try(const wave_case *cases, int count) {
   wave_tests_on = pthread_self();
   int wrong = 0;
   pid_t parent = getpid();
+  // `wave ci` has what a case comes to in a file of its own, apart from what the case prints, and with it which one runs.
+  const char *file = getenv("WAVE_CASES");
+  FILE *told = file ? fopen(file, "w") : stderr;
+  if (!told) wave_trap(0, "%s: %s", file, strerror(errno));
+  // It is in a group of its own there, which no key ends.
+  if (file) wave_ends_with(getppid());
   for (int i = 0; i < count; i++) {
+    if (file) fprintf(told, "%s:%u: %s begins\n", WAVE_PATH(cases[i].at), WAVE_LINE(cases[i].at), cases[i].what), fflush(told);
     fflush(stdout);
     pid_t child = fork();
     if (!child) {
@@ -2275,7 +2282,8 @@ static int wave_try(const wave_case *cases, int count) {
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
     if (code == (cases[i].traps ? TRAPPED : 0)) continue;
     wrong++;
-    fprintf(stderr, "%s:%u: %s went wrong: exit %d\n", WAVE_PATH(cases[i].at), WAVE_LINE(cases[i].at), cases[i].what, code);
+    fprintf(told, "%s:%u: %s went wrong: exit %d\n", WAVE_PATH(cases[i].at), WAVE_LINE(cases[i].at), cases[i].what, code);
+    fflush(told);
   }
   return wrong;
 }
