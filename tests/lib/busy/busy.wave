@@ -37,6 +37,24 @@ pub extern fn traps_in_item(n: i64) needs { par } {
     par for i in 0..64 { assert i != n }
 }
 
+/// The same, and C gets a number for it. The two items wait for each other, so each is on a thread of its own.
+pub extern fn stops_in_item(n: i64) fails busy_err needs { par, io.clock } {
+    let here = atomic.new(0)
+    let until = clock.now() + 1000000000
+    par for i in 0..2 {
+        _ = add(here, 1)
+        while load(here) < 2 and clock.now() < until { }
+        assert i != n
+    }
+}
+
+extern "c" fn in_c(how: c_int, f: fnptr(i64)) -> i64 needs { ffi }
+
+extern fn hears(n: i64) needs {} { assert n != 63 }
+
+/// Traps in what C calls while this waits for it.
+pub extern fn through(how: c_int) -> i64 fails busy_err needs { ffi } { in_c(how, hears) }
+
 pub extern fn pile_new() -> box[pile] needs { alloc } { box pile(lines: vec.new[string]()) }
 
 /// Two tasks and a channel between them.

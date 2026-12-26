@@ -33,6 +33,14 @@ func main() {
 	}
 	all.Wait()
 	how, _ := strconv.Atoi(os.Args[2])
+	if how == -4 {
+		// A trap here is one failed call, and the goroutines go on.
+		var half C.int64_t = 7
+		if C.given_half_of(3, &half) != C.given_trapped || half != 7 || C.given_half_of(8, &half) != C.given_ok || half != 4 {
+			os.Exit(3)
+		}
+		return
+	}
 	if how < 0 {
 		C.given_half(C.int64_t(how))
 	}

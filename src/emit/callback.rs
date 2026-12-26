@@ -36,7 +36,7 @@ impl<'a> Emit<'a> {
         (self.clause, self.bare) = (clause, bare);
         let behind = usize::from(context || f.sig.kind == FnKind::Handler);
         let how: Vec<_> = sig.params[behind..].iter().map(|(mode, ty)| callback::given(self.w, *mode, ty).expect("the checker looked at it")).collect();
-        let FromC { mut list, checks, mut args } = self.from_c(f, &sig, &how, behind);
+        let FromC { mut list, checks, mut args } = self.from_c(f, &sig, &how, behind, "wave_trap");
         let gives = if sig.ret.is("unit") { "void".into() } else { self.c(&sig.ret) };
         let (mut before, mut after) = (String::new(), String::new());
         if behind > 0 {
@@ -64,7 +64,7 @@ impl<'a> Emit<'a> {
         let list = if list.is_empty() { "void".into() } else { list.join(", ") };
         // C may have other names for the types, by which a sanitizer in it would tell this function from the one it expects. It stays
         // on the stack while Wave runs, by which a crash in there is known.
-        self.function(thunk, &format!("static __attribute__((no_sanitize(\"function\"), disable_tail_calls)) WAVE_CODE(WAVE_BACK) {gives} {thunk}({list})"), &format!("{tested}{before}{checks}{t}{run}{over}{after}{back}"));
+        self.function(thunk, &format!("static __attribute__((no_sanitize(\"function\"), disable_tail_calls)) WAVE_CODE(WAVE_BACK) {gives} {thunk}({list})"), &format!("{tested}{}{before}{checks}{t}{run}{over}{after}{back}", self.alone()));
     }
 
     /// What C gets without the handler, which is known now.

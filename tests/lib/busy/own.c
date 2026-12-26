@@ -7,6 +7,9 @@
 
 int64_t busy_there(int64_t n);
 int64_t back(int64_t n) { return busy_there(n); }
+int32_t busy_stops_in_item(int64_t n);
+void busy_traps_in_item(int64_t n);
+int64_t in_c(int how, void (*f)(int64_t)) { return how == 0 ? busy_stops_in_item(1) : (how == 1 ? busy_traps_in_item(63) : f(63), 7); }
 bool is_somewhere(const uint8_t *p, int64_t n) { return (void)n, p != NULL; }
 
 // This asks to be seen, and is not.

@@ -45,7 +45,8 @@ MISTAKES = [
 
 # What the library does below another language: its number, how the process ends, what is said by C, by a trap, and of a crash.
 HARMS = {
-    "a trap": (-3, 101, "", "given.wave:18:14: trap: this `requires` of `half` is false: [^\n]*\n", ""),
+    "a trap": (-3, 101, "", "given.wave:28:14: trap: this `requires` of `half` is false: [^\n]*\n", ""),
+    "a trap that C gets as a number": (-4, 0, "", "given.wave:21:14: trap: this `requires` of `half_of` is false: [^\n]*\n", ""),
     "a null read in C": (0, SEGV, "", "", GIVEN),
     "an abort in C": (1, ABRT, "C says why\n", "", inside("5:57", "harm", "hurt", "SIGABRT", "", "given.wave")),
     "an exit in C": (6, 7, "C says why\n", "", ""),

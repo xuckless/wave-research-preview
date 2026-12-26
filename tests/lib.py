@@ -49,26 +49,32 @@ def from_outside(line, name, why):
     return f"{line}:15: trap: `{name}` was called from outside with {why}\n"
 
 
-# What a case prints, and what it says when it traps. The others print nothing and end well.
+SPOILED = "87:5: trap: 5 + 9223372036854775807 does not fit in `i64`\n"
+# What a case prints, what it says when it traps, and how it ends if not with that. The others print nothing and end well.
+# Where C gets a number for each trap the case itself looks at what happened.
 SAYS = {
     "kit trap_deep": ("", f"132:4: trap: {FULL}`deeper`\n"), "kit trap_deep_small": ("", f"132:4: trap: {FULL}`deeper`\n"), "kit trap_deep_wide": ("", f"137:4: trap: {FULL}`wide`\n"),
     "kit trap_deep_same": ("", f"trap: {FULL}a value that is nested too deep\n"),
     "kit trap_overflow": ("", "12:53: trap: 9223372036854775807 + 1 does not fit in `i64`\n"),
     "kit trap_requires": ("", REQUIRES), "kit trap_line_held": ("", REQUIRES), "kit hook_gone": ("", REQUIRES),
     "kit hook": (RECORD, REQUIRES), "kit trap_together": (RECORD, REQUIRES), "kit hook_traps": ("hook\n", REQUIRES),
-    "kit trap_null_list": ("", from_outside(23, "mean", "a null pointer for `v`")), "kit trap_negative": ("", from_outside(23, "mean", "a negative length for `v`")),
-    "kit trap_no_out": ("", from_outside(23, "mean", "a null pointer for its result")), "kit trap_null_struct": ("", from_outside(47, "shift", "a null pointer for `by`")),
+    "kit trap_null_list": ("", from_outside(32, "given", "a null pointer for `v`")), "kit trap_negative": ("", from_outside(32, "given", "a negative length for `v`")),
+    "kit trap_null_struct": ("", from_outside(47, "shift", "a null pointer for `by`")),
     "kit trap_null_object": ("", from_outside(93, "counter_total", "a null pointer for `c`")), "kit trap_null_back": ("", from_outside(102, "counter_end", "a null pointer for `c`")),
     "busy trap_nested": ("", f"14:15: trap: {FULL}`there`\n"), "busy trap_item": ("", "37:26: trap: this assertion is false: the sides are 63 and 63\n"),
+    "busy trap_within": ("", "37:26: trap: this assertion is false: the sides are 63 and 63\n"), "busy trap_called_back": ("", "53:36: trap: this assertion is false: the sides are 63 and 63\n"),
     "busy trap_deep_item": ("", f"23:4: trap: {FULL}`deeper`\n"), "busy said_before_trap": ("part 1 ", "37:26: trap: this assertion is false: the sides are 63 and 63\n"),
     "parts trap_elsewhere": ("shapes.wave:28:14: this `requires` of `half` is false: the sides are 1 and 0\n", "28:14: trap: this `requires` of `half` is false: the sides are 1 and 0\n"),
     "parts trap_here": ("parts.wave:11:15: `area` was called from outside with a null pointer for `s`\n", from_outside(11, "area", "a null pointer for `s`")),
+    "kit trap_lost": ("", SPOILED + from_outside(93, "counter_total", "an object for `c` that a trap left half changed")), "kit trap_after": ("", SPOILED + "12:53: trap: 9223372036854775807 + 1 does not fit in `i64`\n"),
+    "kit hook_in_call": ("5 + 9223372036854775807 does not fit in `i64`|87|5\n", SPOILED, 0), "kit hook_in_call_traps": ("hook\n", SPOILED),
+    "kit survives": ("", None, 0), "kit survive_together": ("", None, 0), "busy item_stops": ("", None, 0), "busy within_c": ("", None, 0),
     "busy lines": ("".join(sorted(f"line {i}\n" for i in range(200) for _ in range(4))), ""),
 }
 # What the header says of a function, above it.
 NOTES = {
     "int64_t kit_add(": "/* May trap. */", "double kit_halves(": "/* May trap. */", "bool kit_is_odd(": "", "int32_t kit_known(": "/* Gives a kit_err or kit_ok. */",
-    "int32_t kit_mean(": "/* Gives a kit_err or kit_ok; traps only on a null pointer or a negative length. */", "kit_counter *kit_counter_new(": "/* Free with kit_counter_free; may trap. */",
+    "int32_t kit_mean(": "/* Gives a kit_err, kit_ok, or kit_trapped on a null pointer or a negative length. */", "int32_t kit_counter_add(": "/* Gives a kit_err, kit_ok, or kit_trapped after a trap. */", "kit_counter *kit_counter_new(": "/* Free with kit_counter_free; may trap. */",
     "bool kit_chain_same(": "/* May trap. */", "int64_t busy_rest(": "/* Comes back when all is done; may trap. */", "int64_t busy_there(": "/* May trap. */",
 }
 # What `wave build` does not make, and why.
@@ -135,6 +141,12 @@ def driver(folder, *flags):
 
 # What is wrong, what is there, what stands there instead, how it is built, and the case that notices it.
 MISTAKES = [
+    ("a call that traps leaves its way back", "if (_setjmp(back.at)) {\nwave_back_out(&back);\n", "if (_setjmp(back.at)) {\n", "static", "kit trap_after"),
+    ("what a trap left half changed is given on", "wave_break(p0);\n", "", "static", "kit survives"),
+    ("a trap goes back over C", "wave_back *way = wave_way_back; wave_way_back = NULL", "wave_back *way = wave_way_back", "static", "busy trap_within"),
+    ("a trap in a loop is forgotten", "  if (!l->trapped) return;\n", "  return;\n", "static", "busy item_stops"),
+    ("what a hand trapped on stays with it", "  wave_last.said = l->said;\n", "", "static", "busy item_stops"),
+    ("a hook that traps comes back", "  if (wave_last.tells) _Exit(TRAPPED);\n", "", "static", "kit hook_in_call_traps"),
     ("a thread that ends keeps its shelves", "pthread_key_create(&wave_shelves_key, wave_shelves_end)", "pthread_key_create(&wave_shelves_key, NULL)", "static", "kit come_and_go"),
     ("a thread that ends keeps the room for its line", "enum { LONG_LINE = 0 };", "enum { LONG_LINE = 1 << 16 };", "static", "busy come_and_go"),
     ("a thread that ends keeps the room for what it drops", "if (UNLIKELY(wave_drops.cap) && !wave_drops.depth)", "if (false)", "static", "kit come_and_go"),
@@ -202,14 +214,14 @@ def caller(folder, library, way, mistake=None):
 
 def wrong(program, library, case):
     """What is wrong with a case, or None."""
-    prints, says = SAYS.get(f"{library} {case}", ("", ""))
+    prints, says, *ends = SAYS.get(f"{library} {case}", ("", ""))
     try:
-        done = subprocess.run([program, case], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100, env={**os.environ, "TSAN_OPTIONS": "report_signal_unsafe=0"})
+        done = subprocess.run([program, case], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100, env={**os.environ, "TSAN_OPTIONS": "report_signal_unsafe=0", **({"ASAN_OPTIONS": "detect_leaks=0"} if says or ends else {})})
     except subprocess.TimeoutExpired as e:
         return account([program, case], "it did not end", e.stdout, e.stderr)
-    said = re.sub(r"^\S*\.wave:\s?", "", done.stderr)
+    said = re.sub(r"^\S*\.wave:\s?", "", done.stderr, flags=re.M) if says is not None else None
     out = "".join(sorted(done.stdout.splitlines(True))) if case == "lines" else done.stdout
-    if (done.returncode, out, said) != (101 if says else 0, prints, says):
+    if (done.returncode, out, said) != (*(ends or [101 if says else 0]), prints, says):
         return account([program, case], f"it ended with {done.returncode}", done.stdout, done.stderr)
 
 
@@ -228,6 +240,15 @@ def seen(folder):
             # The linker of Linux may add marks of its own.
             found -= set() if MAC else {"_init", "_fini", "_edata", "_end", "__bss_start"}
             yield f"what is seen of {file}", None if found == functions(folder, name) and found else f"not the same: {found ^ functions(folder, name)}"
+
+
+def ways_back(folder):
+    """An export that says no `fails`, or cannot trap once it has begun, is the C that it would be without the others."""
+    c = os.path.join(folder, "ways.c")
+    wave("build", "--lib", os.path.join(HERE, "kit.wave"), "-o", c)
+    made = {name: body for name, body in re.findall(r'C_NAME\("\w+?_(\w+)"\);\n(.*?)\n}\n', open(c).read(), re.S)}
+    found = {name for name, body in made.items() if "_setjmp" in body}
+    yield "who sets a way back", None if len(made) > 25 and found == {"words", "counter_add", "counter_split"} else f"{len(made)}: {found}"
 
 
 def headers(folder):
@@ -314,7 +335,7 @@ def everything(folder):
         print(f"{what}: {why or 'right'}", flush=True)
         bad.extend([what] if why else [])
 
-    for look in [headers, seen, from_rust, loaded, debugged, example, refused]:
+    for look in [headers, seen, ways_back, from_rust, loaded, debugged, example, refused]:
         for what, why in look(whole):
             note(what, why)
 

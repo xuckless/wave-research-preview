@@ -22,6 +22,11 @@ typedef struct wave_items {
   void *env, *error, *task;
   int64_t depth;
   _Atomic int64_t failed; // the place of the first item that did
+#ifdef WAVE_SURVIVES
+  bool back;              // a trap comes back to the thread that runs into the loop
+  _Atomic bool trapped;
+  wave_record said;       // of the first that did
+#endif
   int inside;             // helpers that have not let go
   struct wave_items *older;
   _Alignas(PADDED) _Atomic int64_t next;
@@ -40,9 +45,14 @@ static int64_t wave_clock(void) {
   return t.tv_sec * 1000000000LL + t.tv_nsec;
 }
 /// Once an item failed, none that comes after it begins. All before it do, so it is the same one every time.
-static bool wave_items_left(wave_items *l) { return l->next < l->count && l->failed == NONE_FAILED; }
+static bool wave_items_left(wave_items *l) {
+#ifdef WAVE_SURVIVES
+  if (l->trapped) return false;
+#endif
+  return l->next < l->count && l->failed == NONE_FAILED;
+}
 
-static void wave_items_work(wave_items *l, int hands) {
+static void wave_items_take(wave_items *l, int hands) {
   int64_t run = 1, at = wave_clock();
   while (wave_items_left(l)) {
     // Never more than a hand's share of a quarter of what is left, or one would have the last items to itself.
@@ -57,6 +67,20 @@ static void wave_items_work(wave_items *l, int hands) {
     at = now;
   }
 }
+
+#ifdef WAVE_SURVIVES
+/// A trap ends what this hand does, and the others stop after the items that they are at.
+static void wave_items_work(wave_items *l, int hands) {
+  if (!l->back) return wave_items_take(l, hands);
+  wave_back here;
+  wave_back_in(&here);
+  if (!_setjmp(here.at)) wave_items_take(l, hands);
+  else if (!atomic_exchange(&l->trapped, true)) l->said = wave_last.said;
+  wave_back_out(&here);
+}
+#else
+#define wave_items_work wave_items_take
+#endif
 
 WAVE_CODE(WAVE_BEGINS) static void *wave_hand(void *unused) {
   wave_listen_here();
@@ -146,6 +170,9 @@ static void wave_par(wave_items *l) {
     pthread_mutex_unlock(&wave_hands.lock);
     return l->run(l, 0, l->count);
   }
+#ifdef WAVE_SURVIVES
+  l->back = wave_way_back;
+#endif
   l->older = wave_hands.newest;
   wave_hands.newest = l;
   pthread_cond_signal(&wave_hands.more);
@@ -157,6 +184,13 @@ static void wave_par(wave_items *l) {
   *at = l->older;
   while (l->inside) pthread_cond_wait(&wave_hands.fewer, &wave_hands.lock);
   pthread_mutex_unlock(&wave_hands.lock);
+#ifdef WAVE_SURVIVES
+  if (!l->trapped) return;
+  // It was said where it happened.
+  wave_last.said = l->said;
+  wave_last.said.trap.message = wave_last.said.text;
+  wave_goes_back();
+#endif
 }
 
 /// Whether item `i` is the first that failed, so far. Then its error takes the place of any that is there. Nobody else
