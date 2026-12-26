@@ -7,7 +7,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `proofs/Freeze.lean` | Holds: no dangling reference, no race, in any interleaving |
 | `proofs/Linear.lean` | Linear values: consumed exactly once on every exit |
 | `proofs/Roots.lean` | Roots, `from`, closures and `match`: no dangling reference across calls |
-| `proofs/Joined.lean` | Both together: nurseries, calls and returned references in every interleaving |
+| `proofs/Joined.lean` | Both together: nurseries, calls and returned references in every interleaving, with isolates that trap and that ask their caller |
 | `proofs/Cancel.lean` | Linear values with tasks: cancelled at any moment, in every interleaving |
 | `proofs/Signs.lean` | `needs` and `fails`: no call does more than its signature says |
 | `proofs/Tasks.lean` | The same for nurseries: a function answers for the tasks it starts, in every interleaving |
