@@ -1,0 +1,23 @@
+// So many isolates, each open inside the one before, and each with what a session keeps between two requests. Then it waits
+// for a line, so that trial.py can look at its memory. It needs no network.
+import isolate
+import term
+
+type header = struct { name: string, value: string }
+
+fn held(left: i64) -> i64 needs { io.term, io.clock, alloc } {
+    let path = copy "/index.html"
+    let headers = [header(name: copy "host", value: copy "localhost"), header(name: copy "accept", value: copy "*/*")]
+    let data: vec[u8] = copy bytes("GET /index.html HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\n\r\n")
+    if left == 0 {
+        term.print("open")
+        _ = term.read_line()
+        return 0
+    }
+    let inside = isolate.run(mb(1000), sec(600), held, left - 1) catch _ { -1_000_000 }
+    inside + len(path) + len(headers) + len(data)
+}
+
+pub fn main(args: vec[string]) needs { io, alloc } {
+    term.print("{held(unwrap_or(parse_i64(args[1]), 0))}")
+}
