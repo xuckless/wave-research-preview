@@ -199,7 +199,7 @@ const ROWS: &[Row] = &[
     ("term", "write", Any, "term_write($0.data, $0.len)"),
     ("term", "read_line", Any, "$r.tag = term_read_line(&$r.as.v1._0);"),
     ("term", "read", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`term.read` asks for at least one byte, not for %lld\", (long long)$0); \
-        string $t; term_read($0, &$t, MAY_WAIT); $r = ($R){$t.data, $t.len, $t.cap};"),
+        string $t; WAVE_OUTSIDE(t); term_read($0, &$t, MAY_WAIT); WAVE_INSIDE(t); $t = wave_taken_in(t, $t); $r = ($R){$t.data, $t.len, $t.cap};"),
     ("isolate", "run", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`isolate.run` allows at least one byte, not %lld\", (long long)$0); $r = $isolated($2, $0, $1, $depth);"),
     ("clock", "sleep", Any, "$wait{wave_sleep(t, &$w, $0, $at)} (void)$r;"),
     ("clock", "now", Any, "(int64_t)wave_now(t ? t->x : NULL)"),
@@ -278,19 +278,19 @@ const ROWS: &[Row] = &[
         if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true}; else $t = wave_taken_in(t, $t), $r.ok = ($R){$t.data, $t.len, $t.cap};"),
     ("fs", "read_all", Any, "wave_source $t_was = *$0; (void)$t_was; WAVE_OUTSIDE(t); int $t = file_next($0, INT64_MAX, &$r.ok, MAY_WAIT); WAVE_INSIDE(t); wave_file_read(t, $t_was, $0); if (!$t) $r.ok = wave_taken_in(t, $r.ok); if (!$t && !wave_is_utf8($r.ok.data, $r.ok.len)) string_drop(&$r.ok), $t = NO_TEXT; \
         if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
-    ("fs", "make_directory", Any, "int $t = directory_make($0); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
-    ("fs", "remove", Any, "int $t = file_remove($0); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
-    ("fs", "remove_directory", Any, "int $t = directory_remove($0); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
-    ("fs", "rename", Any, "int $t = file_rename($0, $1); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
-    ("fs", "open_append", Any, "int $t = append_open($0, &$r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
-    ("fs", "write", Appended, "int $t = append_write(*$0, (str){$1.data, $1.len}); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
-    ("fs", "close", Appended, "append_close($0)"),
-    ("fs", "facts", Any, "wave_facts $t_own; int $t = file_facts($0, false, &$t_own, MAY_WAIT); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true}; else $r.ok = ($R){{$t_own.kind}, $t_own.size, {$t_own.changed.seconds, $t_own.changed.nanos}};"),
-    ("fs", "facts_behind", Any, "wave_facts $t_own; int $t = file_facts($0, true, &$t_own, MAY_WAIT); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true}; else $r.ok = ($R){{$t_own.kind}, $t_own.size, {$t_own.changed.seconds, $t_own.changed.nanos}};"),
+    ("fs", "make_directory", Any, "WAVE_OUTSIDE(t); int $t = directory_make($0); WAVE_INSIDE(t); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "remove", Any, "WAVE_OUTSIDE(t); int $t = file_remove($0); WAVE_INSIDE(t); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "remove_directory", Any, "WAVE_OUTSIDE(t); int $t = directory_remove($0); WAVE_INSIDE(t); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "rename", Any, "WAVE_OUTSIDE(t); int $t = file_rename($0, $1); WAVE_INSIDE(t); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "open_append", Any, "WAVE_OUTSIDE(t); int $t = append_open($0, &$r.ok); WAVE_INSIDE(t); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true}; else WAVE_HAS(t, AN_APPENDED, .appended = $r.ok);"),
+    ("fs", "write", Appended, "WAVE_OUTSIDE(t); int $t = append_write(*$0, (str){$1.data, $1.len}); WAVE_INSIDE(t); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "close", Appended, "WAVE_HAD(t, AN_APPENDED, .appended = $0); append_close($0)"),
+    ("fs", "facts", Any, "wave_facts $t_own; WAVE_OUTSIDE(t); int $t = file_facts($0, false, &$t_own, MAY_WAIT); WAVE_INSIDE(t); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true}; else $r.ok = ($R){{$t_own.kind}, $t_own.size, {$t_own.changed.seconds, $t_own.changed.nanos}};"),
+    ("fs", "facts_behind", Any, "wave_facts $t_own; WAVE_OUTSIDE(t); int $t = file_facts($0, true, &$t_own, MAY_WAIT); WAVE_INSIDE(t); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true}; else $r.ok = ($R){{$t_own.kind}, $t_own.size, {$t_own.changed.seconds, $t_own.changed.nanos}};"),
     ("fs", "read_at", Any, "if (UNLIKELY($2 < 1)) wave_trap($at, \"`fs.read_at` asks for at least one byte, not for %lld\", (long long)$2); \
         if (UNLIKELY($1 < 0)) wave_trap($at, \"`fs.read_at` from %lld, which is before the first byte\", (long long)$1); \
-        string $t; int $t_code = file_read_at($p0, $1, $2, &$t, MAY_WAIT); \
-        if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true}; else $r.ok = ($R){$t.data, $t.len, $t.cap};"),
+        string $t; WAVE_OUTSIDE(t); int $t_code = file_read_at($p0, $1, $2, &$t, MAY_WAIT); WAVE_INSIDE(t); \
+        if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true}; else $t = wave_taken_in(t, $t), $r.ok = ($R){$t.data, $t.len, $t.cap};"),
     ("fs", "close", Any, "WAVE_HAD(t, A_FILE, .file = *$p0); WAVE_OUTSIDE(t); file_close($p0); WAVE_INSIDE(t)"),
     ("proc", "command", Any, "$r.f_program = string_copy($0); $r.f_args.data = (void *)wave_nowhere; $r.f_env.data = (void *)wave_nowhere; $r.f_stdin.data = (void *)wave_nowhere; \
         wave_append((wave_list *)&$r.f_args, $1.data, $1.len, sizeof(string)); for (int64_t $t = 0; $t < $1.len; $t++) $r.f_args.data[$t] = string_copy(str_of($1.data[$t])); \
@@ -327,7 +327,7 @@ const IO_ROWS: &[Row] = &[
     ("isolate", "run", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`isolate.run` allows at least one byte, not %lld\", (long long)$0); \
         $work{($w.work = $2, wave_go_away(t, &$w.away, $away, $0, $1, $calls, $at))} if (!t->gone) $r = $w.out;"),
     ("term", "read", Any, "if (UNLIKELY($0 < 1)) wave_trap($at, \"`term.read` asks for at least one byte, not for %lld\", (long long)$0); \
-        $file{($w = (wave_file_call){.size = $0}, wave_file_now(t, &$w, wave_term_read, $at))} if (!t->gone) $r = ($R){$w.text.data, $w.text.len, $w.text.cap};"),
+        $file{($w = (wave_file_call){.size = $0}, wave_file_now(t, &$w, wave_term_read, $at))} if (!t->gone) $w.text = wave_taken_in(t, $w.text), $r = ($R){$w.text.data, $w.text.len, $w.text.cap};"),
     ("fs", "open", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_now(t, &$w, wave_file_open, $at))} if (!t->gone) { \
         if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else { $r.ok = $w.file; WAVE_HAS(t, A_FILE, .file = $w.file); } }"),
     ("fs", "open_under", Any, "$file{($w = (wave_file_call){.path = $0, .more = $1}, wave_file_now(t, &$w, wave_file_open_under, $at))} if (!t->gone) { \
@@ -347,7 +347,7 @@ const IO_ROWS: &[Row] = &[
     ("fs", "rename", Any, "$file{($w = (wave_file_call){.path = $0, .more = $1}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_rename, &$w, $at))} \
         if (!t->gone && $w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true};"),
     ("fs", "open_append", Any, "$file{($w = (wave_file_call){.path = $0}, wave_on_helper(t, &$w.call, IN_FILE, wave_append_open, &$w, $at))} \
-        if (!t->gone && $w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else if (!t->gone) $r.ok = $w.fd;"),
+        if (!t->gone && $w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else if (!t->gone) { $r.ok = $w.fd; WAVE_HAS(t, AN_APPENDED, .appended = $w.fd); }"),
     ("fs", "write", Appended, "$file{($w = (wave_file_call){.fd = *$0, .more = {$1.data, $1.len}}, wave_on_helper(t, &$w.call, IN_FILE, wave_append_write, &$w, $at))} \
         if (!t->gone && $w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true};"),
     ("fs", "facts", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_now(t, &$w, wave_file_facts, $at))} if (!t->gone) { \
@@ -356,8 +356,8 @@ const IO_ROWS: &[Row] = &[
         if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = ($R){{$w.facts.kind}, $w.facts.size, {$w.facts.changed.seconds, $w.facts.changed.nanos}}; }"),
     ("fs", "read_at", Any, "if (UNLIKELY($2 < 1)) wave_trap($at, \"`fs.read_at` asks for at least one byte, not for %lld\", (long long)$2); \
         if (UNLIKELY($1 < 0)) wave_trap($at, \"`fs.read_at` from %lld, which is before the first byte\", (long long)$1); \
-        $file{($w = (wave_file_call){.lent = $p0, .place = $1, .size = $2}, wave_file_now(t, &$w, wave_file_read_at, $at))} if (!t->gone) { \
-        if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = ($R){$w.text.data, $w.text.len, $w.text.cap}; }"),
+        $file{($w = (wave_file_call){.lent = $p0, .place = $1, .size = wave_most_of(t, $2)}, wave_file_now(t, &$w, wave_file_read_at, $at))} if (!t->gone) { \
+        if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $w.text = wave_taken_in(t, $w.text), $r.ok = ($R){$w.text.data, $w.text.len, $w.text.cap}; }"),
     ("fs", "persist", Any, "$file{($w = (wave_file_call){.path = $1, .more = str_of($0)}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_persist, &$w, $at))} \
         string_drop($p0); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true};"),
     ("fs", "size", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_now(t, &$w, wave_file_size, $at))} if (!t->gone) { \
@@ -663,7 +663,7 @@ impl Emit<'_> {
         let c = self.c(&wanted);
         let declared = self.declare(&c, &name);
         let takes: Vec<String> = takes.iter().map(|(ty, place)| {
-            let kind = if ty.is("net.conn") { format!("A_SOCKET, .socket = *(int32_t *)&{place}") } else if ty.is("fs.file") { format!("A_FILE, .file = {place}") } else { format!("A_CHILD, .child = {place}") };
+            let kind = if ty.is("net.conn") { format!("A_SOCKET, .socket = *(int32_t *)&{place}") } else if ty.is("fs.file") { format!("A_FILE, .file = {place}") } else if ty.is("fs.appended") { format!("AN_APPENDED, .appended = *(int32_t *)&{place}") } else { format!("A_CHILD, .child = {place}") };
             format!("{{{kind}}}")
         }).collect();
         let takes = if takes.is_empty() { "0, 0".into() } else { format!("(wave_thing[]){{{}}}, {}", takes.join(", "), takes.len()) };

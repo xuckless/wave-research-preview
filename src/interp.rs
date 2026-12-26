@@ -1873,7 +1873,7 @@ impl<'a> Interp<'a> {
     fn shut(&mut self, i: usize) {
         match &self.open[i] {
             Open::Port(..) | Open::End(_) | Open::Listener(_) | Open::Conn(..) => self.hang_up(i),
-            Open::Reading(_) | Open::Writing(_) | Open::Child(_) => self.open[i] = Open::Closed,
+            Open::Reading(_) | Open::Writing(_) | Open::Appending(_) | Open::Child(_) => self.open[i] = Open::Closed,
             Open::Closed => {}
         }
     }
