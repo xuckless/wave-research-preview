@@ -281,9 +281,9 @@ The type system has structs, tagged enums and generics with interface bounds. Tw
 - Values are built with named fields, `node(name: "a", children: c)`. It reads as a call, so no brace is ever ambiguous.
 - Equality, hashing, ordering and printing come from an explicit `derives eq, hash, order, show`. Only for printing may a type say itself how it is done, with an `impl show`.
 - Integers are written in decimal, hex (`0xff`) or binary (`0b1010`), with `_` allowed between digits.
+- A number with a fraction or an exponent is an `f64` unless an `f32` is wanted, and stands for the nearest that the type has. It is refused where that would be infinity, or zero although a digit of it is not (`E0106`): `1e999` and `1e-999`, and `1e60` as an `f32`.
 - Integers trap on overflow. Wrapping arithmetic is `+%`, `-%`, `*%`.
 - Floating point is strict IEEE with no fused operations, and the compiler never reorders a written loop. The library's `sum` and `dot` add in eight fixed lanes, so they vectorise and still return the same bits on every chip. NaNs are canonicalised when their bits are observed, and `min` and `max` place NaN after every number, whatever its sign. Floats do not derive `eq`, `hash` or `order`.
-- A number with a fraction or an exponent is an `f64` unless an `f32` is wanted, and stands for the nearest that the type has. It is refused where that would be infinity, or zero although a digit of it is not (`E0106`): `1e999` and `1e-999`, and `1e60` as an `f32`.
 - `checked_add(a, b)`, `checked_sub` and `checked_mul` return an `option`. Use them on numbers that come from outside, where overflow is bad input and not a bug.
 - `i64(x)` is a checked conversion; `trunc[u8](x)` discards bits on purpose.
 - `string` is owned UTF-8 text and `str` a view of it. A literal is a `string` that owns nothing.
@@ -1546,13 +1546,13 @@ pattern  = "_" | literal | path [ "(" pattern { "," pattern } ")" ]
 
 A `string` is a text in quotes or a raw text, and `literal` includes both.
 
-`break` and `continue` do not stand in the condition of a `while`, where one reader would take them for that loop and another for the one around it (`E0121`). A closure or a loop in there has its own.
-
-### Raw text
 A name has the letters `a` to `z` in both sizes, digits and `_`, and does not begin with a digit. Two names that look the same are therefore the same. Texts and comments hold any character except those that turn the direction in which text is shown, U+061C, U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069: with them a reviewer sees another order than the compiler reads (`E0002`). A text that needs one says `\u{202E}`, and a comment names its number.
 
 Blocks, brackets, operators, types and patterns nest at most 1,000 levels deep, counted together. A chain such as `a + b + c` has a level for each operator.
 
+`break` and `continue` do not stand in the condition of a `while`, where one reader would take them for that loop and another for the one around it (`E0121`). A closure or a loop in there has its own.
+
+### Raw text
 
 `r#"` begins a raw text, and the first `"#` behind it ends it. Text that is full of quotes and braces, such as JSON, needs no escapes this way: `r#"{"a": [1, {}]}"#`.
 
@@ -2021,6 +2021,12 @@ Each of these was accepted. Those with an error code are refused now; the others
 | A `spawn` in the condition of a `while`, of a task that changes something outside | Several tasks changed it at once | `E0708` |
 | `made().size`, a part of a new linear value | The value was dropped, and nobody ended it | `E0402` |
 | `while more() catch _ { break } { }` inside another loop | Interpreted it left the outer loop, and compiled the inner one, after freeing what the round still used | `E0121` |
+| Characters that turn the direction of text, in a comment or a text | A reviewer read another program than the compiler | `E0002` |
+| Letters of any alphabet in names | Two names that look the same were two things | `E0002` |
+| `array[i64, 9223372036854775807]`, and other types that no machine has room for | `wave build` stopped with a "mistake in `wave`" | `E0104` |
+| `let a2 = pair(a1, a1)` and so on, each type twice the one before | `wave check` took time and memory without end | `E0104` |
+| `1e999`, `1e-999`, or `1e60` as an `f32` | The program went on with infinity or zero | `E0106` |
+| An example or a recursion that needs more memory than there is | `wave check` and `wave run` took all the memory of the machine, where the compiled program trapped | They stop, and say so |
 
 ### What each version holds
 
