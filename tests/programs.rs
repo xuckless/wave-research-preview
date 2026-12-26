@@ -924,13 +924,34 @@ fn wave(program: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(program).with_extension("wave")
 }
 
-/// The tests keep their object files to themselves.
-const CACHE: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/cache");
+/// `.cargo/config.toml` and `tools/cache.py` keep whatever is built here out of the user's own cache.
+#[test]
+fn nothing_here_fills_the_users_cache() {
+    let mut wrong = Vec::new();
+    if std::env::var("WAVE_CACHE").ok().is_none_or(|c| !c.starts_with(env!("CARGO_MANIFEST_DIR"))) {
+        wrong.push("these tests".to_string());
+    }
+    let mut folders: Vec<PathBuf> = ["tests", "tools", "experiments"].map(|f| Path::new(env!("CARGO_MANIFEST_DIR")).join(f)).into();
+    while let Some(folder) = folders.pop() {
+        for path in std::fs::read_dir(folder).unwrap().map(|f| f.unwrap().path()) {
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|e| e == "py") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                // Whoever has `WAVE` from another script imports what that one does.
+                if (text.contains("\nWAVE = ") || text.contains("\"debug\" / \"wave\"")) && text.contains("\"build\"") && !text.lines().any(|l| l.starts_with("import cache")) {
+                    wrong.push(path.display().to_string());
+                }
+            }
+        }
+    }
+    report(wrong);
+}
 
 /// Compiles with every check Clang has. The program itself fails when it leaves memory behind.
 fn build(path: &Path, purpose: &str, extra: &[&str]) -> Result<PathBuf, String> {
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{purpose}", path.file_stem().unwrap().to_str().unwrap()));
-    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", CACHE).arg("build").arg(path).arg("-o").arg(&out).arg("--sanitize").args(extra));
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(path).arg("-o").arg(&out).arg("--sanitize").args(extra));
     if ok { Ok(out) } else { Err(format!("{}: {text}", path.display())) }
 }
 
@@ -967,7 +988,7 @@ const EACH_ITS_OWN: &[&str] = &["most", "piece", "room", "here", "there"];
 /// A piece that had a variable of the runtime for itself would not see what the others do.
 #[test]
 fn pieces_share_what_can_change() {
-    let cache = Path::new(CACHE).with_file_name(format!("shared-{}", std::process::id()));
+    let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("shared-{}", std::process::id()));
     for program in ["tests/tasks/par_across", "tests/tasks/deadlocks", "tests/run/memory", "examples/http", "tests/net/children"] {
         let out = cache.with_extension("out");
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).env("WAVE_CACHE", &cache).arg("build").arg(wave(program)).arg("--pieces").arg("-o").arg(out));

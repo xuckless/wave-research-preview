@@ -12,7 +12,7 @@ loops on every core, of cores.py, whose model knows what they print.
 import os, random, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import cores, frames, loops, tasks, texts, turns
+import cache, cores, frames, loops, tasks, texts, turns
 
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"

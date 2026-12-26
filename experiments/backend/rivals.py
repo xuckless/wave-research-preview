@@ -25,6 +25,9 @@ from pathlib import Path
 from clock import once
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parent.parent / "tools"))
+import cache
+
 WAVE = HERE.parent.parent / "target/debug/wave"
 RUNS = 9
 CPU = "x86-64-v3" if platform.machine() == "x86_64" else None
@@ -72,8 +75,8 @@ def builds(folder):
         for turn in range(RUNS):
             shutil.rmtree(here, ignore_errors=True)
             shutil.copytree(HERE, here, ignore=shutil.ignore_patterns(".blood*", "__pycache__"))
-            # Blood keeps what it built for other projects too, unless its cache is a new one.
-            empty = {**os.environ, "XDG_CACHE_HOME": f"{folder}/cache{name}{turn}"}
+            # Blood and Wave keep what they built before, unless their cache is a new one.
+            empty = {**os.environ, "XDG_CACHE_HOME": f"{folder}/cache{name}{turn}", "WAVE_CACHE": f"{folder}/cache{name}{turn}"}
             first.append(seconds(lambda: build(name, f"{folder}/{name}", here, env=empty)))
             text = (here / source).read_text()
             assert text.count("12345)") == 1

@@ -21,6 +21,9 @@ import glob, hashlib, os, platform, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.append(os.path.join(ROOT, "tools"))
+import cache
+
 WAVE = os.path.join(ROOT, "target", "release", "wave")
 DRIVER = os.path.join(ROOT, "vendor", "libratev")
 # The files that are searched are those of this commit, many times.
