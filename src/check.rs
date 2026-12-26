@@ -63,7 +63,7 @@ const SPAWN: &str = "`await nursery n { spawn(n, fn[…]() { … }) }`";
 
 /// Library functions whose time grows with their input. The rest take the same time whatever they are given.
 const GROWS: &[(&str, &str)] = &[
-    ("slice", "sort"), ("slice", "sort_by"), ("slice", "count"), ("slice", "sum"), ("slice", "dot"), ("vec", "append"), ("vec", "append_moved"), ("vec", "insert_at"),
+    ("slice", "sort"), ("slice", "sort_by"), ("slice", "count"), ("slice", "sum"), ("slice", "dot"), ("parallel", "joined"), ("vec", "append"), ("vec", "append_moved"), ("vec", "insert_at"),
     ("vec", "remove_at"), ("vec", "clear"), ("vec", "turn"), ("str", "words"), ("str", "lines"), ("str", "split"), ("items", "collect"), ("slice", "join"), ("slice", "same_bytes"), ("slice", "find_bytes"),
     ("str", "trim"), ("str", "find"), ("str", "contains"), ("str", "starts_with"), ("str", "ends_with"), ("str", "parse_i64"), ("str", "parse_f64"),
     ("str", "replace_all"), ("str", "repeat"), ("str", "ascii_upper"), ("str", "ascii_lower"),
@@ -503,7 +503,7 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
     p.across = across || sends;
     p.par |= sends;
     let calls = |of: fn(&str, &str) -> bool| bodies(&p).any(|b| b.exprs().into_iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(module, name, _), .. } if of(module, name))));
-    (p.proc, p.isolates, p.reads_at) = (calls(|module, _| module == "proc"), calls(|module, _| module == "isolate"), calls(|module, name| (module, name) == ("fs", "read_at")));
+    (p.proc, p.isolates, p.par, p.reads_at) = (calls(|module, _| module == "proc"), calls(|module, _| module == "isolate"), p.par || calls(|module, _| module == "parallel"), calls(|module, name| (module, name) == ("fs", "read_at")));
     // The threads of such a loop wake each other through their drivers.
     p.io = p.across || p.tasks && bodies(&p).any(|b| b.exprs().into_iter().any(goes_out));
     p.away = p.io && bodies(&p).any(|b| b.exprs().into_iter().any(awaits_work));

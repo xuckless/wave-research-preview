@@ -223,6 +223,16 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
             cx.whole_list(&to).push(x);
             Value::Unit
         }
+        ("parallel", "joined") => {
+            let Value::List(each) = own(cx, 0) else { unreachable!("a list was asked for") };
+            let mut joined = vec![];
+            for v in each {
+                let Value::List(v) = v else { unreachable!("a list of lists was asked for") };
+                joined.extend(v);
+            }
+            cx.pay(joined.len() / BYTES);
+            Value::List(joined)
+        }
         ("vec", "append" | "append_moved") => {
             let Value::List(more) = own(cx, 1) else { unreachable!("a list was asked for") };
             cx.whole_list(&place(0)).extend(more);

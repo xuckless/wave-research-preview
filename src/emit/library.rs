@@ -93,6 +93,7 @@ const ROWS: &[Row] = &[
     // A list that never had room takes that of the other.
     ("vec", "append_moved", Any, "if ($0->cap) { wave_append((wave_list *)$0, $1.data, $1.len, sizeof($T)); if ($1.cap) wave_free(ROOM($1)); } else *$0 = $1; (void)$r;"),
     ("vec", "pop", Any, "$V_pop($0, $at)"),
+    ("parallel", "joined", Any, "wave_list $t = wave_joined((wave_list *)$0.data, $0.len, sizeof($T)); if ($0.cap) wave_free(ROOM($0)); $r = ($R){$t.data, $t.len, $t.cap};"),
     ("vec", "insert_at", Any, "$V_insert_at($0, $1, $2, $at)"),
     ("vec", "remove_at", Any, "$V_remove_at($0, $1, $at)"),
     ("vec", "clear", Any, "for (int64_t $t = 0; $t < $0->len; $t++) $drop(&$0->data[$t]); $0->len = 0; (void)$r;"),

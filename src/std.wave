@@ -274,6 +274,11 @@ interface signal {
     fn notify(s: signal) needs {}
     fn wait(s: signal) needs { suspend }
 }
+interface parallel {
+    // Puts the lists behind each other. What the elements own stays where it is, and the lists give their room back at the
+    // end, so for a moment there are two of each element. Below 4 MB one thread does it, since waking others takes longer.
+    fn joined[t: any](each: move vec[vec[t]]) -> vec[t] needs { par, alloc }
+}
 interface isolate {
     // Runs `work` on a heap of its own of at most so many bytes, for at most so long, and copies out what it gives. A trap, too
     // much memory or too much time ends `work` alone. It is written as the name of a function and what that takes:
