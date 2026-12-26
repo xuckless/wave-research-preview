@@ -1766,6 +1766,7 @@ static void wave_fault(int which, siginfo_t *info, void *context) {
 static void wave_forget_roles(void);
 #endif
 #ifdef WAVE_HOOKS
+static void wave_hooks_first(void);
 static void wave_hooks_end(void);
 #ifdef __APPLE__
 /// The window system of macOS takes calls from the first thread only, and calls back there. `wave build` has the linker give
@@ -1804,6 +1805,9 @@ static int wave_main(const char *const *paths, int count, char **args, int (*run
   if (fd < 0 || read(fd, &wave_seed, sizeof wave_seed) != sizeof wave_seed) wave_trap(0, "no random seed");
   close(fd);
   wave_start.count = count, wave_start.args = args, wave_start.run = run;
+#ifdef WAVE_HOOKS
+  wave_hooks_first();
+#endif
 #ifdef WAVE_ON_FIRST
   wave_stack_find();
   wave_stack_end = (uint8_t *)wave_stack.low;

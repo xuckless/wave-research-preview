@@ -111,8 +111,8 @@ const HANDLERS: &[(&str, &str, &str)] = &[
     ("works", "so far 4950\n5\n", ""),
     ("traps", "so far 4950\n", "55:5: trap: this assertion is false: the sides are 7 and 7"),
     ("deep", "so far 4950\n", "43:4: trap: the stack is full, in `deeper`"),
-    // 34 from a child, and 255 is what is left of -1 there.
-    ("forks", "34255\n", ""),
+    // What is left of -1 in a child, which is what C gets there from a hook of the parent.
+    ("forks", "255255\n", ""),
     ("ends", "2016\n", ""),
     ("jumps", "", "106:15: trap: C came back, and is still inside a function that it was lent a context for"),
     ("stuck", "", "waits in `recv` at 101:15; senders are held by the main task"),

@@ -47,8 +47,41 @@ static inline wave_hook *wave_hook_at(uint32_t slot) {
   return chunk ? &chunk[slot % HOOK_CHUNK] : NULL;
 }
 
-/// A slot that never was used. None of this takes a lock, so a `fork` at any moment leaves the child a table that works.
+/// The system copies the memory of a child piece by piece, while other threads of the parent go on. So a list of free slots
+/// may be older than the slots are, and a state be half changed. The child touches none of it: what C knows from before is
+/// refused, stays in use, and is never freed. New hooks go into chunks of their own. Only what the thread that forked has
+/// lent stays, since nobody else ever is in that.
+static void wave_hooks_forget(void) {
+  uint32_t chunks = 0;
+  for (uint32_t c = 0; c < HOOK_CHUNKS; c++) {
+    wave_hook *chunk = atomic_load(&wave_hooks.chunks[c]);
+    if (!chunk) continue;
+    chunks = c + 1;
+    for (wave_hook *h = chunk; h < chunk + HOOK_CHUNK; h++) {
+      uint64_t word = atomic_load(&h->word);
+      if (word & HOOK_OPEN && !h->size && pthread_equal(h->lender, pthread_self())) continue;
+      // One more is inside, who never leaves. This thread may be in it as well, and does.
+      atomic_store(&h->word, (word & ~(uint64_t)HOOK_OPEN) + TOGETHER);
+    }
+  }
+  atomic_store(&wave_hooks.free, 0);
+  atomic_store(&wave_hooks.used, chunks ? chunks * HOOK_CHUNK : 1);
+  atomic_store(&wave_hooks.states, 0);
+#ifdef WAVE_ACROSS
+  atomic_store(&wave_outside, 0);
+#endif
+}
+/// A program does this before it has a second thread, and a library before its first hook.
+static void wave_hooks_first(void) {
+  if (pthread_atfork(NULL, NULL, wave_hooks_forget)) wave_trap(0, "out of memory");
+}
+
+/// A slot that never was used.
 static uint32_t wave_hook_fresh(void) {
+#ifdef WAVE_LIBRARY
+  static wave_first once = WAVE_FIRST;
+  wave_once(&once, wave_hooks_first);
+#endif
   uint32_t slot = atomic_fetch_add(&wave_hooks.used, 1);
   if (UNLIKELY(slot >= HOOK_CHUNKS * HOOK_CHUNK)) wave_trap(0, "there are too many hooks: %u are open", slot);
   _Atomic(wave_hook *) *chunk = &wave_hooks.chunks[slot / HOOK_CHUNK];

@@ -20,19 +20,25 @@ USED = "C called this while its context was in use, or after the call was over t
 KIND = "C called this with the number of a hook that has another state"
 # The rows of hooks.c and the trap that each ends with.
 ROWS = {
-    **dict.fromkeys(["in_turn", "many", "at_once", "crowded", "worn_out", "swapped", "forked", "late", "lent_well"]),
+    **dict.fromkeys(["in_turn", "many", "at_once", "crowded", "worn_out", "swapped", "forked", "copied", "late", "lent_well"]),
     "never": "the program has ended, and C is still inside a handler of a closed `hook` after 5 seconds",
     "lent_late": USED, "lent_twice": USED, "made_up": USED, "lent_other": KIND,
     "lent_elsewhere": "C called this on another thread than that of the call that lent its context",
     "lent_kept": "C came back, and is still inside a function that it was lent a context for",
 }
 # Threads that are forked away are none that the sanitizer knows, and a crowd takes it a minute.
-NOT_IN = {("thread", "forked"), ("thread", "crowded")}
+NOT_IN = {("thread", "forked"), ("thread", "copied"), ("thread", "crowded")}
 
 COMES_IN = "word + how, memory_order_acquire, memory_order_relaxed)"
 FREES = "    h->drop(h->state);\n    wave_free(h->state, 1, h->size);\n"
 # What it is, the text of hook.h, that with the mistake, and the build and the row that notice it.
 MISTAKES = [
+    ("a child goes on with the free places that it sees", "  atomic_store(&wave_hooks.free, 0);\n", "", "plain", "copied"),
+    ("a child goes on in a chunk that others were taking from", "chunks ? chunks * HOOK_CHUNK : 1", "atomic_load(&wave_hooks.used)", "plain", "forked"),
+    ("a child uses what another thread may have been changing", "(word & ~(uint64_t)HOOK_OPEN) + TOGETHER", "word", "plain", "forked"),
+    ("a child frees what another thread may have been changing", "(word & ~(uint64_t)HOOK_OPEN) + TOGETHER", "word & ~(uint64_t)HOOK_OPEN", "plain", "forked"),
+    ("a child is refused what it has lent itself", "      if (word & HOOK_OPEN && !h->size && pthread_equal(h->lender, pthread_self())) continue;\n", "", "plain", "forked"),
+    ("a child waits for what is never freed", "  atomic_store(&wave_hooks.states, 0);\n", "", "plain", "forked"),
     ("whoever comes in does not wait for what others did", COMES_IN, COMES_IN.replace("acquire", "relaxed"), "thread", "many"),
     ("the state is in place after the hook is open", "word | HOOK_OPEN, memory_order_release)", "word | HOOK_OPEN, memory_order_relaxed)", "thread", "many"),
     ("who leaves does not tell what it did", "atomic_fetch_sub_explicit(&h->word, how, memory_order_acq_rel)", "atomic_fetch_sub_explicit(&h->word, how, memory_order_acquire)", "thread", "many"),

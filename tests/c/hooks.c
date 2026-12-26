@@ -17,9 +17,9 @@ static void do_that(void) {
 
 #define CHECK(c) ((c) ? (void)0 : (printf("%s:%d: %s\n", __FILE__, __LINE__, #c), fflush(stdout), _Exit(3)))
 #if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer)
-enum { ROUNDS = 4000, CALLERS = 4 };
+enum { ROUNDS = 4000, CALLERS = 4, FORKS = 200 };
 #else
-enum { ROUNDS = 60000, CALLERS = 6 };
+enum { ROUNDS = 60000, CALLERS = 6, FORKS = 500 };
 #endif
 
 /// `a` and `b` are alike whenever nobody is changing them. Neither is atomic.
@@ -45,6 +45,9 @@ static void state_change(state *s) {
   s->b++;
 }
 static void state_look(const state *s) { CHECK(s->alive == ALIVE && s->a == s->b && s->text[0] < 8); }
+
+/// What is lent for a call.
+static state on_stack = {.alive = ALIVE};
 
 static uint32_t draw(uint32_t *seed) { return *seed = *seed * 1664525 + 1013904223, *seed >> 8; }
 static pthread_t start(void *(*run)(void *), void *with) {
@@ -209,21 +212,31 @@ static void swapped(void) {
   all_are_gone();
 }
 
-/// The child has only the thread that forked. What another was inside of stays in use there, and all else goes on.
+/// The child has only the thread that forked. What was there before is refused and never freed, but for what that thread has
+/// lent, and new ones work.
 static void forked(void) {
   uint64_t used = state_new(), free = state_new();
+  void *own = wave_lent_open(&on_stack, KIND);
   wave_hook *h = wave_hook_enter(used, ALONE);
   pid_t child = fork();
   if (!child) {
-    CHECK(!call(used, ALONE) && call(free, ALONE));
-    CHECK(wave_hook_shut(used) && !wave_hook_shut(free) && atomic_load(&dropped) == 1);
-    CHECK(call(state_new(), TOGETHER));
+    CHECK(!call(used, ALONE) && !call(free, ALONE) && !call(free, TOGETHER));
+    // This thread was in the one, and comes out of it.
+    wave_hook_leave(h, used, ALONE);
+    CHECK(wave_hook_shut(used) && wave_hook_shut(free) && !atomic_load(&dropped));
+    uint64_t new = state_new();
+    // The parent may have given out more places of that chunk since, whose numbers must not come again.
+    CHECK(HOOK_SLOT(new) / HOOK_CHUNK > HOOK_SLOT(free) / HOOK_CHUNK);
+    CHECK(wave_lent_enter(own, KIND, 0)), wave_hook_give_back((uint64_t)own), wave_lent_close(own, 0);
+    CHECK(call(new, TOGETHER) && !wave_hook_shut(new) && atomic_load(&dropped) == 1);
+    wave_hooks_end();
     _exit(9);
   }
   int how;
   CHECK(waitpid(child, &how, 0) == child && WIFEXITED(how) && WEXITSTATUS(how) == 9);
   wave_hook_leave(h, used, ALONE);
-  CHECK(call(used, ALONE));
+  wave_lent_close(own, 0);
+  CHECK(call(used, ALONE) && call(free, ALONE));
   wave_hook_shut(used), wave_hook_shut(free);
   all_are_gone();
 }
@@ -251,13 +264,44 @@ static void never(void) {
 // ---- a context that is lent for a call
 
 static void *lent;
-static state on_stack = {.alive = ALIVE};
 static void *uses(void *number) { return wave_lent_enter(number, KIND, 0)->state; }
 static void lent_well(void) {
   void *first = wave_lent_open(&on_stack, KIND), *second = wave_lent_open(&on_stack, KIND + 1);
   for (int i = 0; i < 3; i++) CHECK(uses(first) == &on_stack), wave_hook_give_back((uint64_t)first);
   wave_lent_close(second, 0), wave_lent_close(first, 0);
   CHECK(on_stack.alive == ALIVE && !atomic_load(&wave_hooks.states));
+}
+/// The system copies the memory of a child page by page, while other threads of the parent go on. So the child may see an
+/// older list of free places beside newer places.
+static _Atomic bool enough;
+static void *lends(void *with) {
+  while (!atomic_load(&enough)) {
+    uint64_t n[5];
+    for (int i = 0; i < 5; i++) n[i] = (uint64_t)wave_lent_open(&on_stack, KIND), CHECK(wave_hook_enter(n[i], ALONE));
+    for (int i = 0; i < 5; i++) wave_hook_give_back(n[i]), wave_hook_shut(n[i]);
+  }
+  return with;
+}
+static void copied(void) {
+  pthread_t others[3];
+  for (int i = 0; i < 3; i++) others[i] = start(lends, NULL);
+  for (int k = 0; k < FORKS; k++) {
+    pid_t child = fork();
+    if (!child) {
+      uint64_t n[40];
+      for (int i = 0; i < 40; i++) {
+        n[i] = (uint64_t)wave_lent_open(&on_stack, KIND);
+        if (!wave_hook_enter(n[i], ALONE)) _exit(4);
+        for (int j = 0; j < i; j++) if (HOOK_SLOT(n[i]) == HOOK_SLOT(n[j])) _exit(5);
+      }
+      _exit(0);
+    }
+    int how = 0;
+    CHECK(waitpid(child, &how, 0) == child);
+    if (how) printf("fork %d: the child ended with %x\n", k, how), fflush(stdout), _Exit(3);
+  }
+  atomic_store(&enough, true);
+  for (int i = 0; i < 3; i++) pthread_join(others[i], NULL);
 }
 static void lent_late(void) { lent = wave_lent_open(&on_stack, KIND), wave_lent_close(lent, 0), uses(lent); }
 static void lent_twice(void) { uses(lent = wave_lent_open(&on_stack, KIND)), uses(lent); }
@@ -267,11 +311,12 @@ static void lent_other(void) { uses(wave_lent_open(&on_stack, KIND + 1)); }
 static void made_up(void) { uses((void *)UINT64_C(0x123456789)); }
 
 static const struct { const char *name; void (*run)(void); } rows[] = {
-  {"in_turn", in_turn}, {"many", many}, {"at_once", at_once}, {"crowded", crowded}, {"worn_out", worn_out}, {"swapped", swapped}, {"forked", forked}, {"late", late}, {"never", never},
+  {"in_turn", in_turn}, {"many", many}, {"at_once", at_once}, {"crowded", crowded}, {"worn_out", worn_out}, {"swapped", swapped}, {"forked", forked}, {"copied", copied}, {"late", late}, {"never", never},
   {"lent_well", lent_well}, {"lent_late", lent_late}, {"lent_twice", lent_twice}, {"lent_elsewhere", lent_elsewhere}, {"lent_kept", lent_kept}, {"lent_other", lent_other}, {"made_up", made_up},
 };
 int main(int count, char **args) {
   wave_paths = (const char *const[]){"t"};
+  wave_hooks_first();
   for (size_t i = 0; i < sizeof rows / sizeof *rows; i++) if (count == 2 && !strcmp(args[1], rows[i].name)) return rows[i].run(), 0;
   return 2;
 }
