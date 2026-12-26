@@ -5,12 +5,15 @@ makes of them, most of them in what comes from src/crash.h, each of which must b
 
     cargo build && python3 tests/c/crash.py
 """
-import os, re, shutil, signal, subprocess, sys, tempfile, threading
+import os, platform, re, shutil, signal, subprocess, sys, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent / "crash"
 ROOT = HERE.parent.parent.parent
+sys.path.append(str(ROOT / "tools"))
+import cache
+
 WAVE = Path(os.environ.get("WAVE") or ROOT / "target/debug/wave")
 FLAGS = ["-std=gnu11", "-O3", "-w", "-fno-strict-aliasing", "-fno-finite-loops", "-fstack-clash-protection"]
 MAC = sys.platform == "darwin"
@@ -100,6 +103,8 @@ BEFORE = """#include <signal.h>
 static void theirs(int which) { write(2, "theirs\\n", 7); _exit(9); }
 __attribute__((constructor)) static void early(void) { signal(SIGSEGV, theirs); }
 """
+# What `wave` puts in front of a program for one kind of processor, which no cache keeps.
+START = "int wave_x86_64_v3(int, char **);\nint main(int count, char **args) { return wave_x86_64_v3(count, args); }\n"
 CALLER = '#include "given.h"\nint main(void) { return given_harm(0); }\n'
 
 
@@ -167,6 +172,24 @@ def before(room, c):
     return wrong(room / "main", "inside", (9, WORDS["inside"][1] + "theirs\n"))
 
 
+def in_pieces(room, strip):
+    """Each function in an object of its own, as Clang made them, then as the cache has them, and linked without what nobody needs."""
+    os.environ["WAVE_CACHE"] = str(room / "cache")
+    for name, words in (("waits", WAITS), ("crash", WORDS)):
+        shutil.rmtree(room / "cache", ignore_errors=True)
+        results, programs = [], []
+        for _ in range(2):
+            made([WAVE, "build", "--pieces", HERE / f"{name}.wave", "-o", room / "cut"])
+            results.append({p for p in (room / "cache/results").glob("*/object")})
+            programs.append((room / "cut").read_bytes())
+        if len(results[0]) < 4 or results[0] != results[1] or programs[0] != programs[1]: yield f"{name}: the cache gives another program, of {len(results[0])} and {len(results[1])} objects"
+        # A full stack takes all memory here, and the words for a helper thread need its small one.
+        yield from (w for word, expected in words.items() if word != "deep" or name == "waits" if (w := wrong(room / "cut", word, expected)))
+    (room / "start.c").write_text(START if platform.machine() == "x86_64" and not MAC else "")
+    made(["clang", strip, *results[0], "-x", "c", room / "start.c", "-lm", "-lpthread", "-o", room / "less"])
+    yield from (w for word in ["inside", "third", "back", "locked"] if (w := wrong(room / "less", word, WORDS[word])))
+
+
 def main():
     room, notices = Path(tempfile.mkdtemp(prefix="wave-crash-")), []
     try:
@@ -177,7 +200,9 @@ def main():
         whole, small = room / "crash", compiled(room, c, "small")
         notices += [w for word, expected in WORDS.items() if (w := wrong(small if word == "deep" else whole, word, expected))]
         notices += [w for word, expected in WAITS.items() if (w := wrong(room / "waits", word, expected))]
-        for how in [["-O0"], ["-Wl,-dead_strip"] if MAC else ["-ffunction-sections", "-Wl,--gc-sections"]]:
+        strip = "-Wl,-dead_strip" if MAC else "-Wl,--gc-sections"
+        notices += [f"in pieces: {w}" for w in in_pieces(room, strip)]
+        for how in [["-O0"], ["-ffunction-sections", strip]]:
             made(["clang", *FLAGS, *how, *SMALL, "-I", HERE, room / "crash.c", HERE / "hurt.c", "-lm", "-lpthread", "-o", room / "other"])
             notices += [f"{how}: {w}" for word in ["inside", "third", "back", "locked"] if (w := wrong(room / "other", word, WORDS[word]))]
         sent = (SEGV, "")
