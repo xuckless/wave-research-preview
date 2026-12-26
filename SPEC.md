@@ -621,6 +621,7 @@ The tasks of a thread share one queue, and each runs until it must wait or ends.
 - Opening a nursery does not notice a cancel; its end does. How a nursery ended is settled when its last task ends, and its own failure counts for more than a cancel from outside.
 - A `sleep` of zero or less does not wait. A `within` of zero or less fires at the next look at the timers. `ms` and `sec` trap when the time does not fit in an `i64` of nanoseconds, and `channel.new` traps when it is asked for room for less than one item.
 - The locals of a block end after its `defer`s, the last one made first. That decides when the last sender is gone.
+- Each end of a channel that goes, and each slot, counts before the next one does, also when a cancelled block lets go of several at once. So room that comes free just before the receiver goes is given to whoever waits for it, and only the next one that waits gets `channel.closed`. What still lies in a channel goes with its receiver, the oldest item first.
 - Cleanup that takes exactly five seconds is in time.
 - When a task traps, no `defer` of any task runs.
 - In a `test` the clock is virtual, and moves only when no task is ready. A seed may let another ready task go first. Without one the order is always the same. `wave check --seed N` and `wave run --seed N` set it; 0 keeps the order, and `run` then uses the virtual clock too.
