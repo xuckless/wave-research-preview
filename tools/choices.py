@@ -42,14 +42,26 @@ fn given(n: i64) -> fnptr(i64) needs {} fails no needs {} {
 }
 fn made_by[t](f: fn() -> t) -> t needs { f } { f() }
 fn same[t](x: move t) -> t needs {} { x }
+type duo[t] = struct { a: t, b: t }
+fn pick[t](n: i64, a: move t, b: move t) -> t needs {} { if n > 0 { move a } else { move b } }
+fn either[t](a: move option[t], b: move t) -> t needs {} { match move a { some(it) => it, none => move b } }
+fn paired[t](a: move t, b: move t) -> duo[t] needs {} { duo(a: move a, b: move b) }
+fn put[t](v: mut vec[t], it: move t) needs { alloc } { push(mut v, move it) }
+fn put_first[t](it: move t, v: mut vec[t]) needs { alloc } { push(mut v, move it) }
+fn set[t](v: mut t, it: move t) needs {} { v = move it }
+fn feed[t](a: t, f: fn(t), h: fn() -> t) needs { f, h } {
+    f(a)
+    f(h())
+}
 fn at(xs: slice[i64], i: i64) -> i64? from xs needs {} { if i < len(xs) { some(xs[i]) } else { none } }
 """
 GIVEN = "n: i64, xs: slice[i64], q: fn(i64) needs {}, m: mut fn(i64) needs {}, l: fn(i64) needs { io.term }, o: fn(i64) fails no needs {}, w: fn(i64) needs { suspend }"
 
 # The harmless ones: those that hold nothing, and with them those that do.
-FREE = ["quiet", "calm", "same(quiet)", "same(same(calm))", "made_by(fn() { calm })"]
+FREE = ["quiet", "calm", "same(quiet)", "same(same(calm))", "made_by(fn() { calm })", "pick(n, quiet, calm)", "either(some(calm), same(quiet))"]
 ANY = [*FREE, "q", "fn(x: i64) { quiet(x + n) }"]
-MORE = ["loud", "eats", "odd", "slow", "made_by(fn() { loud })", "same(loud)", "same(same(loud))", "same(odd)", "same(same(odd))", "same(slow)"]
+MORE = ["loud", "eats", "odd", "slow", "made_by(fn() { loud })", "same(loud)", "same(same(loud))", "same(odd)", "same(same(odd))", "same(slow)", "pick(n, quiet, loud)", "pick(n, odd, calm)", "same(pick(n, same(quiet), same(loud)))",
+        "either(some(quiet), loud)", "either(some(eats), quiet)", "pick(n, quiet, slow)", "made_by(fn() { pick(n, loud, quiet) })"]
 MORE_OR_LENT = [*MORE, "l", "o", "w", "fn(x: i64) { loud(x) }", "fn(x: i64) { l(x) }", "fn(x: i64) { try odd(x) }"]
 HOLDS = ["q", "fn(x: i64) { q(x) }", "fn(x: i64) { quiet(x + len(xs)) }"]
 WAITS_AND_MORE = ["slow_loud", "same(slow_loud)", "same(same(slow_loud))", "same(loud)", "l", "odd", "o"]
@@ -74,6 +86,21 @@ ROWS = [
     (FREE, MORE, " needs {} {\nvar g: fnptr(i64) needs {} = quiet\ng = @\ng(n)\n}"),
     (FREE, MORE, " needs {} {\nvar g: fnptr(i64) needs {} = quiet\n_ = replace(mut g, @)\ng(n)\n}"),
     (FREE, MORE, " needs { alloc } {\nvar v = vec.new[fnptr(i64) needs {}]()\npush(mut v, @)\n}"),
+    # One type stands for all that a generic call takes under it, so it says what any of them does.
+    *((FREE, hostile, rest) for hostile in (MORE, HOLDS) for rest in [
+        " needs {} { far(pick(n, quiet, @)) }",
+        " needs {} { far(either(some(@), quiet)) }",
+        " needs {} {\nlet g: fnptr(i64) needs {} = pick(n, @, quiet)\ng(n)\n}",
+        " needs {} {\nlet g = pick[fnptr(i64) needs {}](n, quiet, @)\ng(n)\n}",
+        " needs {} {\nlet d = paired(quiet, @)\nlet f = d.b\nfar(f)\n}",
+        " needs {} {\nlet d: duo[fnptr(i64) needs {}] = paired(@, quiet)\nlet f = d.a\nf(n)\n}",
+        " needs { alloc } {\nvar v = vec.new[fnptr(i64) needs {}]()\nput(mut v, @)\n}",
+        " needs { alloc } {\nvar v = vec.new[fnptr(i64) needs {}]()\nput_first(@, mut v)\n}",
+        " needs {} {\nvar g: fnptr(i64) needs {} = quiet\nset(mut g, @)\ng(n)\n}",
+        " needs {} { feed(quiet, far, fn() { @ }) }",
+        " needs {} { feed(quiet, fn(g: fnptr(i64) needs {}) { g(n) }, fn() { @ }) }",
+        " needs {} { feed(@, far, fn() { quiet }) }",
+    ]),
     (FREE, HOLDS, " needs {} { far(@) }"),
     (FREE, HOLDS, " -> fnptr(i64) needs {} needs {} { @ }"),
     (FREE, HOLDS, " -> fnptr(i64) needs {} needs {} {\nlet g = @\nif n > 0 { return g }\nquiet\n}"),
