@@ -1,0 +1,58 @@
+// Picks by chance: one of a list, or some of many. The numbers come from a `rand.repeatable`, so a test gets the same
+// each time, and `rand` has what else there is of chance: `range`, `fraction` and `shuffle`.
+//
+// Whoever sees a few picks can work out the next ones. A winner, a password or a code that nobody may guess needs numbers
+// of `rand.secret_range`, one for each pick.
+import rand
+import set
+
+// Each as likely as the others.
+pub fn one[t: any](r: mut rand.repeatable, v: slice[t]) -> t from v needs {}
+    changes r
+    requires len(v) > 0
+{
+    v[rand.range(mut r, 0, len(v))]
+}
+
+// `k` different places of a list of `n`, in order. Every choice of `k` is as likely as the others, and the time grows with
+// `k` alone. `rand.shuffle` puts them in an order by chance.
+pub fn places(r: mut rand.repeatable, n: i64, k: i64) -> vec[i64] needs { alloc }
+    changes r
+    requires k >= 0 and k <= n
+    ensures len(result) == k
+{
+    // Floyd's way. Each round has one place more to choose from, and takes that one if the number was drawn before.
+    var chosen = set.new[i64]()
+    var out: vec[i64] = []
+    for last in n - k..n {
+        let drawn = rand.range(mut r, 0, last + 1)
+        let place = if add(mut chosen, drawn) { drawn } else { last }
+        if place == last { _ = add(mut chosen, last) }
+        push(mut out, place)
+    }
+    sort(mut out)
+    out
+}
+
+test "every pair of five is as likely as the others" {
+    var r = rand.repeatable(1)
+    var seen = array.filled[i64, 25](0)
+    for _ in 0..5000 {
+        let two = places(mut r, 5, 2)
+        seen[two[0] * 5 + two[1]] += 1
+    }
+    for a in 0..5 {
+        for b in 0..5 { assert if a < b { abs(seen[a * 5 + b] - 500) < 90 } else { seen[a * 5 + b] == 0 } }
+    }
+}
+
+test "all of them, none of them, and a few of very many" {
+    var r = rand.repeatable(2)
+    assert places(mut r, 4, 4) == [0, 1, 2, 3] and len(places(mut r, 0, 0)) == 0
+    let few = places(mut r, 1 << 62, 3)
+    assert few[0] < few[1] and few[1] < few[2] and few[2] < 1 << 62
+    let names = ["Ann", "Bo", "Cy"]
+    var seen = set.new[string]()
+    for _ in 0..60 { _ = add(mut seen, copy one(mut r, names)) }
+    assert set.len(seen) == 3
+}
