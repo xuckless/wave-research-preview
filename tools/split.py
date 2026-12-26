@@ -194,7 +194,8 @@ def plain(run):
     """What a run says, without the names of files. Where it traps is another line now."""
     code, out, err = run
     trap = err.partition(": trap: ")[2].split("\n")[0]
-    return code, re.sub(r"\bq[abc]\.", "", out), re.sub(r"\bq[abc]\.", "", trap)
+    # What is printed right in front of a name may end in a letter.
+    return code, re.sub(r"q[abc]\.", "", out), re.sub(r"q[abc]\.", "", trap)
 
 
 def unbound(text):
