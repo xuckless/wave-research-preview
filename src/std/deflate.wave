@@ -814,46 +814,63 @@ fn fill(table: mut slice[u32], sizes: slice[u8], first: i64, meaning: slice[u32]
     var sub_bits = 0
     var end = 1 << first
     var prefix = -1
-    for n in 1..longest + 1 {
+    // The first look: with each bit more the table says twice what it said, and the codes of this size replace what they mean.
+    for n in 1..first + 1 {
+        repeat_front(mut table[0..1 << n])
         for _ in 0..counts[n] {
-            var e = meaning[i64(order[at])] +% u32(257 * n)
+            table[code] = meaning[i64(order[at])] +% u32(257 * n)
             at += 1
-            if n <= first {
-                var i = code
-                while i < 1 << first {
-                    table[i] = e
-                    i += 1 << n
+            code = code_after(code, n)
+        }
+    }
+    for n in first + 1..longest + 1 {
+        for _ in 0..counts[n] {
+            let e = meaning[i64(order[at])] +% u32(257 * n)
+            at += 1
+            let low = code & ((1 << first) - 1)
+            if low != prefix {
+                prefix = low
+                // So many bits that the codes with this beginning fill it.
+                sub_bits = n - first
+                var room = (1 << sub_bits) - (counts[n] - (at - 1 - (places[n] - counts[n])))
+                while room > 0 and first + sub_bits < longest {
+                    sub_bits += 1
+                    room = 2 * room - counts[first + sub_bits]
                 }
-            } else {
-                let low = code & ((1 << first) - 1)
-                if low != prefix {
-                    prefix = low
-                    // So many bits that the codes with this beginning fill it.
-                    sub_bits = n - first
-                    var room = (1 << sub_bits) - (counts[n] - (at - 1 - (places[n] - counts[n])))
-                    while room > 0 and first + sub_bits < longest {
-                        sub_bits += 1
-                        room = 2 * room - counts[first + sub_bits]
-                    }
-                    sub = end
-                    end += 1 << sub_bits
-                    table[low] = u32(sub) << 16 | SUB | u32(sub_bits)
-                }
-                var i = code >> first
-                while i < 1 << sub_bits {
-                    table[sub + i] = e
-                    i += 1 << (n - first)
-                }
+                sub = end
+                end += 1 << sub_bits
+                table[low] = u32(sub) << 16 | SUB | u32(sub_bits)
             }
-            var bit = 1 << (n - 1)
-            while code & bit != 0 {
-                code ^= bit
-                bit >>= 1
+            var i = code >> first
+            while i < 1 << sub_bits {
+                table[sub + i] = e
+                i += 1 << (n - first)
             }
-            code |= bit
+            code = code_after(code, n)
         }
     }
     true
+}
+
+// The next code of `n` bits, with the first bit lowest: one is added at the top.
+fn code_after(code: i64, n: i64) -> i64 needs {}
+    requires n >= 1 and n <= 15
+{
+    var left = code
+    var bit = 1 << (n - 1)
+    while left & bit != 0 {
+        left ^= bit
+        bit >>= 1
+    }
+    left | bit
+}
+
+// Writes the first half of `table` into the second.
+fn repeat_front(table: mut slice[u32]) needs {} {
+    let half = len(table) / 2
+    with mut front, mut rest = split(mut table, half) {
+        for i in 0..half { rest[i] = front[i] }
+    }
 }
 
 // ---- Packing
