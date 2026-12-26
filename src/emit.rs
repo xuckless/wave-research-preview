@@ -1162,7 +1162,7 @@ impl<'a> Emit<'a> {
         self.names.push_str(&row);
         // What makes a room and fills it is slow by itself, and a copy of it in its caller is in the way of the rest.
         let calls = f.body.exprs();
-        let calls = |name: &str| calls.iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(m, n, _), .. } if m == "buf" && n == name));
+        let calls = |name: &str| calls.iter().any(|e| matches!(&e.kind, ExKind::Call { callee: Callee::Fn(m, n, _), .. } if (m == "buf" || m == "ringbuf") && n == name));
         let fills = calls("new") && (f.body.loops() || calls("drain"));
         let apart = if fills { "__attribute__((noinline)) " } else { "" };
         let head = format!("{inline}static {apart}{ret} {name}({}{list})", self.context());

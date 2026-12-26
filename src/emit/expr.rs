@@ -508,6 +508,10 @@ impl<'a> Emit<'a> {
                 self.line(format!("id_in({k}, {len}, {at});"));
                 format!("{data}[{k}]")
             }
+            ("ringbuf", Key::One(k)) => {
+                self.line(format!("{check}({k}, {len}, {at});"));
+                format!("{data}[RING({base}, {k})]")
+            }
             (_, Key::One(k)) => {
                 self.line(format!("{check}({k}, {len}, {at});"));
                 format!("{data}[{}{k}]", if self.clause { "(int64_t)" } else { "" })

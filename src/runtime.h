@@ -548,6 +548,9 @@ static inline void index_natural(int64_t i, int64_t len, wave_at at) {
   __builtin_assume(i >= 0);
   index_in(i, len, at);
 }
+/// Where the element with `i` before it is in a `ringbuf`: from `first` on, and from the start again after the last place.
+#define RING(R, I) ring_place((R).first, (R).cap, I)
+static inline int64_t ring_place(int64_t first, int64_t cap, int64_t i) { return i < cap - first ? first + i : i - (cap - first); }
 /// At the start of a turn, for a number that `behind` in emit.rs has shown to lie from `start` to `i`, the loop's own: it is
 /// below `end` too. Then Clang drops the same checks for it. A tested build looks.
 static inline void wave_behind(int64_t n, int64_t start, int64_t i, int64_t end, wave_at at) {

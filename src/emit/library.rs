@@ -99,20 +99,24 @@ const ROWS: &[Row] = &[
     ("items", "collect", Any, "$r.data = (void *)wave_nowhere; $V $t = $0; for (str $t_piece; next_piece(&$t, &$t_piece);) $R_push(&$r, string_copy($t_piece));"),
     ("buf", "new", Any, "if (UNLIKELY($0 < 0)) wave_trap($at, \"a `buf` cannot hold %lld values\", (long long)$0); \
         $r.data = (void *)wave_nowhere; $r.cap = $0; if ($0) $r.data = wave_alloc($0, sizeof($T));"),
-    ("buf", "push", Any, "if (UNLIKELY($0->before + $0->len == $0->cap)) wave_trap($at, \"`push` on a `buf` of %lld with no place left at its end\", (long long)$0->cap); $0->data[$0->len++] = $1"),
-    ("buf", "push_front", Any, "if (UNLIKELY(!$0->before)) wave_trap($at, \"`push_front` on a `buf` of %lld with no place left at its start\", (long long)$0->cap); $0->before--; $0->len++; *--$0->data = $1"),
-    ("buf", "pop_front", Any, "if (UNLIKELY(!$0->len)) wave_trap($at, \"`pop_front` on an empty buf\"); $0->before++; $0->len--; $r = *$0->data++;"),
-    ("buf", "before", Any, "$0->before"),
-    ("buf", "shift", Any, "int64_t $t_most = $0->cap - $0->len, $t = $1 - $0->before; \
-        if (UNLIKELY($1 < 0 || $1 > $t_most)) wave_trap($at, \"%lld places in front of what is in a `buf` with %lld free\", (long long)$1, (long long)$t_most); \
-        if ($0->len) memmove($0->data + $t, $0->data, (size_t)$0->len * sizeof($T)); $0->data += $t; $0->before = $1; (void)$r;"),
+    ("buf", "push", Any, "if (UNLIKELY($0->len == $0->cap)) wave_trap($at, \"`push` on a `buf` of %lld with no place left\", (long long)$0->cap); $0->data[$0->len++] = $1"),
     ("buf", "pop", Any, "if (UNLIKELY(!$0->len)) wave_trap($at, \"`pop` on an empty buf\"); $r = $0->data[--$0->len];"),
     ("buf", "swap", Any, "WAVE_SWAP($T, *$0, $1, $2, $at)"),
     ("buf", "pair", Any, "index_in($1, $0->len, $at); index_in($2, $0->len, $at); if ($1 != $2) $r = ($R){&$0->data[$1], &$0->data[$2]};"),
     ("buf", "len", Any, "$0->len"),
     ("buf", "cap", Any, "$0->cap"),
     ("vec", "drain", Any, DRAIN),
-    ("buf", "drain", Any, "$each{for (int64_t $t = 0; $t < $0.len; $t++) |$0.data[$t]} if ($0.cap) wave_free($0.data - $0.before, $0.cap, sizeof *$0.data);"),
+    ("buf", "drain", Any, DRAIN),
+    ("ringbuf", "new", Any, "if (UNLIKELY($0 < 0)) wave_trap($at, \"a `ringbuf` cannot hold %lld values\", (long long)$0); \
+        $r.data = (void *)wave_nowhere; $r.cap = $0; if ($0) $r.data = wave_alloc($0, sizeof($T));"),
+    ("ringbuf", "push_back", Any, "if (UNLIKELY($0->len == $0->cap)) wave_trap($at, \"`push_back` on a `ringbuf` of %lld with no place left\", (long long)$0->cap); $0->data[RING(*$0, $0->len)] = $1; $0->len++"),
+    ("ringbuf", "push_front", Any, "if (UNLIKELY($0->len == $0->cap)) wave_trap($at, \"`push_front` on a `ringbuf` of %lld with no place left\", (long long)$0->cap); \
+        $0->first = ($0->first ? $0->first : $0->cap) - 1; $0->len++; $0->data[$0->first] = $1"),
+    ("ringbuf", "pop_back", Any, "if (UNLIKELY(!$0->len)) wave_trap($at, \"`pop_back` on an empty ringbuf\"); $0->len--; $r = $0->data[RING(*$0, $0->len)];"),
+    ("ringbuf", "pop_front", Any, "if (UNLIKELY(!$0->len)) wave_trap($at, \"`pop_front` on an empty ringbuf\"); $r = $0->data[$0->first]; int64_t $t = $0->first + 1; $0->first = $t == $0->cap ? 0 : $t; $0->len--;"),
+    ("ringbuf", "len", Any, "$0->len"),
+    ("ringbuf", "cap", Any, "$0->cap"),
+    ("ringbuf", "drain", Any, "$each{for (int64_t $t = 0; $t < $0.len; $t++) |$0.data[RING($0, $t)]} if ($0.cap) wave_free($0.data, $0.cap, sizeof *$0.data);"),
     ("store", "drain", Any, DRAIN),
     ("pool", "drain", Any, "$each{for (int64_t $t = 0; $t < $0.len; $t++) if ($0.data[$t].live) |$0.data[$t].value} \
         if ($0.cap) wave_free($0.data, $0.cap, sizeof *$0.data); if ($0.free.cap) wave_free($0.free.data, $0.free.cap, sizeof *$0.free.data);"),

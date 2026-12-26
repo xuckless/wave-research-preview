@@ -41,17 +41,23 @@ fn buf_push(b: mut buf[i64]) needs {} { push(mut b, 1) }
 
 fn buf_pop(b: mut buf[i64]) -> i64 needs {} { pop(mut b) }
 
-fn buf_push_front(b: mut buf[i64]) needs {} { push_front(mut b, 1) }
-
-fn buf_pop_front(b: mut buf[i64]) -> i64 needs {} { pop_front(mut b) }
-
-fn buf_shift(b: mut buf[i64], i: i64) needs {} { shift(mut b, i) }
-
 fn buf_swap(b: mut buf[i64], i: i64) needs {} { swap(mut b, i, 0) }
 
 fn buf_pair(b: mut buf[i64], i: i64) needs {} {
     with mut x, mut y = pair(mut b, i, 1) { x = y }
 }
+
+fn ring_new(n: i64) -> ringbuf[i64] needs { alloc } { ringbuf.new[i64](n) }
+
+fn ring_push_back(r: mut ringbuf[i64]) needs {} { push_back(mut r, 1) }
+
+fn ring_push_front(r: mut ringbuf[i64]) needs {} { push_front(mut r, 1) }
+
+fn ring_pop_back(r: mut ringbuf[i64]) -> i64 needs {} { pop_back(mut r) }
+
+fn ring_pop_front(r: mut ringbuf[i64]) -> i64 needs {} { pop_front(mut r) }
+
+fn ring_index(r: ringbuf[i64], i: i64) -> i64 needs {} { r[i] }
 
 fn store_add(s: mut store[slot, row]) -> slot needs { alloc } { add(mut s, row(n: 1)) }
 

@@ -66,10 +66,9 @@ impl Interp<'_> {
                 Some(Value::List((0..n).map_while(|_| self.input(&args[0], rng, depth + 1)).collect()))
             }
             "blob" => self.input(&Ty::of("vec", Ty::named("u8")), rng, depth),
-            "buf" => {
+            "buf" | "ringbuf" => {
                 let Value::List(vs) = self.input(&Ty::of("vec", args[0].clone()), rng, depth)? else { unreachable!() };
-                let (before, behind) = (rng.below(LONGEST), rng.below(LONGEST));
-                let room = Room { all: before + vs.len() + behind, before };
+                let room = vs.len() + rng.below(LONGEST);
                 Some(Value::Buf(vs, room))
             }
             "array" => {
@@ -129,7 +128,7 @@ impl Interp<'_> {
                 format!("\"{}\"", escaped.collect::<String>())
             }
             Value::List(vs) => format!("[{}]", all(vs)),
-            Value::Buf(vs, room) => format!("buf of {}{} [{}]", room.all, if room.before > 0 { format!(", {} before", room.before) } else { String::new() }, all(vs)),
+            Value::Buf(vs, room) => format!("room for {room} [{}]", all(vs)),
             Value::Struct(n, vs) => {
                 let Some(ShapeTy::Struct(fields)) = self.w.types.get(&**n).map(|t| &t.shape) else { unreachable!() };
                 let fields: Vec<String> = fields.iter().zip(vs).map(|(f, v)| format!("{}: {}", f.0, self.written(v, at))).collect();

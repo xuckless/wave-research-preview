@@ -22,6 +22,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("vec", &["vec", "slice"]),
     ("array", &["array", "slice"]),
     ("buf", &["buf"]),
+    ("ringbuf", &["ringbuf"]),
     ("slice", &["slice"]),
     ("map", &["map"]),
     ("store", &["store"]),
@@ -47,7 +48,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("proc.child", &["proc"]),
 ];
 /// These hold types and need no import.
-const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "blob", "items", "channel", "signal", "atomic", "hook"];
+const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "ringbuf", "blob", "items", "channel", "signal", "atomic", "hook"];
 
 /// A `defer` runs while its block is already being left.
 const STAYS: &str = "a deferred statement cannot leave, declare or defer";
@@ -65,7 +66,7 @@ const GROWS: &[(&str, &str)] = &[
     ("str", "trim"), ("str", "find"), ("str", "contains"), ("str", "starts_with"), ("str", "ends_with"), ("str", "parse_i64"), ("str", "parse_f64"),
     ("str", "replace_all"), ("str", "repeat"), ("str", "ascii_upper"), ("str", "ascii_lower"),
     ("rand", "shuffle"), ("rand", "secret_bytes"), ("proc", "command"), ("isolate", "run"),
-    ("string", "append"), ("string", "from_bytes"), ("string", "from_c"), ("blob", "new"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("buf", "shift"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
+    ("string", "append"), ("string", "from_bytes"), ("string", "from_c"), ("blob", "new"), ("array", "filled"), ("vec", "drain"), ("buf", "drain"), ("ringbuf", "drain"), ("store", "drain"), ("pool", "drain"), ("array", "drain"),
 ];
 
 /// Why evaluating `e` takes longer for bigger input, if it does. `open` holds the functions being looked at.
@@ -1916,6 +1917,8 @@ impl Cx<'_> {
         let int = Ty::named("i64");
         let (key_ty, elem, slice) = match n.as_str() {
             "vec" | "slice" | "array" | "buf" => (int, args[0].clone(), Some(Ty::of("slice", args[0].clone()))),
+            // Its elements need not lie side by side.
+            "ringbuf" => (int, args[0].clone(), None),
             "string" | "str" => (int, Ty::named("u8"), Some(Ty::named("str"))),
             "store" => (args[0].clone(), args[1].clone(), None),
             "pool" => (Ty::of("handle", args[0].clone()), args[0].clone(), None),

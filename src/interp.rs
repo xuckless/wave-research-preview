@@ -51,7 +51,8 @@ pub enum Value {
     End(End),
     /// Also arrays, stores and blobs. A box is not seen here at all.
     List(Vec<Value>),
-    Buf(Vec<Value>, Room),
+    /// What a `buf` or a `ringbuf` holds, and how much it can hold.
+    Buf(Vec<Value>, usize),
     Struct(Rc<str>, Vec<Value>),
     /// Its number is that of the variant. It is this short to keep all values short, as a long list has very many.
     Variant(Rc<str>, u32, Vec<Value>),
@@ -68,13 +69,6 @@ pub enum Value {
     Fn(String),
     /// Where the function around it keeps its locals, the closure itself, and what was moved into it.
     Closure(usize, *const Ex, Vec<Value>),
-}
-
-/// How much a `buf` can hold, and how many places are free before its first element.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Room {
-    all: usize,
-    before: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1690,7 +1684,7 @@ impl<'a> Interp<'a> {
             Value::Unit => name == "unit",
             Value::Str(_) => ["string", "str"].contains(&name),
             Value::List(_) => ["vec", "array", "store", "slice", "blob", "simd.u8x16"].contains(&name),
-            Value::Buf(..) => name == "buf",
+            Value::Buf(..) => name == "buf" || name == "ringbuf",
             Value::Map(_) => name == "map",
             Value::Pool(_) => name == "pool",
             Value::Handle(..) => name == "handle",
