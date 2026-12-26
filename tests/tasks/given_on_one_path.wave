@@ -40,8 +40,24 @@ fn at_end(c: bool, a: move string) -> string needs { suspend, alloc } {
     await nursery n { if c { a } else { "none" } }
 }
 
+// An arm drops the last one made first. Whose sender goes first is woken first.
+fn in_turn(c: bool) needs { suspend, par, alloc, io.clock, io.term } {
+    let channel(older, from_older) = channel.new[i64](1)
+    let channel(newer, from_newer) = channel.new[i64](1)
+    await nursery n {
+        spawn(n, fn() { term.print("older {c}: {await recv(from_older)}") })
+        spawn(n, fn() { term.print("newer {c}: {await recv(from_newer)}") })
+        await pause()
+        if c {
+            eat(move older)
+            eat(move newer)
+        }
+    }
+}
+
 fn main() needs { suspend, par, alloc, io.clock, io.term } {
     for c in [true, false] {
+        await in_turn(c)
         await ends(c)
         await cancelled(c)
         term.print(await at_end(c, "a"))
