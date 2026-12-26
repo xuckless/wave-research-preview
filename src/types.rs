@@ -382,7 +382,7 @@ pub fn library() -> &'static File {
 
 /// The modules of the library that are written in Wave, each in a file of `std/`. A program that imports one has it
 /// among its files.
-const WRITTEN: &[(&str, &str)] = &[("bytes", include_str!("std/bytes.wave")), ("deque", include_str!("std/deque.wave")), ("heap", include_str!("std/heap.wave"))];
+const WRITTEN: &[(&str, &str)] = &[("bytes", include_str!("std/bytes.wave")), ("deque", include_str!("std/deque.wave")), ("heap", include_str!("std/heap.wave")), ("lists", include_str!("std/lists.wave"))];
 
 pub fn written(module: &str) -> Option<&'static str> {
     WRITTEN.iter().find(|w| w.0 == module).map(|w| w.1)
