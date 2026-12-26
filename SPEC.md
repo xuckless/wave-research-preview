@@ -2054,24 +2054,26 @@ Three rows compare vector code with vector code. C without it takes 5.6 times as
 - **Short sums cost more.** With the numbers in the first cache, C adds as fast as the chip can and the check has nowhere to hide: 1.06× for 10,000 numbers, 1.2× for 1,000 and 1.5× for 300.
 - **Other chips.** The sum above uses `sqrdmlah`, which ARM64 has from version 8.1 on. Without it the check costs 8% on this chip.
 
-The same on x86-64, an i7-14700F at a load below 3, two runs, time against C, alone:
+The same on x86-64, an i7-14700F at a load below 2, time against C, alone, in two runs, and in three more of N-body, of the `store` and of the two arrays:
 
 | Kernel | Wave / C |
 |---|---|
-| Sum of `i64`, as a loop, and as `sum` | 1.08 to 1.09, 1.11 to 1.13 |
-| Dot product, as a loop | 1.01 |
-| Matrix product | 0.62 to 0.63 |
-| Prime sieve | 1.03 |
-| Heapsort | 0.65 to 0.66 |
-| N-body | 1.11 to 1.15 |
-| Integer map | 0.64 |
-| Counting words in a map | 0.91 |
-| Trees of boxes, and in a `store` | 0.49 to 0.50, 1.03 to 1.06 |
-| A text of 100K lines | 0.48 to 0.52 |
-| A calculator | 0.55 to 0.56 |
-| Add two `i32` arrays, and count a byte as a loop | 0.97 to 0.99, 1.04 to 1.06 |
+| Sum of `i64`, as a loop, and as `sum` | 0.98 to 0.99, 0.98 to 1.01 |
+| Dot product, as a loop | 1.00 to 1.03 |
+| Matrix product | 0.64 |
+| Prime sieve | 1.03 to 1.05 |
+| Heapsort | 0.64 to 0.65 |
+| N-body | 1.00 to 1.02 |
+| Integer map | 0.68 to 0.69 |
+| Counting words in a map | 0.88 to 0.89 |
+| Trees of boxes, and in a `store` | 0.51 to 0.52, 1.06 to 1.11 |
+| A text of 100K lines | 0.48 to 0.53 |
+| A calculator | 0.56 to 0.58 |
+| Add two `i32` arrays, and count a byte as a loop | 0.94 to 1.06, 1.04 |
 
-Wave loses in the sums and in N-body. Trees and texts gain from the allocator, as above.
+Wave loses with a tree in a `store`, and a little in the sieve and in counting a byte. Trees and texts gain from the allocator, as above.
+
+The lengths are hidden from both. Wave reads them from a slice, and in C they go through an empty `asm`. Otherwise Clang carries a constant length into the C function, also into one that is not inlined, and unrolls the loop for exactly that many. That made C 8% faster in N-body, which it wrote out for five bodies, and 8% in the sums. Where both sides write a constant, such as the 256 of the matrix, both may use it.
 
 - **Branching code** should run 10 to 20% slower than unchecked C.
 - **Simple integer loops** should run about 2× slower than unchecked C with block checks, and 5 to 11× slower without them. Block checks are therefore part of the first release backend, not a later optimisation.

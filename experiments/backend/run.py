@@ -23,7 +23,7 @@ options = options.parse_args()
 # Kernel in Wave, the same in C, rounds. A `_library` row uses a library function where C has a loop.
 ROWS = [("sum", "sum", 2000), ("sum_library", "sum", 2000), ("add", "add", 40000), ("count", "count", 1000),
         ("count_library", "count", 1000), ("dot", "dot", 500), ("dot_library", "dot", 500), ("matrix", "matrix", 50),
-        ("sieve", "sieve", 10), ("heap", "heap", 10), ("sort", "sort", 5), ("sort", "qsort", 5), ("nbody", "nbody", 1000000),
+        ("sieve", "sieve", 10), ("heap", "heap", 10), ("sort", "sort", 5), ("sort", "qsort", 5), ("nbody", "nbody", 8000000),
         ("map", "map", 3), ("words", "words", 10), ("tree", "tree", 40), ("store", "store", 100), ("text", "text", 50),
         ("text_pieces", "text", 50), ("calc", "calc", 500)]
 

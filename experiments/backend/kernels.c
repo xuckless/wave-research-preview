@@ -1,5 +1,8 @@
 // What `kernels.wave` does, written by hand and without checks. Sums and products run in source order, sorting is
 // `qsort` or the same merge sort without checks, and words are counted in a table with linear probing.
+//
+// A length that Wave reads from a slice is `hidden` here too. Clang would carry it into the function otherwise, even one
+// that is not inlined, and unroll the loop for exactly that many. Numbers that both sides write as a constant stay one.
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -9,6 +12,7 @@
 typedef int64_t i64;
 #define NI __attribute__((noinline))
 #define N 1000000
+static i64 hidden(i64 n) { __asm__ volatile("" : "+r"(n)); return n; }
 
 static i64 next(i64 seed) { return (seed * 1103515245 + 12345) % 2147483648; }
 static i64 *numbers(void) {
@@ -247,15 +251,15 @@ int main(int count, char **args) {
   double part = 0;
   if (!strcmp(kernel, "sum")) {
     i64 *v = numbers();
-    for (i64 i = 0; i < rounds; i++) v[i] = i, whole ^= sum(v, N);
+    for (i64 i = 0; i < rounds; i++) v[i] = i, whole ^= sum(v, hidden(N));
   } else if (!strcmp(kernel, "dot")) {
     double *a = fractions(), *b = fractions();
-    for (i64 i = 0; i < rounds; i++) a[i] = (double)i, part += dot(a, b, N);
+    for (i64 i = 0; i < rounds; i++) a[i] = (double)i, part += dot(a, b, hidden(N));
   } else if (!strcmp(kernel, "sort") || !strcmp(kernel, "qsort")) {
     i64 *v = numbers();
     for (i64 i = 0; i < rounds; i++) {
       i64 *w = memcpy(malloc(N * sizeof *w), v, N * sizeof *w);
-      if (*kernel == 'q') qsort(w, N, sizeof *w, by_value); else merge_sort(w, N);
+      if (*kernel == 'q') qsort(w, N, sizeof *w, by_value); else merge_sort(w, hidden(N));
       whole ^= w[i];
       free(w);
     }
@@ -277,12 +281,12 @@ int main(int count, char **args) {
     for (i64 i = 0; i < rounds; i++) whole += calculate(s);
   } else if (!strcmp(kernel, "add")) {
     int32_t *a = small(16384, 1), *b = small(16384, 2), *c = small(16384, 3);
-    for (i64 i = 0; i < rounds; i++) a[i % 16384] = (int32_t)(i % 1000), add_arrays(c, a, b, 16384), whole ^= c[i % 16384];
+    for (i64 i = 0; i < rounds; i++) a[i % 16384] = (int32_t)(i % 1000), add_arrays(c, a, b, hidden(16384)), whole ^= c[i % 16384];
   } else if (!strcmp(kernel, "count")) {
     uint8_t *v = malloc(N);
     i64 x = 9;
     for (i64 i = 0; i < N; i++) x = next(x), v[i] = (uint8_t)(x / 65536 % 64);
-    for (i64 i = 0; i < rounds; i++) v[i] = 7, whole += count_byte(v, N, 7);
+    for (i64 i = 0; i < rounds; i++) v[i] = 7, whole += count_byte(v, hidden(N), 7);
   } else if (!strcmp(kernel, "matrix")) {
     double *a = squares(256, 9), *b = squares(256, 11), *c = squares(256, 1);
     for (i64 i = 0; i < rounds; i++) a[i] = (double)i, multiply(c, a, b, 256), part += c[i];
@@ -290,23 +294,23 @@ int main(int count, char **args) {
     for (i64 i = 0; i < rounds; i++) { text t = report(100000); whole += t.len + (uint8_t)t.data[i]; free(t.data); }
   } else if (!strcmp(kernel, "sieve")) {
     bool *v = calloc(5000000, 1);
-    for (i64 i = 0; i < rounds; i++) whole += sieve(v, 5000000);
+    for (i64 i = 0; i < rounds; i++) whole += sieve(v, hidden(5000000));
   } else if (!strcmp(kernel, "heap")) {
     i64 *v = numbers();
     for (i64 i = 0; i < rounds; i++) {
       i64 *w = memcpy(malloc(300000 * sizeof *w), v, 300000 * sizeof *w);
-      heapsort_by_hand(w, 300000);
+      heapsort_by_hand(w, hidden(300000));
       whole ^= w[i];
       free(w);
     }
   } else if (!strcmp(kernel, "nbody")) {
     body all[] = {{0, 0, 0, 0, 0, 0, 39}, {4.8, -1.1, -.1, .6, 2.8, -.02, .03}, {8.3, 4.1, -.4, -1, 1.8, .008, .01}, {12, -15, -.2, 1, .8, -.01, .001}, {15, -25, .17, .9, .5, -.03, .002}};
-    advance(all, 5, rounds);
+    advance(all, hidden(5), rounds);
     part = all[0].x;
   } else if (!strcmp(kernel, "map")) {
     i64 *keys = numbers();
     seed_of_map = arc4random();
-    for (i64 i = 0; i < rounds; i++) whole += tally_numbers(keys, N);
+    for (i64 i = 0; i < rounds; i++) whole += tally_numbers(keys, hidden(N));
   } else if (!strcmp(kernel, "tree")) {
     for (i64 i = 0; i < rounds; i++) { tree *t = grow(16); whole += nodes(t); fell(t); }
   } else if (!strcmp(kernel, "store")) {
