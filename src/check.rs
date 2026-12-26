@@ -1263,6 +1263,11 @@ impl Cx<'_> {
             self.say("E0402", list.at, format!("each `{item}` must be used up, and this loop may end before the last")).hint("write `drain(move v, fn(x: move t) { … })`, which always takes them all");
         }
         let from = self.hidden(ty.clone(), Origin::Owned { mutable: true }, list.at);
+        // Only a variable is moved, and what nobody has is there to be taken.
+        let list = match list.kind {
+            ExKind::Move(e) if !matches!(e.kind, ExKind::Local(_)) => *e,
+            kind => Ex { kind, ..list },
+        };
         self.scopes.push(Vec::new());
         let x = self.declare(&bind.name, item.clone(), Origin::Owned { mutable: bind.mutable });
         let body = self.loop_body(body);
@@ -2082,6 +2087,12 @@ impl Cx<'_> {
                         let how = whole.map(|(name, fields)| format!("take it apart with `let {name}({}) = move …`, or ", fields.into_iter().map(|f| f.0).collect::<Vec<_>>().join(", ")));
                         self.say("E0213", at, "part of a value cannot be moved out".into()).hint(format!("{}swap it with `replace`", how.unwrap_or_default()));
                         ex(Ty::Never, ExKind::Bad)
+                    }
+                    // A loop says with it that each item is given away, whoever had the list.
+                    _ if self.opened == Some((at, FnKind::Iter)) => {
+                        let mut e = e;
+                        self.own(&mut e, false);
+                        ex(e.ty.clone(), ExKind::Move(Box::new(e)))
                     }
                     _ => {
                         self.free_to_take(at, "", &e);

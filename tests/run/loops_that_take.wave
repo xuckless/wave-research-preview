@@ -53,4 +53,11 @@ fn main() needs { io.term, alloc, suspend, io.clock } {
         sum += n
     }
     term.print("{sum}")
+    var fresh: vec[string] = []
+    for x in move until(["d", "e", "f"], "f") { push(mut fresh, move x) }
+    for mut x in move if len(fresh) == 2 { until(["g"], "") } else { [] } {
+        append(mut x, "!")
+        push(mut fresh, move x)
+    }
+    term.print("{fresh}")
 }
