@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
-import cores
+import cache, cores
 
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
 DRIVER = os.path.join(ROOT, "vendor", "libratev")

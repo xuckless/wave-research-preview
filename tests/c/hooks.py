@@ -10,6 +10,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import cache
+
 SOURCE = ROOT / "src"
 DRIVER = ROOT / "vendor/libratev"
 WAVE = Path(os.environ.get("WAVE") or ROOT / "target/debug/wave")

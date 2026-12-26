@@ -10,6 +10,9 @@ import functools, os, re, shutil, subprocess, sys, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(os.path.join(ROOT, "tools"))
+import cache
+
 HERE = os.path.join(ROOT, "tests", "lib")
 DRIVER = os.path.join(ROOT, "vendor", "libratev")
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))

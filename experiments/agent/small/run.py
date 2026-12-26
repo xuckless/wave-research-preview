@@ -12,6 +12,9 @@ from pathlib import Path
 from tasks import TASKS
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parents[2] / "tools"))
+import cache
+
 WAVE = os.environ.get("WAVE", str(HERE.parents[2] / "target/release/wave"))
 TRIES = 6
 LANGUAGES = {

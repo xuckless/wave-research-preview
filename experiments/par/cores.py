@@ -9,6 +9,9 @@ import os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.append(os.path.join(ROOT, "tools"))
+import cache
+
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
 
 with tempfile.TemporaryDirectory() as room:

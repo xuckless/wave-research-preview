@@ -6,12 +6,15 @@ compares vectors with vectors. On x86-64 all three are built for one processor: 
 
     cargo build && python3 experiments/backend/run.py [--cpu CPU] [KERNEL...]
 """
-import argparse, os, platform, statistics, subprocess, tempfile
+import argparse, os, platform, statistics, subprocess, sys, tempfile
 from pathlib import Path
 
 from clock import once
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parent.parent / "tools"))
+import cache
+
 FLAGS = ["-O3", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops"]
 options = argparse.ArgumentParser()
 options.add_argument("--cpu", default="x86-64-v3" if platform.machine() == "x86_64" else None)
