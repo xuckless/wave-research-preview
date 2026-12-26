@@ -63,8 +63,10 @@ pub fn build(parts: &Parts, dir: &str, out: &str, name: &str, flags: &[&str], sa
     std::fs::write(&list, parts.seen.iter().map(|n| format!("{}{n}\n", if mac { "_" } else { "" })).collect::<String>())?;
     let only = format!("-Wl,-exported_symbols_list,{list}");
     let all: Vec<&str> = parts.objects.iter().map(String::as_str).chain(mac.then_some(only.as_str())).collect();
+    // Apple's linker leaves what helps to debug in the objects, which are gone soon, and notes only where they were.
+    let without: &[&str] = if mac { &["-Wl,-S"] } else { &[] };
     // Without the flags, or Clang would put the sanitizers themselves inside.
-    if let Some(said) = first_of(&["clang"], &[&["-r", "-nostdlib", "-o", &whole], &all[..]].concat())? {
+    if let Some(said) = first_of(&["clang"], &[&["-r", "-nostdlib", "-o", &whole], without, &all[..]].concat())? {
         return Ok(Some(said));
     }
     if !LOCALIZERS.is_empty() && let Some(said) = first_of(LOCALIZERS, &[&format!("--keep-global-symbols={list}"), &whole])? {
