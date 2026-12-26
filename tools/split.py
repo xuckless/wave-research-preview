@@ -55,6 +55,7 @@ class Item:
         self.owner = re.search(r" for (\w+)", text)[1] if self.word == "impl" else None
         body = re.search(r"enum \{(.*)\}", text) if self.word == "type" else None
         self.variants = WORD.findall(re.sub(r"\((?:[^()]|\([^()]*\))*\)", "", body[1])) if body else []
+        self.fields = set(re.findall(r"\b([a-z_]\w*):(?=\s)", text.partition(" struct {")[2])) if self.word == "type" else set()
         self.uses = {t for k, t in pieces(text) if k == "name"}
 
 
@@ -95,7 +96,9 @@ class Split:
             order = higher
         self.level = {id(i): order[id(self.groups[id(i)])] for i in self.items}
         self.across = {u for i in self.items for u in i.uses if u in self.home and self.level[id(self.home[u])] != self.level[id(i)]}
-        for i in self.items: i.pub = any(n in self.across for n in [i.name, *i.variants]) or r.random() < 0.5
+        # Another file may read a field of what a function gives it, without ever naming the type.
+        read = lambda i: any(i.fields & o.uses and self.level[id(o)] != self.level[id(i)] for o in self.items)
+        for i in self.items: i.pub = any(n in self.across for n in [i.name, *i.variants]) or r.random() < 0.5 or read(i)
 
     def module(self, item):
         level = self.level[id(item)]
