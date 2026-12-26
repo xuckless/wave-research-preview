@@ -18,11 +18,16 @@ fn listed(changes: &[Change]) -> String {
     changes.iter().map(|c| format!("  {:<13} {} {}\n", c.class.word(), c.def, c.what)).collect()
 }
 
-/// The difference between `spec.lock` and what the package promises now, if it has that file and passes `check`.
+/// The difference between `spec.lock` and what the package promises now, if it has that file.
+pub fn against(project: &Project) -> Result<Option<Vec<Change>>, String> {
+    let Some(old) = kept(&project.packages[0].folder.join(PROMISES))? else { return Ok(None) };
+    Ok(Some(compare(&old, &promise::of(project, 0)?)))
+}
+
+/// The same for `check`, which has more to say of a package that does not pass.
 pub fn differs(project: &Project) -> Result<Vec<Change>, String> {
-    let path = project.packages[0].folder.join(PROMISES);
-    let Some(old) = kept(&path)? else { return Ok(vec![]) };
-    Ok(promise::of(project, 0).map(|new| compare(&old, &new)).unwrap_or_default())
+    kept(&project.packages[0].folder.join(PROMISES))?;
+    Ok(against(project).ok().flatten().unwrap_or_default())
 }
 
 /// A difference as `check --json` has it.
