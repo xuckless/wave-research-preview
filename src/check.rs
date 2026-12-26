@@ -1566,9 +1566,13 @@ impl Cx<'_> {
             ExprKind::Closure { captures, params, body } => self.closure(captures, params, body, want, at),
             ExprKind::Array(items) => {
                 let mut inner = match want {
-                    Some(Ty::Named(n, args)) if n == "array" || n == "slice" => Some(args[0].clone()),
+                    Some(Ty::Named(n, args)) if n == "array" || n == "slice" || n == "vec" => Some(args[0].clone()),
                     _ => None,
                 };
+                let grows = want.is_some_and(|w| w.is("vec"));
+                if grows {
+                    self.need("alloc", at, "a list that becomes a `vec`");
+                }
                 let mut out = Vec::new();
                 for item in items {
                     let mut e = match &inner {
@@ -1583,8 +1587,9 @@ impl Cx<'_> {
                     out.push(e);
                 }
                 match inner {
+                    Some(t) if grows => ex(Ty::of("vec", t), ExKind::Array(out)),
                     Some(t) => ex(Ty::Named("array".into(), vec![t, Ty::Int(out.len() as i128)]), ExKind::Array(out)),
-                    None => self.bad("E0116", at, "an empty array needs a type: `let a: array[t, 0] = []`".into()),
+                    None => self.bad("E0116", at, "an empty list needs a type: `let v: vec[t] = []`".into()),
                 }
             }
             ExprKind::Quant { all, name, range, body } => {

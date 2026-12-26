@@ -135,6 +135,7 @@ pub enum ExKind {
     /// `some(place)` where a reference that may be absent is returned.
     SomeRef(Box<Ex>),
     NoRef,
+    /// An `array`, or a `vec` where one is wanted.
     Array(Vec<Ex>),
     Neg(Box<Ex>),
     Not(Box<Ex>),

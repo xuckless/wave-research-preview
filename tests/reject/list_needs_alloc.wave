@@ -1,0 +1,2 @@
+// E0502 a `vec` is on the heap, however it is written
+fn f() -> vec[i64] needs {} { [1, 2] }

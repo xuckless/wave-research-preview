@@ -198,8 +198,7 @@ access fn balance(a: mut account) -> mut i64 from a needs {} {
 
 ```lang
 iter fn nodes(t: store[node_id, node], root: node_id) -> node from t needs { alloc } {
-    var todo = vec.new[node_id]()
-    push(mut todo, root)
+    var todo: vec[node_id] = [root]
     while len(todo) > 0 {
         let at = pop(mut todo)
         yield t[at]
@@ -246,8 +245,8 @@ type node = struct { name: string, children: vec[node_id] }
 
 fn build() -> store[node_id, node] needs { alloc } {
     var t = store.new[node_id, node]()
-    let leaf = add(mut t, node(name: "leaf", children: vec.new[node_id]()))
-    let root = add(mut t, node(name: "root", children: vec.new[node_id]()))
+    let leaf = add(mut t, node(name: "leaf", children: []))
+    let root = add(mut t, node(name: "root", children: []))
     push(mut t[root].children, leaf)
     t
 }
@@ -269,7 +268,7 @@ Only overflow in `+`, `-` and `*` may trap late, so that a loop can run as vecto
 
 ## Types and generics
 
-The type system has structs, tagged enums and generics with interface bounds. Two things depend on context, an integer literal's type and a bare name in a pattern, and both have one meaning or are an error.
+The type system has structs, tagged enums and generics with interface bounds. Three things depend on context, the type of an integer literal, that of a list and a bare name in a pattern, and each has one meaning or is an error.
 
 ### Data types
 
@@ -277,6 +276,7 @@ The type system has structs, tagged enums and generics with interface bounds. Tw
 - Lengths and indexes are `i64` on every target. There is no pointer-sized integer, so `len(v) - 1` is -1 on an empty vector, and the interpreter agrees with a 32-bit device. The compiler narrows where it can prove the range.
 - There is no null. Absence is `option[t]`, and a stored outcome is `result[t, e]`.
 - `array[t, n]` is inline and needs no heap.
+- A list in brackets, `[a, b]`, is an `array`. Where a `vec` is wanted it is that `vec`: `fn names() -> vec[string] needs { alloc } { ["a", "b"] }`. It takes each part over, allocates once for exactly as many, and needs `alloc`. `[]` is the empty one. A parameter that is a `slice` wants no `vec`, so `sum([1, 2])` stays off the heap.
 - Fields are private to the module unless `pub`: another file can neither read nor change them, nor build the struct or take it apart, for which all of its fields are needed (`E0127`).
 - Values are built with named fields, `node(name: "a", children: c)`. It reads as a call, so no brace is ever ambiguous.
 - Equality, hashing, ordering and printing come from an explicit `derives eq, hash, order, show`. Only for printing may a type say itself how it is done, with an `impl show`.
@@ -298,7 +298,7 @@ Eight things happen without being written. There are no others.
 3. `string` passes where `str` is expected, and `vec` where `slice` is expected.
 4. `try` widens an error into a declared union that contains it.
 5. `"{x}"` calls `show` on `x`, which needs `alloc` and can do nothing else but trap. Between the braces stands any value, with strings and braces of its own. It may not begin with a quote, because `"{" + x + "}"` means two braces. For text full of braces there is raw text, `r#"…"#`.
-6. Integer literals take the type their context requires.
+6. Integer literals and lists in brackets take the type their context requires.
 7. `box[t]` passes where `t` is read or mutated. What takes a `t` apart, `match` or `let`, looks into the box too, and `match move b` or `let pair(x, y) = move b` ends the box.
 8. `string` passes to C as `cstr`.
 

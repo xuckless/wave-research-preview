@@ -941,6 +941,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/tasks/par", &[], "1124750\n", 0),
     ("tests/tasks/polls", &[], "empty\ntrue false\nitem one\nitem two\nitem three\nempty\nitem last\nover\n[0, 1, 2]\n[3, 4, 5]\n[6]\n6\n", 0),
     ("tests/tasks/for_await", &[], "a\nb\nsome(long) [d] []\n144\ngot 0\ngot 1\ngot 2\n10 -1\nin a box\n", 0),
+    ("tests/run/list_literals", &[], "[a3, b3, c] [even 2, even 4] [odd(5)]\n[[1, 2], [9], [3]] true leaf\n1\n2\n", 0),
     ("tests/run/given_on_one_path", &[], "if true: gone\nelse: gone\nelse: gone\nelse false: gone\nif false: gone\n  in the arm: 5\nelse: 7\nelse: gone\nelse true: gone\nmatch w: gone\nw\nafter: gone\nmatch 9: gone\n9\nafter: gone\nmatch 4: gone\n4\nafter: gone\nmatch 1: gone\n1\nafter: gone\nb\nafter: gone\na\nafter: gone\nmatch y: gone\ny\nafter: gone\nerrdefer 0: gone\nfailed 0: gone\nfailed 0: gone\nerrdefer 1: gone\nfailed 1: gone\nfailed 1: gone\nfailed 2: 9\nfailed 2: gone\nwith [12]: gone\nlookup 0: gone\nwith [1]: gone\nlookup 5: gone\n1\niter true: gone\n2\niter true: gone\naccess true: gone\n1\niter false: gone\n2\niter false: gone\naccess false: gone\ndeferred 0: still there\n0 s\ndeferred 1: still there\n1 spare\ndeferred 2: still there\n9 none\nnew 0: still there\nnew 2: 3\nnew 3: still there\n", 0),
     ("tests/tasks/given_on_one_path", &[], "got 1\nover true\nfailed true\nover\na\nover false\nfailed false\nover\nnone\n", 0),
     ("tests/tasks/par_await", &[], "8064\n", 0),

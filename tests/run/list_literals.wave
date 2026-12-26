@@ -1,0 +1,33 @@
+// A list is a `vec` where one is wanted, made with one allocation.
+import term
+
+type tree = struct { name: string, kids: vec[tree] }
+type token = linear struct { n: i64 }
+type bad = enum { odd(i64) } derives show
+
+fn lines_of(n: i64) -> vec[string] needs { alloc }
+    example lines_of(1) == ["a1", "b1"]
+{
+    ["a{n}", "b{n}"]
+}
+
+fn even(n: i64) -> string fails bad needs { alloc } { if n % 2 == 1 { fail odd(n) } else { "even {n}" } }
+
+// What was made before one fails is dropped.
+fn evens(a: i64, b: i64) -> vec[string] fails bad needs { alloc } { [try even(a), try even(b)] }
+
+fn tokens() -> vec[token] needs { alloc } { [token(n: 1), token(n: 2)] }
+
+fn main() needs { io.term, alloc } {
+    var v = lines_of(3)
+    push(mut v, "c")
+    term.print("{v} {evens(2, 4) catch e { ["{e}"] }} {evens(2, 5) catch e { ["{e}"] }}")
+    var g: vec[vec[u8]] = [[1, 2], [], [3]]
+    push(mut g[1], 9)
+    let root = tree(name: "root", kids: [tree(name: "leaf", kids: [])])
+    term.print("{g} {g == [[1, 2], [9], [3]]} {root.kids[0].name}")
+    drain(tokens(), fn(t: move token) {
+        let token(n) = move t
+        term.print("{n}")
+    })
+}

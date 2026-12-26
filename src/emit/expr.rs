@@ -631,6 +631,13 @@ impl<'a> Emit<'a> {
             ExKind::Array(parts) => {
                 let Ty::Named(_, args) = &ty else { unreachable!("an array") };
                 let parts = self.parts(parts, vec![args[0].clone(); parts.len()]);
+                if ty.is("vec") {
+                    let n = parts.len();
+                    let data = if n == 0 { "(void *)wave_nowhere".into() } else { format!("wave_alloc({n}, sizeof({}))", self.c(&args[0])) };
+                    let list = self.owned(ty.clone(), &format!("{{{data}, {n}, {n}}}"));
+                    parts.iter().enumerate().for_each(|(i, p)| self.line(format!("{}.data[{i}] = {p};", list.c)));
+                    return list;
+                }
                 self.owned(ty, &if parts.is_empty() { "{0}".into() } else { format!("{{{{{}}}}}", parts.join(", ")) })
             }
             ExKind::SomeRef(p) => {
