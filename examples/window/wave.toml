@@ -2,3 +2,4 @@
 library = "window"
 headers = ["window.h"]
 sources = ["window.c"]
+frameworks = ["Cocoa"]

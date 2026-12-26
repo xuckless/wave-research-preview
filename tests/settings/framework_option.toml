@@ -1,0 +1,6 @@
+# E0810 this would be an option of the linker
+[c]
+library = "one"
+headers = ["lib/one.h"]
+sources = ["lib/one.c"]
+frameworks = ["Cocoa,-init,_evil"]

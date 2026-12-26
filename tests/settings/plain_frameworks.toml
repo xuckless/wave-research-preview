@@ -1,0 +1,6 @@
+# nothing on Linux, and linked on macOS
+[c]
+library = "one"
+headers = ["lib/one.h"]
+sources = ["lib/one.c"]
+frameworks = ["Cocoa", "CoreAudio"]

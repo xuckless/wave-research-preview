@@ -905,9 +905,9 @@ fn by_hand(c: &[&settings::C]) -> String {
     format!("// To compile this C by hand, link it with these of `{}`: {}\n", settings::FILE, all.join(" "))
 }
 
-/// What a linker is told of the libraries of the system, each once.
+/// What a linker is told of the libraries and frameworks of the system, each once.
 fn linked(c: &[&settings::C]) -> Vec<String> {
-    let mut all: Vec<String> = c.iter().filter_map(|c| c.linked()).collect();
+    let mut all: Vec<String> = c.iter().flat_map(|c| c.linked()).collect();
     all.sort();
     all.dedup();
     all
@@ -927,7 +927,7 @@ fn unlinked(said: &str, program: &hir::Program, c: &[&settings::C], dir: &str) -
 
 fn missing(at: ast::Span, why: String) -> Diag {
     let mut d = Diag::new("E0814", at, why);
-    d.hint(format!("list the C file that has it in `sources` of `{}`, or name the `library` that has it, with `system = true`", settings::FILE));
+    d.hint(format!("list the C file that has it in `sources` of `{}`, or name what the system has of it: the `library`, with `system = true`, or on macOS one of the `frameworks`", settings::FILE));
     d
 }
 

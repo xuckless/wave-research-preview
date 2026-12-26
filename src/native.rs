@@ -156,7 +156,7 @@ pub fn missed(said: &str) -> Vec<String> {
 const ELF: &[u8] = b"\x7fELF\x02\x01";
 const MACH_O: &[u8] = &[0xcf, 0xfa, 0xed, 0xfe];
 const RUNS: &str = "would run code before `main`, and nothing may do that by being linked";
-const TELLS: &str = "tells the linker what to do, and only `library` in `wave.toml` may name one";
+const TELLS: &str = "tells the linker what to do, and only `library` and `frameworks` in `wave.toml` name what a program is linked with";
 /// What no object may have: sections of ELF by their type, and by how their name starts.
 const BARRED_TYPES: &[(u64, &str)] = &[(14, RUNS), (16, RUNS), (0x6fff_4c01, TELLS), (0x6fff_4c04, TELLS)];
 const BARRED_NAMES: &[(&str, &str)] = &[(".init", RUNS), (".preinit_array", RUNS), (".ctors", RUNS), (".interp", TELLS)];

@@ -5,7 +5,6 @@
 #include <objc/runtime.h>
 #include <stdlib.h>
 
-__asm__(".linker_option \"-framework\", \"Cocoa\"");
 /// The one function of AppKit that is there for C.
 extern BOOL NSApplicationLoad(void);
 #define SEND(gives, ...) ((gives (*)(id, SEL, ##__VA_ARGS__))objc_msgSend)

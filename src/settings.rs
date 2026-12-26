@@ -25,7 +25,7 @@ const SETTINGS: &[(&str, &[(&str, Kind)])] = &[
     ]),
     ("deps", &[]),
     ("dep", &[("path", Kind::Text), ("git", Kind::Text), ("version", Kind::Text), ("needs", Kind::List)]),
-    ("c", &[("library", Kind::Text), ("headers", Kind::List), ("sources", Kind::List), ("system", Kind::Flag), ("vouches", Kind::Flag), ("threads", Kind::Flag), ("abandon", Kind::Later)]),
+    ("c", &[("library", Kind::Text), ("headers", Kind::List), ("sources", Kind::List), ("system", Kind::Flag), ("frameworks", Kind::List), ("vouches", Kind::Flag), ("threads", Kind::Flag), ("abandon", Kind::Later)]),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -85,6 +85,8 @@ pub struct C {
     /// From `folder` on, in order.
     pub sources: Vec<(String, Span)>,
     pub system: bool,
+    /// Those of macOS that it is linked with there.
+    frameworks: Vec<String>,
     pub vouched: Vouched,
 }
 
@@ -100,9 +102,10 @@ pub enum Vouched {
 }
 
 impl C {
-    /// What a linker is told of it, if the system has it.
-    pub fn linked(&self) -> Option<String> {
-        self.system.then(|| format!("-l{}", self.library))
+    /// What a linker is told of what the system has of it.
+    pub fn linked(&self) -> impl Iterator<Item = String> {
+        let frameworks: &[String] = if cfg!(target_os = "macos") { &self.frameworks } else { &[] };
+        self.system.then(|| format!("-l{}", self.library)).into_iter().chain(frameworks.iter().map(|f| format!("-Wl,-framework,{f}")))
     }
 
     /// This is wrong for a reason that only Clang could find.
@@ -305,9 +308,12 @@ impl Section {
                 Err(why) => diags.push(Diag::new("E0810", *at, why)),
             }
         }
+        let named = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        diags.extend(list("frameworks").iter().filter(|f| !named(&f.0)).map(|(name, at)| Diag::new("E0810", *at, format!("`{name}` is no name of a framework of macOS: it has only letters, digits and `_`"))));
+        let frameworks = list("frameworks").iter().map(|f| f.0.clone()).collect();
         sources.sort_by(|a, b| a.0.cmp(&b.0));
         sources.dedup_by(|a, b| a.0 == b.0);
-        (diags.len() == before).then(|| C { at: self.at, file, folder: folder.into(), library, headers, sources, system, vouched })
+        (diags.len() == before).then(|| C { at: self.at, file, folder: folder.into(), library, headers, sources, system, frameworks, vouched })
     }
 }
 
