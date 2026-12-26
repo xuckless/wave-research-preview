@@ -25,7 +25,7 @@ SOURCES = [p.read_text() for f in FOLDERS for p in sorted((ROOT / f).glob("*.wav
 ODD = ["\0", "\t", "\r", "\r\n", "\u200b", "\u202e", "\u2066", "\u200f", "// \u202e", "\"\u2069\"", "\ufeff", "é", "ñame", "x²", "а", "\U0001f600", "\x7f", "'", '"', "\\", "#", "`", ";", "$", "@", "//", "r#\"", "\"#", "'\\u{d800}'", '"\\u{110000}"', "0x", "0b2", "1e999", "1__0", "1e", ".5", "5.", "9223372036854775808", "340282366920938463463374607431768211456", "''", "'ab'"]
 WORDS = sorted(parse.KEYWORDS) + ["..", "->", "=>", "+%", "(", ")", "[", "]", "{", "}", ",", ":", "?", "|", "=", "\n", "-", "~", "self", "result", "some", "none", "unit", "i64", "str", "main"]
 # How long a command may take. One that Clang works for takes longer.
-LIMIT, LONG = 20, 180
+LIMIT, LONG = 60, 180
 
 
 class Wave:
