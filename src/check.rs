@@ -1197,7 +1197,8 @@ impl Cx<'_> {
         let (mode, origin) = if fresh { (Mode::Move, Origin::Owned { mutable: false }) } else { (Mode::Read, Origin::Ref { mutable: false }) };
         let from = self.hidden(ty.clone(), origin, rx.at);
         self.scopes.push(Vec::new());
-        let x = self.declare(&bind.name, item.clone(), Origin::Owned { mutable: false });
+        // As in any pattern, a name for what is in a `box` means the thing itself.
+        let x = self.declare(&bind.name, peel(&item).clone(), Origin::Owned { mutable: false });
         let body = self.loop_body(body);
         self.scopes.pop();
         let (start, end) = (rx.at, body.end);

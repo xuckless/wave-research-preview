@@ -89,4 +89,10 @@ pub fn main() needs { suspend, alloc, par, io.term, io.clock } {
         for _ in 0..2 { spawn(n, fn() { for await x in slow { term.print("got {x}") } }) }
     }
     term.print("{await parts(100)} {await parts(3)}")
+
+    // As in a pattern, the name stands for what is in the box, which ends with the round.
+    let channel(boxes, boxed) = channel.new[box[string]](2)
+    _ = offer(boxes, box("in a box"))
+    _ = move boxes
+    for await x in boxed { term.print(x) }
 }

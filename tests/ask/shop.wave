@@ -177,7 +177,7 @@ fn hand_out(name: move string, many: bool) -> i64 needs { alloc } {
 fn push_twice(name: move string) -> i64 needs { alloc } {
     var names = vec.new[string]()
     push(mut names, copy name)
-    push(mut names, name)
+    push(mut names, move name)
     len(names)
 }
 
