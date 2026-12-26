@@ -95,7 +95,9 @@ pub fn sort_least[t: order](v: mut slice[t], k: i64) needs {}
 }
 
 // Lets what is at `from` go down until neither of the two below it is greater.
-fn sink[t: order](v: mut slice[t], from: i64) needs {} {
+fn sink[t: order](v: mut slice[t], from: i64) needs {}
+    requires 0 <= from and from <= len(v)
+{
     var at = from
     while 2 * at + 1 < len(v) {
         var below = 2 * at + 1

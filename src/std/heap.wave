@@ -58,7 +58,9 @@ pub fn pop[t: order](h: mut heap[t]) -> option[t] needs {}
 }
 
 // Moves the element at `at` down to where it belongs.
-fn sink[t: order](v: mut slice[t], at: i64) needs {} {
+fn sink[t: order](v: mut slice[t], at: i64) needs {}
+    requires 0 <= at and at <= slice.len(v)
+{
     var i = at
     while 2 * i + 1 < slice.len(v) {
         var least = 2 * i + 1

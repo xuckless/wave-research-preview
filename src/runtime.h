@@ -561,6 +561,13 @@ static inline void wave_behind(int64_t n, int64_t start, int64_t i, int64_t end,
   __builtin_assume((uint64_t)n < (uint64_t)end);
   __builtin_assume((uint64_t)(n - start) < (uint64_t)end);
 }
+/// In a block whose condition shows, by `under` in emit.rs, that `n` lies from 0 to below `end`. A tested build looks.
+static inline void wave_under(int64_t n, int64_t end, wave_at at) {
+#ifdef WAVE_CHECKED
+  if (n < 0 || n >= end) wave_trap(at, "a mistake in `wave`: this number was taken to be below the one it is compared with");
+#endif
+  __builtin_assume((uint64_t)n < (uint64_t)end);
+}
 static inline void index_wide(big i, int64_t len, wave_at at) { if (UNLIKELY(i < 0 || i >= len)) trap_index("index ", i, "a length", len, at); }
 static inline void id_in(uint32_t i, int64_t len, wave_at at) { if (UNLIKELY(i >= len)) trap_index("id ", i, "a store", len, at); }
 static inline void range_in(big a, big b, int64_t len, wave_at at) { if (UNLIKELY(a < 0 || a > b || b > len)) trap_range(a, b, len, at); }

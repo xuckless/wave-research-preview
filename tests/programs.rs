@@ -948,6 +948,7 @@ const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/unchanging_functions", &[], "12 12 46 46 18 18 79\n12 46\n18 12 46\n18 12 58\n18 18\n", 0),
     ("tests/run/mut_fn_in_a_variable", &[], "3\n2\n11\n", 0),
+    ("tests/run/never_below_zero", &[], "2 2 2 5 1 5 4 3 2 7 6\n", 0),
     ("tests/run/behind_the_loop", &[], "3 [1, 4, 7, 3, 9, 6] [0, 19, 15, 17] 9 6 12 5 12 4\n", 0),
     ("tests/run/behind_the_loop", &["x"], "3 [1, 4, 7, 3, 9, 6] [0, 19, 15, 17] 9 6 12 5 12 4\n", 101),
     ("tests/run/ringbuf", &[], "2682 0 0\none one 0\n", 0),
@@ -1666,7 +1667,7 @@ fn stops(source: &str) -> Vec<&str> {
 /// These stop in every way there is, also where several threads run them. Interpreted and compiled, each says the same.
 #[test]
 fn compiled_programs_trap_like_interpreted_ones() {
-    ["tests/run/traps", "tests/run/par_traps", "tests/run/reading"].into_iter().for_each(traps_alike);
+    ["tests/run/traps", "tests/run/par_traps", "tests/run/reading", "tests/run/never_below_zero"].into_iter().for_each(traps_alike);
 }
 
 fn traps_alike(program: &str) {
