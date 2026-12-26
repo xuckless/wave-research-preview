@@ -179,7 +179,7 @@ pub fn compare(w: &World, p: &Program, shown: &[(String, Span)], package: usize)
         let number = if n < 0 { format!("(-{}LL - 1)", -(n + 1)) } else { format!("{n}ULL") };
         Some((asked.line(format!("_Static_assert(({}) == ({}){number}, \"\");", in_c(name), in_number(&value.ty).unwrap())), name.clone(), value.at))
     }).collect();
-    let (dumped, refused) = clang(&asked.text, &["-fsyntax-only", "-Xclang", "-ast-dump=json", "-Xclang", "-ast-dump-filter", "-Xclang", "wave_"], c)?;
+    let (dumped, refused, said) = clang(&asked.text, &["-fsyntax-only", "-H", "-Xclang", "-ast-dump=json", "-Xclang", "-ast-dump-filter", "-Xclang", "wave_"], c)?;
     if let Some((line, why)) = refused.iter().filter(|r| *r.0 <= before).min_by_key(|r| r.0) {
         // One of the program may also upset a later one of the system.
         return match own.iter().find(|h| h.0 >= *line).or(own.first()) {
@@ -213,7 +213,7 @@ pub fn compare(w: &World, p: &Program, shown: &[(String, Span)], package: usize)
         }
     }
     let Second { asked, questions, mut diags, .. } = second;
-    let (code, differ) = clang(&asked.text, &["-S", "-emit-llvm", "-o", "-", "-Xclang", "-disable-llvm-passes", "-MMD", "-MF", "-", "-MT", "wave_made_of"], c)?;
+    let (code, differ, _) = clang(&asked.text, &["-S", "-emit-llvm", "-o", "-", "-Xclang", "-disable-llvm-passes", "-MMD", "-MF", "-", "-MT", "wave_made_of"], c)?;
     for mut q in questions {
         let Some(why) = differ.get(&q.line) else { continue };
         // The first thing that is wrong at one place says enough.
@@ -239,7 +239,9 @@ pub fn compare(w: &World, p: &Program, shown: &[(String, Span)], package: usize)
     // What a header includes lies below the folder too. Clang lists the files only where nothing else is wrong.
     if let (Some(c), Some(at)) = (c, code.find("wave_made_of: ")) {
         let list = code[at..].split_inclusive('\n').scan(true, |goes_on, line| std::mem::replace(goes_on, line.ends_with("\\\n")).then_some(line));
-        if let Some(file) = native::outside(&c.folder, &list.collect::<String>()) {
+        // `-H` puts a point in front for each header around one.
+        let entered = said.lines().filter_map(|l| l.split_once(' ')).filter(|(points, _)| points.bytes().all(|b| b == b'.')).map(|(_, name)| name);
+        if let Some(file) = native::outside(&c.folder, &list.collect::<String>(), entered) {
             return Ok(Err(Wrong::Settings(Diag::new("E0810", c.headers[0].1, format!("this header or one after it includes `{file}`, which is outside of the folder of `wave.toml`")))));
         }
     }
@@ -265,16 +267,17 @@ pub fn compare(w: &World, p: &Program, shown: &[(String, Span)], package: usize)
 /// What to do about C that cannot be called from here.
 const AROUND: &str = "write a small C function that does it, and list it in `sources` of `wave.toml`";
 
-/// Has Clang read `text` as it reads C that it compiles, and gives what it writes and which lines it refuses.
-fn clang(text: &str, how: &[&str], c: Option<&C>) -> std::io::Result<(String, Refusals)> {
+/// Has Clang read `text` as it reads C that it compiles, and gives what it writes, which lines it refuses, and all that it says.
+fn clang(text: &str, how: &[&str], c: Option<&C>) -> std::io::Result<(String, Refusals, String)> {
     let mut clang = Command::new("clang");
-    c.map(|c| clang.current_dir(&c.folder).args(["-iquote", "."]));
+    c.map(|c| clang.current_dir(&c.folder).args(native::FINDS));
     // Clang knows some functions by itself, and here only the headers count.
     clang.args(crate::CLANG.iter().filter(|a| !["-lm", "-w"].contains(a))).args(["-fno-builtin", "-ferror-limit=0", "-fno-color-diagnostics", "-fno-caret-diagnostics"]).args(how);
     let out = crate::fed(clang.stdout(Stdio::piped()).stderr(Stdio::piped()), text)?.wait_with_output()?;
     let (mut refused, mut last, mut from) = (Refusals::new(), None, 1);
     let line = |place: &str| place.split(':').next()?.parse().ok();
-    for said in String::from_utf8_lossy(&out.stderr).lines() {
+    let all = String::from_utf8_lossy(&out.stderr).into_owned();
+    for said in all.lines() {
         if let Some(n) = said.strip_prefix("In file included from <stdin>:").and_then(line) {
             from = n;
         }
@@ -292,9 +295,9 @@ fn clang(text: &str, how: &[&str], c: Option<&C>) -> std::io::Result<(String, Re
         }
     }
     if !out.status.success() && refused.is_empty() {
-        return Err(std::io::Error::other(format!("it could not read the headers of C: {}", String::from_utf8_lossy(&out.stderr))));
+        return Err(std::io::Error::other(format!("it could not read the headers of C: {all}")));
     }
-    Ok((String::from_utf8_lossy(&out.stdout).into_owned(), refused))
+    Ok((String::from_utf8_lossy(&out.stdout).into_owned(), refused, all))
 }
 
 /// The two numbers of a comparison that was false.

@@ -1,0 +1,5 @@
+# E0810 what a header includes in angles stays in the folder too
+[c]
+library = "one"
+headers = ["lib/angles_out.h"]
+sources = ["lib/one.c"]
