@@ -91,6 +91,8 @@ fn proc_wait(c: move proc.child) -> proc.ending needs { suspend } { await proc.w
 
 fn proc_stop(c: move proc.child) needs { suspend } { await proc.stop(move c) }
 
+fn proc_asked() -> proc.wish needs { suspend, io.proc } { await proc.asked() }
+
 fn fractions(a: slice[f64], b: slice[f64]) -> f64 needs {} { dot(a, b) }
 
 fn own(a: i64, by: i64, v: slice[i64], p: pool[row], h: handle[row]) -> i64 needs {} {

@@ -1,0 +1,46 @@
+// Asked to end by the signals of tests/net.py. What is printed says how far it is, and when the next signal may come.
+import clock
+import proc
+import term
+
+// So long that whoever is asked to end here ends only by a signal.
+fn hangs() needs { suspend, io.clock } { await clock.sleep(sec(60)) }
+
+fn heard() -> proc.wish needs { suspend, io.proc, io.term, alloc } {
+    var wish = proc.wish.stop
+    await nursery n {
+        // It has its turn once the other one waits.
+        spawn(n, fn() { term.print("waits") })
+        wish = await proc.asked()
+    }
+    wish
+}
+
+fn serves(cleans: bool) needs { suspend, io.clock, io.proc, io.term, alloc } {
+    while true {
+        let wish = await heard()
+        term.print("{wish}")
+        if wish != hung_up {
+            if cleans { await hangs() }
+            return
+        }
+        // The next `hung_up` comes meanwhile, twice, and must not end the program.
+        await clock.sleep(ms(300))
+    }
+}
+
+fn main(args: vec[string]) needs { suspend, io.clock, io.proc, io.term, alloc } {
+    match args[1] {
+        "never" => {
+            term.print("begins")
+            await hangs()
+        },
+        "leaves" => {
+            _ = await nursery n within ms(1) { await proc.asked() } catch _ { stop }
+            term.print("left")
+            await hangs()
+        },
+        "hangs" => await serves(true),
+        _ => await serves(false),
+    }
+}

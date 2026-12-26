@@ -198,7 +198,7 @@ static wave_tried wave_net_try(wave_tasks *x, wave_net *n) {
     case IN_PARTS:
 #endif
 #ifdef WAVE_PROC
-    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN:
+    case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN: case IN_ASKED:
 #endif
       break;
   }
@@ -263,12 +263,14 @@ static step wave_net_start(task *t, wave_net *n, wave_wait_kind kind, int on, in
 }
 #ifdef WAVE_PROC
 static void wave_child_call_back(wave_net *n);
+static void wave_wish_leaves(wave_net *n);
 static void wave_child_next(wave_net *n, int result);
 #endif
 /// The task was cancelled.
 static void wave_net_call_back(wave_wait *w) {
 #ifdef WAVE_PROC
   if (((wave_net *)w)->child) return wave_child_call_back((wave_net *)w);
+  if (w->kind == IN_ASKED) return wave_wish_leaves((wave_net *)w);
 #endif
   if (!wave_on_loop(w->who->x)) return wave_net_leave(w);
   wave_dequeue(w);

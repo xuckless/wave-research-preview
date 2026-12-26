@@ -56,7 +56,7 @@ const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "poo
 const STAYS: &str = "a deferred statement cannot leave, declare or defer";
 
 /// Library functions that say what a `test` finds, so that nothing outside of its own block can call them.
-const IN_TESTS: &[(&str, &str)] = &[("env", "pretend"), ("proc", "pretend"), ("clock", "pretend")];
+const IN_TESTS: &[(&str, &str)] = &[("env", "pretend"), ("proc", "pretend"), ("proc", "pretend_asked"), ("clock", "pretend")];
 
 /// How a task is started, for whoever wrote it another way.
 const SPAWN: &str = "`await nursery n { spawn(n, fn[…]() { … }) }`";
@@ -500,7 +500,11 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
     }
     for (i, at, what) in isolate::starts_tasks(&p) {
         cx.def = body_name(&p, i);
-        cx.say("E0715", at, format!("the work of an isolate waits, and somewhere it comes to {what}, which a trap would leave running")).hint("start isolates in the tasks instead");
+        cx.say("E0715", at, format!("the work of an isolate waits, and somewhere it comes to {what}")).hint("do that around the isolate");
+    }
+    for (i, at) in isolate::asked_by_items(&p) {
+        cx.def = body_name(&p, i);
+        cx.say("E0712", at, "an item of this `await par for` comes to `proc.asked`, and only the tasks of the first thread hear that the program is asked to end".into()).hint("wait for it in a task beside the loop");
     }
     let stays = bodies(&p).any(|b| b.exprs().into_iter().any(|e| isolates(e).is_some_and(|work| work.ty.waits())));
     p.stays = stays;

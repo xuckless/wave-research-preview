@@ -691,6 +691,7 @@ const TRAPPING: &[(&str, &[(&str, &str)])] = &[
     ("proc_read", &[("cleanup", "proc.read(mut c)")]),
     ("proc_wait", &[("cleanup", "proc.wait(move c)")]),
     ("proc_stop", &[("cleanup", "proc.stop(move c)")]),
+    ("proc_asked", &[("cleanup", "proc.asked()")]),
     ("fractions", &[("length", "dot(a, b)")]),
     ("own", &[("assertion", "assert a != 3"), ("shift", "a << by"), ("conversion", "i32(a)"), ("overflow", "a / by + n"), ("division", "a / by"), ("index", "v[a]"), ("stale", "p[h]")]),
 ];

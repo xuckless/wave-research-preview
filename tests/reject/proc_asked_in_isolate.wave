@@ -1,0 +1,5 @@
+// E0715 whether the whole program is to end is not for a part of it that may trap
+import isolate
+import proc
+fn asks() needs { suspend, io.proc } { _ = await proc.asked() }
+fn f() needs { suspend, par, io, alloc } { await isolate.run(mb(1), ms(100), asks) catch _ { } }

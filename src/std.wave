@@ -24,6 +24,8 @@ type proc.piece = enum { out(vec[u8]), error(vec[u8]) } derives eq, show
 type proc.finished = struct { pub ending: proc.ending, pub out: vec[u8], pub error: vec[u8] } derives eq, show
 type proc_err = enum { not_found, denied, no_directory, bad_text, exhausted, too_much, io_failed(i64) } derives eq, show
 type proc.child = linear struct { }
+// How a system asks a program to end: with TERM, with INT for a key such as Ctrl-C, and with HUP when its terminal is gone.
+type proc.wish = copy enum { stop, key, hung_up } derives eq, show
 // Since 1970 began in UTC. `nanos` is from 0 to 999999999 and counts forwards, also where `seconds` is negative.
 type clock.moment = copy struct { pub seconds: i64, pub nanos: i64 } derives eq, order, show
 type fs.entry_kind = copy enum { regular, directory, symlink, special } derives eq, show
@@ -344,6 +346,11 @@ interface proc {
     // Only the block of a `test` calls it. An equal command then says `gives.out` and `gives.error` at once, and ends after
     // `takes`. In a test there is no other program.
     fn pretend(c: proc.command, takes: clock.duration, gives: proc.finished) needs { io.proc, alloc }
+    // Waits until the program is asked to end, and gives everybody who waits the same. The next `stop` or `key` ends it at
+    // once, unless somebody waits again by then. A `hung_up` that nobody waits for is kept, once there was an `asked`.
+    fn asked() -> proc.wish needs { suspend, io.proc }
+    // Only the block of a `test` calls it: a wish comes after that time. No other ever comes there.
+    fn pretend_asked(after: clock.duration, wish: proc.wish) needs { io.proc, alloc }
 }
 interface net {
     // An address is a host and a port: `example.com:443`, `127.0.0.1:80`, `[::1]:80`. A listener on port 0 gets a free one.
