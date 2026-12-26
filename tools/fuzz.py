@@ -574,7 +574,7 @@ def one(seed, folder):
     """None when the checker refused the program, "" when both agree, or the difference."""
     source, binaries = folder / f"{seed}.wave", {folder / str(seed): ["--sanitize", *(PIECES if seed // 9 % 2 else [])]}
     model = {1: turns.Program, 5: turns.Program, 3: tasks.Program, 6: texts.Program, 7: frames.Program, 8: cores.Program}.get(seed % 9, lambda _: None)(seed)
-    source.write_text(model.text if model else loops.Program(seed).text if seed % 9 == 2 else Gen(seed).program())
+    source.write_text(model.text if model else [loops.Program, loops.Fills][seed // 18 % 2](seed).text if seed % 9 == 2 else Gen(seed).program())
     # Most of these are there to be refused, for holes.py, so it takes a few to get one that runs.
     for draw in range(1, DRAWS if isinstance(model, tasks.Program) else 0):
         if ": E" not in run([WAVE, "check", source])[1]:
