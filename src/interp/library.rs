@@ -215,6 +215,11 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
             }
         }
         ("vec" | "store", "new") => Value::List(vec![]),
+        // Room is taken here as it is filled.
+        ("vec", "with_room") => match index_of(&args[0]) {
+            0.. => Value::List(vec![]),
+            n => return cx.trap(at, format!("`vec.with_room` of {n} values")),
+        },
         ("vec", "push") => {
             let (to, x) = (place(0), last!());
             cx.whole_list(&to).push(x);

@@ -23,7 +23,7 @@ pub fn to_hex(data: slice[u8]) -> string needs { alloc }
 // Takes large letters as well.
 pub fn from_hex(s: str) -> vec[u8] fails encoding_err needs { alloc } {
     let text = bytes(s)
-    var out: vec[u8] = []
+    var out = vec.with_room[u8](len(text) / 2)
     var held: u8 = 0
     for i in 0..len(text) {
         let digit = HEX[i64(text[i])]
@@ -39,7 +39,7 @@ pub fn to_base64(data: slice[u8], kind: base64) -> string needs { alloc }
     example to_base64([255, 239], url_bare) == "_-8"
 {
     let digits = bytes(match kind { common | common_bare => COMMON, url | url_bare => URL })
-    var out: vec[u8] = []
+    var out = vec.with_room[u8]((len(data) + 2) / 3 * 4)
     var at = 0
     while at <= len(data) - 3 {
         let three = u32(data[at]) << 16 | u32(data[at + 1]) << 8 | u32(data[at + 2])
@@ -63,7 +63,7 @@ pub fn from_base64(s: str, kind: base64) -> vec[u8] fails encoding_err needs { a
     let text = bytes(s)
     var end = len(text)
     if is_filled(kind) { while end > 0 and end > len(text) - 2 and text[end - 1] == '=' { end -= 1 } }
-    var out: vec[u8] = []
+    var out = vec.with_room[u8](end / 4 * 3 + 2)
     var held: u32 = 0
     for i in 0..end {
         let digit = match kind { common | common_bare => FROM_COMMON[i64(text[i])], url | url_bare => FROM_URL[i64(text[i])] }

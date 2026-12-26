@@ -31,6 +31,18 @@ fn main() needs { io.term, alloc } {
     var again = vec.from_buf(move gone)
     push(mut again, "d")
     term.print("{free} {again}")
+    // Room asked for ahead is no length, and no limit either.
+    for n in [0, 1, 40] {
+        var named = vec.with_room[string](n)
+        let before = len(named)
+        for i in 0..3 { push(mut named, "n{i}") }
+        term.print("{before} {named} {copy named == ["n0", "n1", "n2"]}")
+    }
+    push(mut tokens, token(n: 3))
+    var more = vec.with_room[token](2)
+    append_moved(mut more, move tokens)
+    tokens = move more
+    _ = vec.with_room[string](9)
     drain(move tokens, fn(t: move token) {
         let token(n) = move t
         term.print("token {n}")

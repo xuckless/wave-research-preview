@@ -64,6 +64,8 @@ interface option {
 }
 interface vec {
     fn new[t: any]() -> vec[t] needs { alloc }
+    // An empty list with room for `n` elements. It grows as any other after that. A negative `n` traps.
+    fn with_room[t: any](n: i64) -> vec[t] needs { alloc }
     fn push[t: any](v: mut vec[t], x: move t) needs { alloc }
     // Copies all of `more` behind what is there.
     fn append[t](v: mut vec[t], more: slice[t]) needs { alloc }
