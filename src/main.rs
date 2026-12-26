@@ -492,13 +492,11 @@ impl Todo {
             ["run", "--seed", n] | ["run", "--seed", n, "--", ..] => return Some((Todo::Run(Some(n.parse().ok()?)), None)),
             ["run", "--seed", n, path, ..] => return Some((Todo::Run(Some(n.parse().ok()?)), Some(path))),
             ["run", path, ..] => return Some((Todo::Run(None), Some(path))),
-            ["build", "--lib", path, rest @ ..] if !path.starts_with('-') => return Some((Todo::Build(Build::read(path, &[&["--lib"][..], rest].concat())?), Some(path))),
-            ["build", path, rest @ ..] if !path.starts_with('-') => return Some((Todo::Build(Build::read(path, rest)?), Some(path))),
-            ["build", rest @ ..] => return Some((Todo::Build(Build::read("", rest)?), None)),
+            ["build", rest @ ..] => return Build::read(rest).map(|(build, path)| (Todo::Build(build), path)),
             ["check", rest @ ..] => rest,
             _ => return None,
         };
-        let mut extra = Vec::new();
+        let (mut extra, mut file) = (Vec::new(), None);
         loop {
             rest = match rest {
                 ["--json", rest @ ..] => {
@@ -521,8 +519,11 @@ impl Todo {
                     extra.push(Extra::Seed(n.parse().ok()?));
                     rest
                 }
-                [path] if !path.starts_with('-') => return Some((Todo::Check(extra), Some(path))),
-                [] => return Some((Todo::Check(extra), None)),
+                [path, rest @ ..] if !path.starts_with('-') && file.is_none() => {
+                    file = Some(*path);
+                    rest
+                }
+                [] => return Some((Todo::Check(extra), file)),
                 _ => return None,
             }
         }
@@ -562,9 +563,10 @@ enum Built {
 }
 
 impl Build {
-    fn read(path: &str, mut words: &[&str]) -> Option<Build> {
-        let stem = std::path::Path::new(path).file_stem().map_or(Some(""), |s| s.to_str())?;
-        let mut build = Build { out: stem.into(), cpu: None, sanitize: false, kind: Made::Program, lowering: emit::Lowering::Machines };
+    /// What to make, and the path of the program. Options may stand in any order, and on both sides of it.
+    fn read<'a>(mut words: &[&'a str]) -> Option<(Build, Option<&'a str>)> {
+        let mut file = None;
+        let mut build = Build { out: String::new(), cpu: None, sanitize: false, kind: Made::Program, lowering: emit::Lowering::Machines };
         while let [word, rest @ ..] = words {
             words = rest;
             match (*word, rest) {
@@ -574,11 +576,18 @@ impl Build {
                 ("--tests", _) if build.kind == Made::Program => build.kind = Made::Tests,
                 ("--lib", _) if build.kind == Made::Program => build.kind = Made::Library,
                 ("--threads", _) => build.lowering = emit::Lowering::Threads,
+                (path, _) if !path.starts_with('-') && file.is_none() => file = Some(path),
                 _ => return None,
             }
         }
         // Each task on a thread of its own is for programs to be compared with.
-        (build.kind != Made::Library || build.lowering == emit::Lowering::Machines).then_some(build)
+        if build.kind == Made::Library && build.lowering != emit::Lowering::Machines {
+            return None;
+        }
+        if let Some(path) = file && build.out.is_empty() {
+            build.out = std::path::Path::new(path).file_stem().map_or(Some(""), |s| s.to_str())?.into();
+        }
+        Some((build, file))
     }
 
     /// What every name in a library begins with, if this makes one and it can have that name.
