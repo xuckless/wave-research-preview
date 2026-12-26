@@ -26,7 +26,7 @@ WORD = re.compile(r"[A-Za-z_]\w*")
 # two things of one name, C, or a clause about what is public then. The two with large
 # frames need more stack under a sanitizer.
 WHOLE = set("""account accessors blink blocks c_pointers c_traps calls_c clauses closures contracts date dyn dyn_methods errdefer_again
-    flow generics given_on_one_path given_renamed http interfaces jq large_frames library library_impls match_fresh may_pause null_boxes once own_names
+    flow generics given_on_one_path given_renamed http interfaces jq large_frames library library_impls match_fresh may_pause null_boxes once one_name_by_type own_names
     par_large_frames qsort raw_text routes search shapes show_own tally text_in_place traps types usage variant_of words_of_the_library""".split())
 ROOT = Path(__file__).resolve().parent.parent
 # Two thirds of the programs are these: the library, what the tests run, and the examples.

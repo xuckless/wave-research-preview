@@ -2599,6 +2599,14 @@ impl Cx<'_> {
             }
             _ => {}
         }
+        // The type found what is in its namespace. One from here or from `core` is only meant if it takes such a thing.
+        if let Some(e) = first.as_ref().filter(|_| found.len() > 1) {
+            let (mut meant, other): (Vec<_>, Vec<_>) = found.into_iter().partition(|(sig, m)| !matches!(m, Make::Fn(home) if *home == here || home == "core") || self.takes(sig, &e.ty));
+            if meant.is_empty() {
+                meant.extend(other.into_iter().next());
+            }
+            found = meant;
+        }
         if found.len() > 1 {
             let homes: Vec<&str> = found.iter().filter_map(|(_, m)| if let Make::Fn(home) | Make::Method(home) = m { Some(home.split(" for ").next().unwrap()) } else { None }).collect();
             if homes.contains(&here.as_str()) {
@@ -2703,6 +2711,15 @@ impl Cx<'_> {
             ExprKind::Closure { .. } => Turn::Closures,
             _ if loose(e) => Turn::Literals,
             _ => Turn::First,
+        }
+    }
+
+    /// Whether the first parameter of a function can be a `got`.
+    fn takes(&self, sig: &Sig, got: &Ty) -> bool {
+        match sig.params.first().map(|p| &p.2) {
+            None => false,
+            Some(Ty::Param(p)) => sig.generics.iter().filter(|g| g.name.text == *p).flat_map(|g| &g.bounds).all(|b| self.w.meets(got, &b.text(), &self.generics)),
+            Some(want) => outline(&want.with(&fresh(sig))).is_none_or(|w| self.fits(got, &w)),
         }
     }
 

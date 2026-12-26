@@ -355,7 +355,7 @@ fn depth(t: tree) -> i64 needs {}
 ### Names and calls
 
 - There are no methods, overloads, default arguments, variadics or macros. `lock`, `irq` and `isolate.run` take a varying number of arguments, and are built-in forms, not functions a program can define.
-- `push(mut v, x)` is looked up in the namespace of the first argument's type and in the current module. If both define it, the call is an error, so a dependency can never capture a local name.
+- `push(mut v, x)` is looked up in the namespace of the first argument's type and in the current module. If both define it, the one whose first parameter takes that type is meant. If both do, the call is an error, so a dependency can never capture a local name.
 - Only a type's own module adds to its namespace.
 - Every non-unit result is used, or discarded with `_ = f()`. Where the value may say that something failed, which is a `bool`, an `option`, a `result` and whatever C gives back, or hold an item that `poll` took, the error offers no edit. It says how to look at the value, and names `_ =` last.
 
