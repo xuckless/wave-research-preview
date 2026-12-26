@@ -332,7 +332,7 @@ fn no_list(text: &str) -> bool {
 }
 
 /// What the function that a pointer of the type `text` leads to gives back and takes, as C writes both: `int (*)(void *, int)`.
-/// Nothing for what is no such pointer, or takes any number of arguments.
+/// Nothing for what is no such pointer, takes any number of arguments, or is called in a way of its own.
 fn pointed(text: &str) -> Option<(String, Vec<String>)> {
     let (ret, rest) = text.split_once("(*")?;
     let (qualifiers, rest) = rest.split_once(")(")?;
@@ -344,6 +344,8 @@ fn pointed(text: &str) -> Option<(String, Vec<String>)> {
     for c in list.chars() {
         match c {
             '(' | '[' | '{' => deep += 1,
+            // The list has ended, and an attribute says that it is called in another way.
+            ')' | ']' | '}' if deep == 0 => return None,
             ')' | ']' | '}' => deep -= 1,
             _ => {}
         }
@@ -357,7 +359,7 @@ fn pointed(text: &str) -> Option<(String, Vec<String>)> {
         [one] if one == "void" => Some((ret.trim().into(), vec![])),
         // Without a list it says nothing about what it takes.
         [one] if one.is_empty() => None,
-        all if deep != 0 || all.iter().any(|p| p == "...") => None,
+        all if all.iter().any(|p| p == "...") => None,
         _ => Some((ret.trim().into(), parts)),
     }
 }
@@ -511,8 +513,8 @@ impl Second<'_> {
         self.ask(format!("SAID(!VOLATILE({h}));"), watched);
     }
 
-    /// Asks whether C calls a function that it is given, of the type `h` which is written `text`, in the way that `f` says.
-    fn called(&mut self, h: &str, text: &str, f: &FnTy, by: &str, diag: &Diag) {
+    /// Asks whether C calls a function that it is given, of the type `text`, in the way that `f` says.
+    fn called(&mut self, text: &str, f: &FnTy, by: &str, diag: &Diag) {
         let Some((ret, list)) = pointed(text) else {
             let mut d = diag.clone();
             d.hint(AROUND);
@@ -566,9 +568,6 @@ impl Second<'_> {
         } else {
             self.number(&given, &f.ret, diag);
         }
-        // Put together again it has to be the same, or C calls it in another way.
-        let list = if names.is_empty() { "void".into() } else { names.join(", ") };
-        self.ask(format!("SAID(SAME({h}, {given} (*)({list})));"), diag.clone());
     }
 
     fn function(&mut self, i: usize, name: &str, sig: &Sig, f: &FnDef, real: &Real) {
@@ -599,7 +598,7 @@ impl Second<'_> {
             suggest(&mut diag, param.ty.at, theirs);
             let h = self.name(&theirs[0], &diag);
             match ty {
-                Ty::Fn(f) => self.called(&h, &theirs[1], f, &format!("a function that `{name}` takes"), &diag),
+                Ty::Fn(f) => self.called(&theirs[1], f, &format!("a function that `{name}` takes"), &diag),
                 // It is a number for the program, and C hands it back as it is.
                 ty if behind(*mode, ty).is_some() => self.ask(format!("SAID(VOID({h}));"), diag),
                 ty => self.passed(&h, *mode, ty, name, &diag),

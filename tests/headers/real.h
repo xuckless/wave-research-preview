@@ -99,3 +99,7 @@ void open_ended(int (*on)(int n, ...));
 void says_nothing(void (*on)());
 void oddly(__attribute__((preserve_most)) void (*on)(int n));
 void behind(void (*on)(int n, void *with), void *with);
+void odd_first(void (*on)(handle_of_c *with, int n), void *with);
+void odd_with(void (*on)(void *with, int n), handle_of_c *with);
+void shaky(void (*on)(volatile key *what));
+void for_good(__attribute__((noreturn)) void (*on)(int n));

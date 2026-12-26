@@ -1,0 +1,4 @@
+// E0811 what may change at any time is not read or written like the rest
+type key = extern struct { code: i32, at: f32 }
+extern "c" fn shaky(on: fnptr(mut key)) needs { ffi }
+fn main() needs {} { }
