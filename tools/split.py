@@ -208,13 +208,14 @@ def one(seed, folder, spoil=None, env={}, wave=WAVE):
     root = write(folder / str(seed), files)
     code, out, err = told([wave, "check", root], **env)
     if code: return Counter(), f"{root}: refused, and {whole} is not: {out[:500]} {err[-300:]}"
-    must, does = told([WAVE, "run", whole, *args]), told([wave, "run", root, *args], **env)
+    # The seed also picks which of the waiting tasks goes on.
+    must, does = told([WAVE, "run", "--seed", str(seed), whole, *args]), told([wave, "run", "--seed", str(seed), root, *args], **env)
     if plain(must) != plain(does): return Counter(), f"{root}: differs from {whole}: {difference(must, does)}"
     if seed % 2:
         binary = folder / f"{seed}-bin"
         code, out, err = told([wave, "build", root, "-o", binary, "--sanitize"], limit=300, **env)
         if code: return Counter(), f"{root}: does not build: {out[:300]} {err[:500]}"
-        does = told([binary, *args])
+        does = told([binary, *args], WAVE_SEED=str(seed))
         binary.unlink()
         if plain(must) != plain(does): return Counter(), f"{root}: compiled it differs from {whole}: {difference(must, does)}"
     kinds = Counter(built=seed % 2, ran=1)
