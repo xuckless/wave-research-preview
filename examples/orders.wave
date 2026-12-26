@@ -1,0 +1,185 @@
+// Says what an order costs: `3 apple` is answered with `270 for 3 red apples`. What an apple costs another server knows, over
+// a few connections that all sessions share. Each session is in an isolate, so a mistake in one costs nobody else anything:
+// no other client, and no connection to the prices.
+import channel
+import isolate
+import lines
+import net
+import term
+
+const longest_line: i64 = 1000
+const most_asked: i64 = 4
+
+type product = struct { name: string, cents: i64 } derives eq, show
+type unknown = enum { lost(net_err), senseless, over } derives show
+
+// ---- What all sessions share. It stays outside of the isolates.
+
+type prices = linear struct {
+    addr: string,
+    // Whoever has a place may ask, over a connection that somebody is done with, or a new one.
+    free: channel.sender[i64],
+    places: channel.receiver[i64],
+    done: channel.sender[net.conn],
+    idle: channel.receiver[net.conn],
+}
+
+fn new_prices(addr: str) -> prices needs { par, alloc } {
+    let channel(free, places) = channel.new[i64](most_asked)
+    let channel(done, idle) = channel.new[net.conn](most_asked)
+    for i in 0..most_asked { assert offer(free, i) }
+    prices(addr: copy addr, free: move free, places: move places, done: move done, idle: move idle)
+}
+
+fn close(p: move prices) needs { suspend } {
+    let prices(_, _, _, done, idle) = move p
+    _ = move done
+    await drain(move idle, fn(c: move net.conn) { await net.close(move c) })
+}
+
+fn look_up(p: prices, name: str) -> product fails unknown needs { suspend, par, io.net.connect, io.clock, alloc } {
+    let place = unwrap_or(await recv(p.places), 0)
+    defer assert offer(p.free, place)
+    var c = match poll(p.idle) {
+        item(c) => move c,
+        empty | over => await net.connect(p.addr) catch e { fail lost(move e) },
+    }
+    // One that stops in the middle of an answer is of no use to whoever asks next.
+    errdefer await net.close(move c)
+    await net.write(mut c, bytes("{name}\n")) catch e { fail lost(move e) }
+    var r = lines.new_reader(longest_line)
+    let line = await next_line(mut c, mut r) catch e { fail lost(move e) }
+    // What comes from there may be anything. A trap out here would end the server, so this has an isolate of its own.
+    let found = isolate.run(mb(1), ms(50), read_product, line) catch _ { fail senseless }
+    with slot = await reserve(p.done) catch _ { fail over } { put(move slot, move c) }
+    found
+}
+
+fn read_product(line: str) -> product needs { alloc }
+    example read_product("90 red apple") == product(name: "red apple", cents: 90)
+{
+    // A mistake of ours: nobody thought of a line without a space.
+    let space = unwrap_or(find(line, " "), -1)
+    product(name: copy line[space + 1..len(line)], cents: unwrap_or(parse_i64(line[0..space]), 0))
+}
+
+// ---- A session, which knows nothing of all that
+
+// The next line, or an empty one when no more comes.
+fn next_line(c: mut net.conn, r: mut lines.reader) -> string fails net_err needs { suspend, alloc } {
+    while true {
+        match lines.next(mut r) catch _ { return "" } {
+            more => lines.give(mut r, try await net.read(mut c, 4096)),
+            line => { return unwrap_or(string.from_bytes(copy lines.raw(r)), "") },
+            over => { return "" },
+        }
+    }
+}
+
+fn session(c: move net.conn, ask: fn(str) -> product fails unknown needs { suspend, alloc }) needs { suspend, alloc } {
+    var client = move c
+    defer await net.close(move client)
+    var r = lines.new_reader(longest_line)
+    while true {
+        let order = await next_line(mut client, mut r) catch _ { return }
+        if len(order) == 0 { return }
+        let answer = await answered(order, ask)
+        await net.write(mut client, bytes("{answer}\n")) catch _ { return }
+    }
+}
+
+fn answered(order: str, ask: fn(str) -> product fails unknown needs { suspend, alloc }) -> string needs { suspend, alloc } {
+    let space = unwrap_or(find(order, " "), 0)
+    let count = unwrap_or(parse_i64(order[0..space]), 0)
+    if count < 1 { return "say how many" }
+    let found = await ask(order[space + 1..len(order)]) catch why { return "no price: {why}" }
+    // Another mistake of ours, with the answer in hand: so many cost more than there are numbers.
+    "{count * found.cents} for {count} {found.name}s"
+}
+
+// ---- The server
+
+fn serve(l: mut net.listener, p: prices) fails net_err needs { suspend, par, io, alloc } {
+    try await nursery sessions {
+        while true {
+            let c = try await net.accept(mut l)
+            spawn(sessions, fn[move c] {
+                await isolate.run(mb(1), ms(100), session, move c, isolate.outside(fn(name: str) { try await look_up(p, name) })) catch _ { }
+            })
+        }
+    }
+}
+
+pub fn main(args: vec[string]) needs { suspend, par, io, alloc } {
+    if len(args) != 3 {
+        term.print("usage: orders ADDRESS PRICES")
+        return
+    }
+    var l = await net.listen(args[1]) catch e {
+        term.print("cannot listen: {e}")
+        return
+    }
+    defer await net.close(move l)
+    let p = new_prices(args[2])
+    defer await close(move p)
+    await serve(mut l, p) catch e { term.print("the server failed: {e}") }
+}
+
+// ---- Tests, on the network in memory
+
+test "a session needs neither an isolate nor a server" {
+    assert await answered("3 apple", fn(name: str) { product(name: "red {name}", cents: 90) }) == "270 for 3 red apples"
+    assert await answered("some apple", fn(_: str) { fail over }) == "say how many"
+}
+
+// Knows apples, and says nonsense about pears.
+fn knows(l: mut net.listener) fails net_err needs { suspend, io, alloc } {
+    try await nursery all_of_them {
+        while true {
+            let c = try await net.accept(mut l)
+            spawn(all_of_them, fn[move c] {
+                var asks = move c
+                defer await net.close(move asks)
+                var r = lines.new_reader(longest_line)
+                while true {
+                    let name = try await next_line(mut asks, mut r)
+                    if len(name) == 0 { return }
+                    try await net.write(mut asks, bytes(if name == "apple" { "90 red apple\n" } else { "ninety\n" }))
+                }
+            })
+        }
+    }
+}
+
+// What a client hears to its orders, one after the other.
+fn hears(orders: slice[string]) -> string fails net_err needs { suspend, io, alloc } {
+    var c = try await net.connect("127.0.0.1:80")
+    defer await net.close(move c)
+    try await net.write(mut c, bytes("{join(orders, "\n")}\n"))
+    try await net.finish(mut c)
+    copy trim(try await net.read_all(mut c, 10_000))
+}
+
+fn market(heard: mut vec[string]) fails net_err | timed_out needs { suspend, par, io, alloc } {
+    var l = try await net.listen("127.0.0.1:80")
+    defer await net.close(move l)
+    var there = try await net.listen("127.0.0.1:81")
+    defer await net.close(move there)
+    let p = new_prices("127.0.0.1:81")
+    defer await close(move p)
+    await nursery n within sec(10) {
+        spawn(n, fn[mut there] { try await knows(mut there) })
+        spawn(n, fn[mut l] { try await serve(mut l, p) })
+        // The second one traps with the answer in hand, and its client hears nothing more. Nobody after it misses anything.
+        for order in ["1 apple", "9223372036854775807 apple", "2 pear", "3 apple"] { push(mut heard, await hears([copy order, "1 apple"]) catch _ { "" }) }
+        // Many more than there are connections to the prices.
+        try await nursery many { for _ in 0..40 { spawn(many, fn { assert try await hears(["2 apple"]) == "180 for 2 red apples" }) } }
+        fail timed_out
+    } catch e { if e != timed_out { fail move e } }
+}
+
+test "a session that traps costs nobody else anything" {
+    var heard: vec[string] = []
+    await market(mut heard) catch e { assert e == timed_out }
+    assert heard == ["90 for 1 red apples\n90 for 1 red apples", "", "no price: senseless\n90 for 1 red apples", "270 for 3 red apples\n90 for 1 red apples"]
+}
