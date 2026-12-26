@@ -44,6 +44,8 @@ interface core {
     fn checked_mul[t: number](a: t, b: t) -> option[t] needs {}
     fn dbg[t: show](x: t) needs {}
     fn replace[t: any](place: mut t, new: move t) -> t needs {}
+    // For two of one container, `swap` and `pair` take their places.
+    fn swap_places[t: any](a: mut t, b: mut t) needs {}
     fn ms(n: i64) -> clock.duration needs {}
     fn sec(n: i64) -> clock.duration needs {}
     // So many MiB, in bytes.

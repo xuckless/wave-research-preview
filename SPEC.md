@@ -96,6 +96,7 @@ Safety rests on one fact: a reference never outlives the construct that holds it
 - Assignment and `move` transfer ownership. The source is dead afterwards, tracked by definite initialisation inside the function.
 - Types declared `copy` (scalars, ids, handles, small plain structs) duplicate on use. Everything else needs `copy x`.
 - There are no partial moves. Destructure the whole value with `let pair(a, b) = move p`, or swap one field out with `replace(mut p.a, new)`.
+- `swap_places(mut a, mut b)` lets two places of one type change what they hold, without a copy. As with every call, the two may not overlap (`E0312`): for two elements of one list there is `swap(mut v, i, j)`. It has a name of its own because no name stands for two functions with different arguments.
 - `box[t]` is an owned heap value for recursive types. Long chains are freed iteratively.
 
 ### Argument modes

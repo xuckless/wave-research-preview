@@ -196,6 +196,12 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, args: Vec<Value>, e: &Ex)
             let new = own(cx, 1);
             std::mem::replace(cx.at_mut(&place(0)), new)
         }
+        ("core", "swap_places") => {
+            let first = std::mem::replace(cx.at_mut(&place(0)), Value::Unit);
+            let second = std::mem::replace(cx.at_mut(&place(1)), first);
+            *cx.at_mut(&place(0)) = second;
+            Value::Unit
+        }
         ("option", "is_some") => Value::Bool(matches!(cx.seen(&args[0]), Look::Value(Value::Variant(_, 1, _)))),
         ("option", "unwrap_or") => {
             let [found, other] = <[Value; 2]>::try_from(args).unwrap();

@@ -70,6 +70,7 @@ const ROWS: &[Row] = &[
     ("core", "dbg", Any, "string $t = string_empty; $show(&$t, $p0); wave_dbg($t, $at); string_drop(&$t); (void)$r;"),
     ("core", "mb", Any, "if (UNLIKELY(__builtin_mul_overflow($0, INT64_C(1048576), &$r))) wave_trap($at, \"mb(%lld) in bytes does not fit in `i64`\", (long long)$0);"),
     ("core", "replace", Any, "$r = *$0; *$0 = $1;"),
+    ("core", "swap_places", Any, "$T $t = *$0; *$0 = *$1; *$1 = $t; (void)$r;"),
     ("option", "is_some", Any, "$tag0 == 1"),
     ("option", "unwrap_or", Any, "if ($tag0) { $r = $0.as.v1._0; $drop($p1); } else $r = $1;"),
     ("vec", "new", Any, "{(void *)wave_nowhere, 0, 0}"),

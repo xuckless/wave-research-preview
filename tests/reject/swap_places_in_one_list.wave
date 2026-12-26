@@ -1,0 +1,2 @@
+// E0312 both may be the same element, and `swap` is there for two of one list
+fn f(v: mut vec[string], i: i64, j: i64) needs {} { swap_places(mut v[i], mut v[j]) }
