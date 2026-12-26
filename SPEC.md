@@ -1852,12 +1852,12 @@ Three rows compare vector code with vector code. C without it takes 5.6 times as
 
 | Search | Wave | C | `rg` |
 |---|---|---|---|
-| 13,990 small files, in memory | 55 / 21 / 17 / 22 | 47 / 18 / 13 / 12 | 41 / 16 / 13 / 12 |
-| The same, contents on disk | 119 / 48 / 37 / 35 | 315 / 100 / 61 / 29 | 303 / 93 / 52 / 24 |
-| One file of 222 MB, in memory | 102 / 48 / 39 / 35 | 154 / 59 / 45 / 39 | 27 / 27 / 27 / 28 |
+| 13,990 small files, in memory | 55 / 21 / 16 / 14 | 47 / 17 / 13 / 11 | 42 / 18 / 12 / 11 |
+| The same, contents on disk | 116 / 46 / 35 / 29 | 267 / 80 / 55 / 28 | 257 / 78 / 45 / 21 |
+| One file of 222 MB, in memory | 88 / 45 / 39 / 35 | 143 / 57 / 43 / 36 | 26 / 26 / 26 / 28 |
 
-- **Small files in memory** are the weak spot. Wave takes 17 to 31% longer than C up to 8 threads, and on 28 it gets slower than on 8. Why is not known yet.
-- **From the disk** the first columns are no fair race: the helper threads read up to 64 files at once, however many threads search. With all threads C and `rg` are ahead.
+- **Small files in memory** are the weak spot. Wave takes 17 to 27% longer than C. On 28 threads it once took 22 ms: 4 went into starting and stopping them, and most of the rest into helper threads that listed the folders while every core was busy already.
+- **From the disk** the first columns are no fair race: the helper threads read up to 64 files at once, however many threads search. With all threads Wave and C are level, and `rg` is ahead.
 - **One large file:** `rg` looks for a rare byte with vector code made by hand, and needs one thread.
 
 ## Roadmap
