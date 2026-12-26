@@ -9,6 +9,10 @@ fn save(path: str) needs { suspend, io.fs.write } {
     await fs.persist(move tmp, path) catch e { assert false }
 }
 
+fn folders(paths: slice[string]) needs { suspend, io.fs.write } {
+    for path in paths { await fs.make_directory(path) catch e { assert false } }
+}
+
 fn read(root: str, name: str) -> string needs { suspend, io.fs.read, alloc } {
     var f = await fs.open_under(root, name) catch e { return "{e}" }
     defer await fs.close(move f)
@@ -16,6 +20,7 @@ fn read(root: str, name: str) -> string needs { suspend, io.fs.read, alloc } {
 }
 
 test "a file below the folder is opened" {
+    await folders(["www", "www/a", "www/a/b"])
     await save("www/index.html")
     await save("www/a/b/..c")
     await save("/top")
@@ -24,6 +29,7 @@ test "a file below the folder is opened" {
 }
 
 test "no other name is looked at" {
+    await folders(["www", "www/a"])
     await save("secret")
     await save("www/a/b")
     for name in ["", "/", "/secret", "../secret", "a/../../secret", "a/../a/b", "..", "a/..", ".", "./a/b", "a/./b", "a//b", "a/b/", "//a/b", "a/b\u{0}", "\u{0}", "../www/a/b"] {
@@ -34,6 +40,7 @@ test "no other name is looked at" {
 }
 
 test "the rest fails as opening a path does" {
+    await folders(["www", "www/a"])
     await save("www/a/b")
     assert await read("www", "gone") == "not_found" and await read("gone", "a") == "not_found" and await read("", "a") == "not_found"
     assert await read("www", "gone/b") == "not_found" and await read("www", "a/b/c") == "not_a_directory" and await read("www/a/b", "c") == "not_a_directory"

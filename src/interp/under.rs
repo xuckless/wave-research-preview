@@ -63,6 +63,12 @@ pub fn path(path: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(bytes(path).ok_or(ErrorKind::InvalidInput)?)))
 }
 
+/// Without the slashes at the end, or systems disagree whether a link there is followed.
+pub fn unslashed(path: &str) -> &str {
+    let bare = path.trim_end_matches('/');
+    if bare.is_empty() { &path[..path.len().min(1)] } else { bare }
+}
+
 /// Opens without waiting for a pipe's writer, but until a lease on a file is given back, as `file_at` in `runtime.h` does.
 fn patiently(open: impl Fn() -> Result<File>) -> Result<File> {
     loop {

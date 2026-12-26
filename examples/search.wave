@@ -347,6 +347,10 @@ fn save(path: str, data: slice[u8]) needs { suspend, io.fs.write } {
     await fs.persist(move tmp, path) catch e { assert false }
 }
 
+fn folders(paths: slice[string]) needs { suspend, io.fs.write } {
+    for path in paths { await fs.make_directory(path) catch e { assert false } }
+}
+
 // Everything that is printed, the complaints with a `!`, and then the exit code.
 fn asked(line: str) -> string needs { suspend, io.fs.read, par, alloc } {
     var out = vec.new[u8]()
@@ -359,6 +363,7 @@ fn asked(line: str) -> string needs { suspend, io.fs.read, par, alloc } {
 }
 
 fn some_files() needs { suspend, io.fs.write, alloc } {
+    await folders(["a", "a/b", "a/.hidden"])
     await save("a/b.txt", bytes("One two\nthree\n\ntwo two\nend two"))
     await save("a/b/c.txt", bytes("two\r\n"))
     await save("a/z", bytes("nothing\n"))
@@ -391,6 +396,7 @@ test "bytes that are no text" {
     await save("raw", [0xff, 'a', 0xc3, '\n', 'a'])
     assert await asked("a raw") == "no text\n0" and await asked("-c a raw") == "raw:2\n0"
     // The name is printed as the system has it, which is no text either.
+    await folders(["names"])
     await save("names/\u{0}ff", bytes("a"))
     assert await asked("a names") == "no text\n0" and await asked("gone names") == "1"
 }

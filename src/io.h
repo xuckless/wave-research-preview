@@ -208,6 +208,7 @@ static void wave_call_leaves(wave_wait *w) {
   w->who->x->io.out--;
   wave_over(w, CALLED_OFF);
 }
+static void wave_directory_make(void *p) { wave_file_call *f = p; f->code = directory_make(f->path); }
 static void wave_file_persist(void *p) { wave_file_call *f = p; f->code = file_write(f->path, f->more); }
 static void wave_file_list(void *p) { wave_file_call *f = p; f->names = (wave_names){(void *)wave_nowhere, 0, 0}, f->code = dir_read(f->path, &f->names, f->pace); }
 

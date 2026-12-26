@@ -9,6 +9,10 @@ fn save(path: str, text: str) fails fs_err needs { suspend, io.fs.write } {
     try await fs.persist(move tmp, path)
 }
 
+fn folders(paths: slice[string]) needs { suspend, io.fs.write } {
+    for path in paths { await fs.make_directory(path) catch e { assert false } }
+}
+
 fn size_of(path: str) -> string needs { suspend, io.fs.read, alloc } {
     let n = await fs.size(path) catch e { return "{e}" }
     "{n}"
@@ -21,6 +25,7 @@ fn read(path: str) -> string needs { suspend, io.fs.read, alloc } {
 }
 
 test "a size is in bytes" {
+    await folders(["a"])
     await save("a/text", "né€") catch e { assert false }
     await save("a/none", "") catch e { assert false }
     assert await size_of("a/text") == "6" and await size_of("a/none") == "0"
@@ -29,6 +34,7 @@ test "a size is in bytes" {
 }
 
 test "what is no file fails as reading it does" {
+    await folders(["a", "a/b"])
     await save("a/b/c", "x") catch e { assert false }
     for path in ["a", "a/", "a/b", "x", "a/x", "", "a/b/c/", "a/b/c/d", "a/b/cd"] {
         assert await size_of(path) == await read(path)

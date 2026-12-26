@@ -355,6 +355,8 @@ interface fs {
     fn write(f: mut fs.temp_file, data: slice[u8]) fails fs_err needs { suspend }
     fn persist(f: move fs.temp_file, path: str) fails fs_err needs { suspend, io.fs.write }
     fn discard(f: move fs.temp_file) needs { suspend }
+    // One folder. The one that it is in must be there, and nothing yet at `path`.
+    fn make_directory(path: str) fails fs_err needs { suspend, io.fs.write }
     // In bytes, without reading it. A symbolic link is followed. A directory fails as reading one does, and what is
     // neither, such as a pipe, has no size: `io_failed(22)`.
     fn size(path: str) -> i64 fails fs_err needs { suspend, io.fs.read }
