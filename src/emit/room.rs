@@ -37,8 +37,12 @@ fn root(e: &Ex) -> Option<usize> {
     }
 }
 
-fn same(a: &Ex, b: &Ex) -> bool {
+/// Whether both are plainly the same, with nothing done in between.
+pub(super) fn same(a: &Ex, b: &Ex) -> bool {
     match (&a.kind, &b.kind) {
+        (ExKind::Int(n), ExKind::Int(m)) => n == m,
+        (ExKind::Convert(x), ExKind::Convert(y)) => a.ty == b.ty && same(x, y),
+        (ExKind::Binary(op, a, b), ExKind::Binary(other, x, y)) => op == other && same(a, x) && same(b, y),
         (ExKind::Local(i), ExKind::Local(j)) => i == j,
         (ExKind::Field(a, i), ExKind::Field(b, j)) => i == j && same(a, b),
         _ => false,

@@ -205,6 +205,11 @@ fn check_all(name: str, n: i64) -> i64 needs { alloc } {
     if name == "set" { v[2] = 5 }
     if name == "range" { return len(v[n..n + 2]) }
     if name == "range_back" { return len(v[n + 1..n]) }
+    // Whoever says the length says it of a slice that is there.
+    if name == "range_less" { return len(v[n..n + (none_left - 1)]) }
+    if name == "range_far" { return len(v[n..n + big]) }
+    if name == "range_wrapped" { return len(v[n..n +% big]) }
+    if name == "cut_one" { return len(text[n..n + 1]) }
     if name == "cut" { return len(text[0..2]) }
     if name == "bytes" { return len(text[0..n + 6]) }
     if name == "convert" { return i64(u8(n + 255)) }
