@@ -1,0 +1,71 @@
+// Literals: numbers, which have to fit their type, and strings with what is written into them.
+import context
+import facts
+import hir
+import infer
+import kinds
+import program
+import span
+import tables
+import tree
+import wide
+
+// What one of the types for whole numbers holds: how far below zero, and how far above.
+pub fn range_of(c: context.cx, t: kinds.ty_id) -> option[tables.whole] {
+    if c.w.kinds.types[t] is y_named(n, _) {
+        for i, x in tables.whole_numbers { if x == n { return some(tables.ranges[i]) } }
+    }
+    none
+}
+
+pub fn integer(c: mut context.cx, below: bool, n: wide, ty: kinds.ty_id, at: span) -> hir.ex_id needs { alloc } {
+    var fits = false
+    if range_of(c, ty) is some(r) {
+        if wide.narrow(n) is some(small) { fits = small <= if below { r.below } else { r.most } }
+    }
+    if not fits { return context.bad(mut c, "E0106", at) }
+    let sign = below and not wide.is_zero(n)
+    context.add(mut c, at, ty, x_int(sign, n))
+}
+
+// A fraction becomes the nearest that its type has, but neither infinity nor zero. The bits of a number above zero are in
+// the order of the numbers, so the bounds are bits.
+pub fn fraction(p: program, c: mut context.cx, bits: u64, ty: kinds.ty_id, at: span) -> hir.ex_id needs { alloc } {
+    let narrow_type = context.is_a(c, ty, "f32")
+    let infinite = if narrow_type { bits >= 0x47ef_ffff_f000_0000 } else { bits >= 0x7ff0_0000_0000_0000 }
+    let none_left = if narrow_type { bits <= 0x3690_0000_0000_0000 } else { bits == 0 }
+    if infinite or (none_left and (bits != 0 or has_digit(p.parts[c.part].tree.src, at))) { return context.bad(mut c, "E0106", at) }
+    context.add(mut c, at, ty, x_float(bits))
+}
+
+// Whether a digit other than zero stands before the exponent.
+fn has_digit(src: str, at: span) -> bool {
+    for b in bytes(src[at.start..at.end]) {
+        if b == 'e' or b == 'E' { return false }
+        if b >= '1' and b <= '9' { return true }
+    }
+    false
+}
+
+pub fn string_of(p: program, c: mut context.cx, parts: slice[tree.part], at: span) -> hir.ex_id needs { alloc } {
+    let ty = c.usual.text
+    var out: vec[hir.ex_id] = []
+    for part in parts {
+        match part {
+            p_text(t) => push(mut out, context.add(mut c, at, ty, x_str(copy t))),
+            p_value(e) => {
+                let made = infer.expr(p, mut c, e, none)
+                let shown = context.ty_of(c, made)
+                if not facts.meets(mut c.w, shown, "show", c.generics) { context.say(mut c, "E0113", context.at_of(c, made)) }
+                context.need(mut c, "alloc", at)
+                push(mut out, made)
+            },
+        }
+    }
+    if len(out) == 0 { return context.add(mut c, at, ty, x_str("")) }
+    if len(out) == 1 {
+        let literal = if c.body.exprs[out[0]].kind is x_str(_) { true } else { false }
+        if literal { return out[0] }
+    }
+    context.add(mut c, at, ty, x_join(move out))
+}

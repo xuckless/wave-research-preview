@@ -1,0 +1,259 @@
+// Calls: what a name in front of brackets means.
+import literals
+import constructors
+import context
+import convert
+import facts
+import fit
+import hir
+import infer
+import kinds
+import lookup
+import namespaces
+import operators
+import program
+import span
+import tables
+import through
+import tree
+import world
+
+// Takes the `await` off a call.
+pub type waited = copy struct { pub wait: hir.waiting, pub call: tree.expr_id }
+
+pub fn awaited(p: program, c: context.cx, id: tree.expr_id) -> waited {
+    if p.parts[c.part].tree.exprs[id].kind is e_unary(op, inner) {
+        if op == u_await {
+            if p.parts[c.part].tree.exprs[inner].kind is e_unary(second, call) {
+                if second == u_box { return waited(wait: w_boxed, call: call) }
+            }
+            return waited(wait: w_inside, call: inner)
+        }
+    }
+    waited(wait: w_no, call: id)
+}
+
+// A call or a nursery, with what is written in front of it. Nothing else takes a mark.
+pub fn marked(p: program, c: mut context.cx, id: tree.expr_id, want: option[kinds.ty_id], marks: context.marks) -> option[hir.ex_id] needs { alloc } {
+    let e = p.parts[c.part].tree.exprs[id]
+    match e.kind {
+        e_call(callee, args) => some(call(p, mut c, callee, args, want, e.at, marks)),
+        e_nursery(_, _, _, _) => some(context.unbuilt(mut c, "nursery", e.at)),
+        _ => none,
+    }
+}
+
+pub fn call(p: program, c: mut context.cx, callee: tree.expr_id, args: slice[tree.arg], want: option[kinds.ty_id], at: span, marks: context.marks) -> hir.ex_id needs { alloc } {
+    let target = p.parts[c.part].tree.exprs[callee]
+    var head = callee
+    var types: vec[kinds.ty_id] = []
+    if target.kind is e_index(base, items) {
+        if lookup.name_of(p, c, base) is some(boxed) { if boxed == "dyn" { return context.unbuilt(mut c, "dyn", at) } }
+        let named = match p.parts[c.part].tree.exprs[base].kind {
+            e_name(_) | e_field(_, _) => true,
+            _ => false,
+        }
+        if named {
+            head = base
+            for b in items {
+                let read = type_argument(p, mut c, b) else { return context.unbuilt(mut c, "type argument", at) }
+                push(mut types, read)
+            }
+        }
+    }
+    let written = p.parts[c.part].tree.exprs[head]
+    if written.kind is e_field(module, field) {
+        let name = "{program.text(p, c.part, field)}"
+        return qualified(p, mut c, module, name, field.at, head, move types, args, want, at, marks)
+    }
+    if written.kind is e_name(sym) {
+        let n = infer.spelled_name(p, c, sym)
+        return bare(p, mut c, n, written.at, move types, args, want, at, marks)
+    }
+    context.bad(mut c, "E0105", target.at)
+}
+
+// What stands between the brackets of a call, read as a type.
+fn type_argument(p: program, c: mut context.cx, b: tree.bracket) -> option[kinds.ty_id] needs { alloc } {
+    match b {
+        b_type(t) => some(infer.written_type(p, mut c, t)),
+        b_expr(e) => {
+            let r = convert.reading(part: c.part, generics: world.copied(c.generics))
+            let at = p.parts[c.part].tree.exprs[e].at
+            if lookup.name_of(p, c, e) is some(n) { return some(convert.path_as_type(p, mut c.w, r, n, at)) }
+            if p.parts[c.part].tree.exprs[e].kind is e_field(module, own) {
+                if lookup.name_of(p, c, module) is some(m) {
+                    let dotted = program.joined(m, program.text(p, c.part, own))
+                    return some(convert.path_as_type(p, mut c.w, r, dotted, at))
+                }
+            }
+            none
+        },
+        b_from(_) => none,
+    }
+}
+
+// `module.name(…)`, or a variant with its enum in front.
+fn qualified(
+    p: program,
+    c: mut context.cx,
+    module: tree.expr_id,
+    name: str,
+    name_at: span,
+    head: tree.expr_id,
+    types: move vec[kinds.ty_id],
+    args: slice[tree.arg],
+    want: option[kinds.ty_id],
+    at: span,
+    marks: context.marks,
+) -> hir.ex_id needs { alloc } {
+    let module_at = p.parts[c.part].tree.exprs[module].at
+    let head_at = p.parts[c.part].tree.exprs[head].at
+    if infer.type_named(p, c, module) is some(of) {
+        match infer.enum_named(p, mut c, of, name, head_at, false) {
+            nm_bad(bad) => { return bad },
+            nm_no => { },
+            nm_yes => {
+                match constructors.constructor(p, mut c, some(copy of), name, want, at) {
+                    ct_bad(bad) => { return bad },
+                    ct_none => { },
+                    ct_some(found) => { return through.through(p, mut c, move found, move types, args, want, at, marks) },
+                }
+            },
+        }
+    }
+    if lookup.name_of(p, c, module) is some(m) {
+        if infer.module_named(p, c, m) is some(home) {
+            if lookup.is_library(c, m) and not lookup.always(m) and not lookup.imports(p, c, m) { context.say(mut c, "E0101", module_at) }
+            if infer.has_module(p, home) {
+                let full = program.joined(home, name)
+                if world.private(p, mut c.w, full, c.part, name_at) { return lookup.nothing(mut c, name_at) }
+            }
+            var is_struct = false
+            let of_type = infer.type_named(p, c, head)
+            if of_type is some(t) {
+                with info = lookup(c.w.types, t) { if info.shape is st_struct(_) { is_struct = true } } else { }
+            }
+            if lookup.sig_of(c, home, name) is some(sig) {
+                if home == "isolate" and (name == "run" or name == "outside") { return context.unbuilt(mut c, "isolate", at) }
+                let found = constructors.made(sig: copy sig, make: constructors.make.mk_fn(copy home))
+                return through.through(p, mut c, move found, move types, args, want, at, marks)
+            }
+            // Where the library has a function and a type of one name, the function is what makes one.
+            if is_struct {
+                let whole = program.joined(m, name)
+                match constructors.constructor(p, mut c, none, whole, want, at) {
+                    ct_bad(bad) => { return bad },
+                    ct_some(found) => { return through.through(p, mut c, move found, move types, args, want, at, marks) },
+                    ct_none => { },
+                }
+            }
+            return context.bad(mut c, "E0101", name_at)
+        }
+        if context.find(c, m) is none {
+            if unimported(p, mut c, m, module_at) { return lookup.nothing(mut c, module_at) }
+        }
+    }
+    context.bad(mut c, "E0105", name_at)
+}
+
+// Whether `module` is one that could be had by an `import`, which is reported then.
+fn unimported(p: program, c: mut context.cx, module: str, at: span) -> bool needs { alloc } {
+    if not could_import(p, c, module) { return false }
+    context.say(mut c, "E0101", at)
+    true
+}
+
+pub fn could_import(p: program, c: context.cx, module: str) -> bool needs { alloc } {
+    let known = lookup.is_library(c, module) or lookup.imports(p, c, module)
+    if known { return false }
+    var library = false
+    for x in tables.written_modules { if x == module { library = true } }
+    var count = 0
+    for i, part in p.parts {
+        if i != c.part and program.short(part.module) == module { count = count + 1 }
+    }
+    library or count == 1
+}
+
+fn bare(
+    p: program,
+    c: mut context.cx,
+    n: str,
+    head_at: span,
+    types: move vec[kinds.ty_id],
+    args: slice[tree.arg],
+    want: option[kinds.ty_id],
+    at: span,
+    marks: context.marks,
+) -> hir.ex_id needs { alloc } {
+    if context.find(c, n) is some(i) { return namespaces.call_value(p, mut c, i, head_at, at) }
+    let here = "{program.module_of(p, c.part)}"
+    // A function of the program's own may have the name too, but takes no nursery.
+    var nursery_first = false
+    if len(args) > 0 {
+        if lookup.name_of(p, c, args[0].value) is some(first) {
+            if context.find(c, first) is some(i) { nursery_first = context.is_a(c, c.body.locals[i].ty, "nursery") }
+        }
+    }
+    let own = lookup.has_fn(c, here, n) and not nursery_first
+    if n == "spawn" and not own { return context.unbuilt(mut c, "nursery", at) }
+    if n == "lock" {
+        if context.find(c, n) is none { if not lookup.has_fn(c, here, n) { return context.bad(mut c, "E0308", at) } }
+    }
+    if n == "some" and len(args) == 1 {
+        if want is some(w) { if context.is_a(c, w, "maybe") { return some_ref(p, mut c, args[0], w, at) } }
+    }
+    if len(args) == 1 and (lookup.is_number_name(n) or (not own and n == "trunc" and len(types) == 1)) {
+        return conversion(p, mut c, n, types, args[0].value, at)
+    }
+    match constructors.constructor(p, mut c, none, n, want, at) {
+        ct_bad(bad) => { return bad },
+        ct_some(found) => { return through.through(p, mut c, move found, move types, args, want, at, marks) },
+        ct_none => { },
+    }
+    namespaces.by_argument(p, mut c, n, head_at, move types, args, want, at, marks)
+}
+
+fn some_ref(p: program, c: mut context.cx, a: tree.arg, want: kinds.ty_id, at: span) -> hir.ex_id needs { alloc } {
+    let inner = context.args(c, want)[0]
+    let place = fit.expr_as(p, mut c, a.value, inner)
+    var lends_mut = false
+    let last = context.top(c)
+    if c.frames[last].lends is some(l) { lends_mut = l.mutable }
+    if a.mutable != lends_mut { context.say(mut c, "E0210", at) }
+    if a.mutable { fit.writable(mut c, place) }
+    context.add(mut c, at, want, x_some_ref(place))
+}
+
+fn conversion(p: program, c: mut context.cx, n: str, types: slice[kinds.ty_id], value: tree.expr_id, at: span) -> hir.ex_id needs { alloc } {
+    let truncating = n == "trunc"
+    let to = if truncating { types[0] } else { context.named(mut c, n, []) }
+    let float_target = facts.is_float(c.w, to)
+    var told: option[kinds.ty_id] = none
+    let literal_float = if p.parts[c.part].tree.exprs[value].kind is e_float(_) { true } else { false }
+    if operators.loose(p, c, value) and not literal_float and not float_target and not truncating { told = some(to) }
+    let e = infer.expr(p, mut c, value, told)
+    let from = context.ty_of(c, e)
+    let never = c.usual.never
+    if from != never {
+        let number = facts.is_number(c.w, from)
+        let whole_both = infer.is_whole(c, from) and infer.is_whole(c, to)
+        if not number or (truncating and not whole_both) { return context.bad(mut c, "E0110", at) }
+    }
+    if from != to and (varies(c, from) or varies(c, to)) { context.missing(mut c, "c") }
+    let read = copy c.body.exprs[e].kind
+    if read is x_float(bits) {
+        if float_target {
+            let was = context.at_of(c, e)
+            return literals.fraction(p, mut c, bits, to, was)
+        }
+    }
+    let kind = if truncating { hir.ex_kind.x_truncate(e) } else { hir.ex_kind.x_convert(e) }
+    context.add(mut c, at, to, move kind)
+}
+
+// Whether it is a number of C, whose size depends on the machine.
+fn varies(c: context.cx, t: kinds.ty_id) -> bool needs { alloc } {
+    infer.is_whole(c, t) and starts_with(context.head(c, t), "c_")
+}

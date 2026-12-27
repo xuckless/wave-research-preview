@@ -1,0 +1,438 @@
+// Blocks and bodies.
+import context
+import infer
+import facts
+import fit
+import hir
+import kinds
+import loops
+import operators
+import program
+import span
+import tree
+import world
+import names
+
+pub fn block(p: program, c: mut context.cx, id: tree.block_id, want: option[kinds.ty_id]) -> hir.block_id needs { alloc } {
+    let written = p.parts[c.part].tree.blocks[id]
+    context.push_scope(mut c)
+    var stmts: vec[hir.st] = []
+    var value: option[hir.ex_id] = none
+    var ends = false
+    // A statement that was refused may or may not end the block.
+    var unsure = false
+    let count = len(written.stmts)
+    for i, s in written.stmts {
+        if ends {
+            context.say(mut c, "E0123", p.parts[c.part].tree.stmts[s].at)
+            break
+        }
+        let last = i + 1 == count
+        let gives = match p.parts[c.part].tree.stmts[s].kind {
+            s_expr(_) | s_mut_ref(_) => true,
+            _ => false,
+        }
+        if last and gives {
+            let e = stmt_value(p, mut c, s, want)
+            ends = context.is_never(c, e)
+            value = some(e)
+            break
+        }
+        let before = len(c.w.found)
+        let st = stmt(p, mut c, s)
+        ends = match st.kind {
+            st_do(e) => context.is_never(c, e),
+            st_while(cond, _) => is_true(c, cond) and not c.left_loop,
+            _ => false,
+        }
+        if ends and len(c.w.found) > before {
+            ends = false
+            unsure = true
+        }
+        push(mut stmts, move st)
+    }
+    context.pop_scope(mut c)
+    var ty = c.usual.unit
+    if ends or unsure { ty = c.usual.never } else if value is some(v) { ty = context.ty_of(c, v) }
+    let made = hir.block(at: written.at, end: written.end, stmts: move stmts, value: value, ty: ty)
+    let added = add(mut c.body.blocks, move made)
+    if want is some(wanted) {
+        if value is none { _ = fit.fit(mut c, ty, wanted, written.end) }
+    }
+    added
+}
+
+fn is_true(c: context.cx, e: hir.ex_id) -> bool {
+    if c.body.exprs[e].kind is x_bool(x) { x } else { false }
+}
+
+// The final expression of a block or of a match arm.
+pub fn stmt_value(p: program, c: mut context.cx, s: tree.stmt_id, want: option[kinds.ty_id]) -> hir.ex_id needs { alloc } {
+    let written = p.parts[c.part].tree.stmts[s]
+    var made = match written.kind {
+        s_expr(e) => infer.expr(p, mut c, e, want),
+        s_mut_ref(place) => mut_ref(p, mut c, written.at, place, want),
+        _ => done_by(p, mut c, s),
+    }
+    settle(mut c, made, want)
+    made
+}
+
+// What the value of a block or an arm has to be, where something is wanted.
+pub fn settle(c: mut context.cx, made: hir.ex_id, want: option[kinds.ty_id]) needs { alloc } {
+    let wanted = context.opt(want) else { return }
+    let ty = context.ty_of(c, made)
+    if context.is_a(c, wanted, "unit") and not context.is_a(c, ty, "unit") and ty != c.usual.never {
+        unused(mut c, made)
+        c.body.exprs[made].ty = c.usual.never
+        _ = replace(mut c.body.exprs[made].kind, hir.ex_kind.x_bad)
+    } else if not fit.fit(mut c, ty, wanted, context.at_of(c, made)) {
+        c.body.exprs[made].ty = c.usual.never
+    }
+}
+
+fn mut_ref(p: program, c: mut context.cx, at: span, place: tree.expr_id, want: option[kinds.ty_id]) -> hir.ex_id needs { alloc } {
+    var lends_mut = false
+    if returns_lent(c) is some(l) { lends_mut = l.mutable }
+    if not lends_mut { return context.bad(mut c, "E0114", at) }
+    let made = infer.expr(p, mut c, place, want)
+    fit.writable(mut c, made)
+    let ty = context.ty_of(c, made)
+    context.add(mut c, at, ty, x_mut_ref(made))
+}
+
+// An arm holds an expression or a statement that leaves.
+fn done_by(p: program, c: mut context.cx, s: tree.stmt_id) -> hir.ex_id needs { alloc } {
+    let st = stmt(p, mut c, s)
+    if st.kind is st_do(e) { return e }
+    context.unbuilt(mut c, "statement as arm", st.at)
+}
+
+fn unused(c: mut context.cx, e: hir.ex_id) needs { alloc } {
+    context.say(mut c, "E0115", context.at_of(c, e))
+}
+
+// How this function's own result is lent. What an `access fn` yields is not its result.
+pub fn returns_lent(c: context.cx) -> option[world.lent] {
+    let last = context.top(c)
+    if c.frames[last].yields is some(_) { return none }
+    c.frames[last].lends
+}
+
+pub fn a_st(at: span, kind: move hir.st_kind) -> hir.st { hir.st(at: at, kind: move kind) }
+
+fn leave(c: mut context.cx, at: span, kind: move hir.ex_kind) -> hir.st_kind needs { alloc } {
+    let never = c.usual.never
+    let made = context.add(mut c, at, never, move kind)
+    hir.st_kind.st_do(made)
+}
+
+fn refused(c: mut context.cx, code: str, at: span) -> hir.st_kind needs { alloc } {
+    let made = context.bad(mut c, code, at)
+    hir.st_kind.st_do(made)
+}
+
+pub fn stmt(p: program, c: mut context.cx, id: tree.stmt_id) -> hir.st needs { alloc } {
+    let s = p.parts[c.part].tree.stmts[id]
+    let at = s.at
+    let kind = match s.kind {
+        s_let(mutable, name, ty, value) => let_stmt(p, mut c, mutable, name, ty, value),
+        s_destructure(mutable, path, names, value) => destructure(p, mut c, mutable, path, names, value),
+        s_assign(op, place, value) => assign(p, mut c, at, op, place, value),
+        s_defer(on_error, inner) => deferred(p, mut c, on_error, inner),
+        s_return(value) => return_stmt(p, mut c, at, value),
+        s_break => left(mut c, at, true),
+        s_continue => left(mut c, at, false),
+        s_fail(e) => fail_stmt(p, mut c, at, e),
+        s_assert(e) => {
+            let boolean = c.usual.boolean
+            let made = fit.expr_as(p, mut c, e, boolean)
+            hir.st_kind.st_assert(made)
+        },
+        s_for(across, binds, seq, body) => loops.for_stmt(p, mut c, at, across, binds, seq, body),
+        s_while(cond, body) => {
+            let last = context.top(c)
+            let open_loops = replace(mut c.frames[last].loops, [])
+            let boolean = c.usual.boolean
+            let made = fit.expr_as(p, mut c, cond, boolean)
+            _ = replace(mut c.frames[last].loops, move open_loops)
+            let run = loops.body(p, mut c, body)
+            hir.st_kind.st_while(made, run)
+        },
+        s_mut_ref(_) => refused(mut c, "E0114", at),
+        s_expr(e) => {
+            let made = infer.expr(p, mut c, e, none)
+            let ty = context.ty_of(c, made)
+            if not context.is_a(c, ty, "unit") and ty != c.usual.never { unused(mut c, made) }
+            hir.st_kind.st_do(made)
+        },
+        s_yield(_, _) => {
+            context.missing(mut c, "yield")
+            leave(mut c, at, hir.ex_kind.x_bad)
+        },
+    }
+    hir.st(at: at, kind: move kind)
+}
+
+fn let_stmt(p: program, c: mut context.cx, mutable: bool, name: tree.name, ty: option[tree.type_id], value: tree.expr_id) -> hir.st_kind needs { alloc } {
+    var made = 0
+    var declared: option[kinds.ty_id] = none
+    var out = c.usual.never
+    var e: option[hir.ex_id] = none
+    if ty is some(t) {
+        let read = infer.written_type(p, mut c, t)
+        declared = some(read)
+    }
+    let bound = match declared {
+        some(wanted) => fit.stored_as(p, mut c, value, wanted),
+        none => {
+            // Under its new name a given function still does what the old one stands for.
+            let found = infer.expr(p, mut c, value, none)
+            infer.chosen(mut c, found)
+            let got = context.ty_of(c, found)
+            fit.only(mut c, found, got)
+            found
+        },
+    }
+    let got = context.ty_of(c, bound)
+    var kept = got
+    if declared is some(wanted) { kept = wanted }
+    // What lies inside another value is named where it is. A whole variable might be meant to move, so that is written.
+    let part_of = match c.body.exprs[bound].kind {
+        x_field(_, _) | x_index(_, _) => true,
+        _ => false,
+    }
+    let embedded = not mutable and part_of and context.class(c, got) >= k_owned
+    let view = context.class(c, kept) == k_view
+    let lending = fit.lends(c, bound)
+    if lending is none {
+        if not embedded and not view { fit.own(mut c, bound, false) }
+    }
+    infer.present(mut c, bound)
+    let now = context.ty_of(c, bound)
+    if context.is_a(c, now, "unit") or context.is_a(c, now, "range") or context.is_a(c, now, "slice.two") {
+        context.say(mut c, "E0114", context.at_of(c, bound))
+    }
+    var origin = hir.origin.o_owned(mutable)
+    let shape = fit.lends(c, bound)
+    if not fit.changes_hands(c, kept) {
+        if is_changing_fn(c, kept) {
+            origin = hir.origin.o_ref(mutable)
+        } else if shape is some(m) {
+            origin = hir.origin.o_ref(m and mutable)
+        } else if view or embedded {
+            origin = hir.origin.o_ref(false)
+        }
+    }
+    let i = context.declare(mut c, program.text(p, c.part, name), name.at, kept, origin)
+    hir.st_kind.st_let(i, bound)
+}
+
+fn is_changing_fn(c: context.cx, t: kinds.ty_id) -> bool {
+    if c.w.kinds.types[t] is y_fn(f) { f.mode == m_mut } else { false }
+}
+
+fn destructure(p: program, c: mut context.cx, mutable: bool, path: tree.name, names: slice[tree.name], value: tree.expr_id) -> hir.st_kind needs { alloc } {
+    let found = infer.expr(p, mut c, value, none)
+    fit.own(mut c, found, false)
+    let of = context.peel(c, context.ty_of(c, found))
+    let fields = facts.fields(mut c.w, of)
+    var name = ""
+    if c.w.kinds.types[of] is y_named(n, _) { name = copy n }
+    if infer.is_sealed(name) {
+        context.say(mut c, "E0117", path.at)
+    } else {
+        var fits = false
+        let full = world.whole(p, c.w, program.text(p, c.part, path), c.part)
+        if full is some(written) { fits = written == name and len(name) > 0 }
+        if context.ty_of(c, found) != c.usual.never and (not fits or len(fields) != len(names)) {
+            context.say(mut c, "E0110", path.at)
+        } else {
+            var hidden = false
+            for f in fields { if infer.is_hidden_field(p, c, name, f.name) { hidden = true } }
+            if hidden { context.say(mut c, "E0127", path.at) }
+        }
+    }
+    var made: vec[i64] = []
+    for i, n in names {
+        let ty = if i < len(fields) { fields[i].ty } else { c.usual.never }
+        push(mut made, context.declare(mut c, program.text(p, c.part, n), n.at, ty, hir.origin.o_owned(mutable)))
+    }
+    hir.st_kind.st_destructure(move made, found)
+}
+
+fn assign(p: program, c: mut context.cx, at: span, op: option[tree.bin_op], place: tree.expr_id, value: tree.expr_id) -> hir.st_kind needs { alloc } {
+    if op is none {
+        if p.parts[c.part].tree.exprs[place].kind is e_name(n) {
+            if names.shown(p.parts[c.part].tree.names, n) == "_" {
+                let found = infer.expr(p, mut c, value, none)
+                if not fit.is_lent(c, found) { fit.own(mut c, found, false) }
+                infer.present(mut c, found)
+                return hir.st_kind.st_discard(found)
+            }
+        }
+    }
+    let target = infer.expr(p, mut c, place, none)
+    let ty = context.ty_of(c, target)
+    let is_local = if c.body.exprs[target].kind is x_local(_) { true } else { false }
+    if is_local and context.class(c, ty) == k_view { context.say(mut c, "E0209", at) } else { fit.writable(mut c, target) }
+    var shift = false
+    if op is some(o) { shift = o == op_shl or o == op_shr }
+    let made = if shift { infer.expr(p, mut c, value, none) } else { fit.owned_as(p, mut c, value, ty) }
+    if op is some(o) { operators.operands(mut c, o, ty, context.at_of(c, target)) }
+    hir.st_kind.st_assign(op, target, made)
+}
+
+fn deferred(p: program, c: mut context.cx, on_error: bool, inner: tree.stmt_id) -> hir.st_kind needs { alloc } {
+    let last = context.top(c)
+    let yields = c.frames[last].yields
+    c.frames[last].yields = none
+    let open_loops = replace(mut c.frames[last].loops, [])
+    let ret = replace(mut c.frames[last].ret, context.returns.r_deferred)
+    let written = p.parts[c.part].tree.stmts[inner]
+    match written.kind {
+        s_let(_, _, _, _) | s_defer(_, _) => context.say(mut c, "E0114", written.at),
+        _ => { },
+    }
+    // What it may fail with is hidden while it is checked, so a `try` inside is refused.
+    let failures = replace(mut c.frames[last].failing, [])
+    let made = stmt(p, mut c, inner)
+    c.frames[last].yields = yields
+    _ = replace(mut c.frames[last].loops, move open_loops)
+    _ = replace(mut c.frames[last].ret, move ret)
+    let own = replace(mut c.frames[last].failing, move failures)
+    for _ in own { context.say(mut c, "E0122", written.at) }
+    var kind: vec[hir.st_kind] = []
+    push(mut kind, copy made.kind)
+    hir.st_kind.st_defer(on_error, hir.st_at(at: made.at, kind: move kind))
+}
+
+fn return_stmt(p: program, c: mut context.cx, at: span, value: option[tree.expr_id]) -> hir.st_kind needs { alloc } {
+    if value is some(v) {
+        if err_call(p, c, v) is some(call_at) { return refused(mut c, "E0101", call_at) }
+    }
+    let lends = returns_lent(c)
+    let last = context.top(c)
+    var ret: option[kinds.ty_id] = none
+    var outline: option[kinds.ty_id] = none
+    match copy c.frames[last].ret {
+        r_value(t) => { ret = some(t) },
+        r_undecided(o) => { outline = o },
+        r_deferred => { return refused(mut c, "E0114", at) },
+        r_item(_) => { return leaves_items(mut c, at) },
+        r_clause => { return refused(mut c, "E0114", at) },
+    }
+    var maybe: option[kinds.ty_id] = none
+    if c.frames[last].yields is some(t) { if context.is_a(c, t, "maybe") { maybe = some(t) } }
+    var out: option[hir.ex_id] = none
+    var absent = false
+    if value is some(v) {
+        if maybe is some(t) {
+            let written = p.parts[c.part].tree.exprs[v]
+            if written.kind is e_name(n) {
+                if names.shown(p.parts[c.part].tree.names, n) == "none" {
+                    absent = true
+                    out = some(context.add(mut c, written.at, t, x_no_ref))
+                }
+            }
+        }
+    }
+    if not absent {
+        if value is some(v) {
+            var hint = outline
+            if ret is some(_) { hint = ret }
+            let made = infer.expr(p, mut c, v, hint)
+            let got = context.ty_of(c, made)
+            var wanted = got
+            if ret is some(t) { wanted = t } else { decided(mut c, got) }
+            if not fit.fit(mut c, got, wanted, context.at_of(c, made)) { c.body.exprs[made].ty = c.usual.never }
+            fit.only(mut c, made, wanted)
+            if lends is some(l) { if l.mutable { fit.lent_mut(mut c, made) } } else { fit.own(mut c, made, true) }
+            fit.leaves_by_arms(mut c, made)
+            out = some(made)
+        } else {
+            let unit = c.usual.unit
+            var wanted = unit
+            if ret is some(t) { wanted = t } else { decided(mut c, unit) }
+            _ = fit.fit(mut c, unit, wanted, at)
+        }
+    }
+    leave(mut c, at, hir.ex_kind.x_return(out))
+}
+
+// What a closure gives from here on, where its first `return` was the first to say.
+fn decided(c: mut context.cx, ty: kinds.ty_id) {
+    if ty != c.usual.never {
+        let last = context.top(c)
+        _ = replace(mut c.frames[last].ret, context.returns.r_value(ty))
+    }
+}
+
+// Where `return Err(e)` stands and no `Err` is a variable: the place of the call.
+fn err_call(p: program, c: context.cx, e: tree.expr_id) -> option[span] needs { alloc } {
+    let written = p.parts[c.part].tree.exprs[e]
+    if written.kind is e_call(f, args) {
+        if p.parts[c.part].tree.exprs[f].kind is e_name(n) {
+            if names.shown(p.parts[c.part].tree.names, n) == "Err" and len(args) == 1 {
+                if context.find(c, "Err") is none { return some(written.at) }
+            }
+        }
+    }
+    none
+}
+
+fn leaves_items(c: mut context.cx, at: span) -> hir.st_kind needs { alloc } { refused(mut c, "E0713", at) }
+
+fn left(c: mut context.cx, at: span, breaks: bool) -> hir.st_kind needs { alloc } {
+    let last = context.top(c)
+    let open = len(c.frames[last].loops)
+    if open > 0 {
+        if breaks { c.frames[last].loops[open - 1] = true }
+    } else {
+        var said = ""
+        var early = false
+        match c.frames[last].ret {
+            r_deferred => { said = "E0114" },
+            r_item(across) => {
+                if breaks { said = "E0713" } else if across != a_await_par { early = true }
+            },
+            r_value(_) | r_undecided(_) | r_clause => { said = "E0121" },
+        }
+        if early { return leave(mut c, at, hir.ex_kind.x_return(none)) }
+        if said == "E0713" { return refused(mut c, "E0713", at) }
+        if len(said) > 0 { context.say(mut c, said, at) }
+    }
+    let kind = if breaks { hir.ex_kind.x_break } else { hir.ex_kind.x_continue }
+    leave(mut c, at, move kind)
+}
+
+fn fail_stmt(p: program, c: mut context.cx, at: span, e: tree.expr_id) -> hir.st_kind needs { alloc } {
+    let last = context.top(c)
+    let failures = copy c.frames[last].failing
+    var want: option[kinds.ty_id] = none
+    if len(failures) == 1 {
+        want = some(failures[0])
+    } else if len(failures) > 1 {
+        want = some(context.named(mut c, "one_of", copy failures))
+    }
+    let made = infer.expr(p, mut c, e, want)
+    fit.own(mut c, made, true)
+    let ty = context.ty_of(c, made)
+    if context.ends_test(c) and ty != c.usual.never {
+        let error = context.hidden(mut c, "shared", at, ty, hir.origin.o_owned(false))
+        let ends = context.test_ends(mut c, error, at)
+        var stmts: vec[hir.st] = [a_st(at, hir.st_kind.st_let(error, made))]
+        append(mut stmts, copy c.body.blocks[ends].stmts)
+        _ = replace(mut c.body.blocks[ends].stmts, move stmts)
+        let never = c.usual.never
+        let whole = context.add(mut c, at, never, x_block(ends))
+        return hir.st_kind.st_do(whole)
+    }
+    // An error passed on from `catch e` may be any of several.
+    if context.is_a(c, ty, "one_of") {
+        for one in context.args(c, ty) { context.may_fail(mut c, one, at) }
+    } else {
+        context.may_fail(mut c, ty, at)
+    }
+    leave(mut c, at, hir.ex_kind.x_fail(made))
+}

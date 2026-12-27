@@ -1,0 +1,151 @@
+// Whether the arms of a `match` cover every case, and each of them one of its own.
+import context
+import hir
+import kinds
+import matches
+import program
+import span
+import tree
+
+// Says which arm covers nothing new, and whether any case is left.
+pub fn covered(p: program, c: mut context.cx, ty: kinds.ty_id, out: slice[hir.arm], arms: slice[tree.arm], at: span) needs { alloc } {
+    var rows: vec[vec[hir.pat]] = []
+    let tys: vec[kinds.ty_id] = [ty]
+    for i, arm in out {
+        for k, one in arm.patterns {
+            var only: vec[hir.pat] = []
+            push(mut only, copy one)
+            if uncovered(mut c, rows, tys, some(copy only)) is none {
+                context.say(mut c, "E0112", p.parts[c.part].tree.patterns[arms[i].patterns[k]].at)
+            }
+            push(mut rows, move only)
+        }
+    }
+    let none_given: option[vec[hir.pat]] = none
+    if uncovered(mut c, rows, tys, none_given) is some(_) { context.say(mut c, "E0111", at) }
+}
+
+type ctor = struct { pat: hir.pat, parts: vec[kinds.ty_id] }
+
+fn is_open(p: hir.pat) -> bool {
+    match p {
+        pt_any | pt_bind(_) => true,
+        pt_int(_, _) | pt_bool(_) | pt_str(_) | pt_variant(_, _, _) => false,
+    }
+}
+
+fn same_ctor(a: hir.pat, b: hir.pat) -> bool {
+    match a {
+        pt_variant(o, i, _) => if b is pt_variant(q, j, _) { o == q and i == j } else { false },
+        pt_bool(x) => if b is pt_bool(y) { x == y } else { false },
+        pt_int(s, x) => if b is pt_int(t, y) { s == t and x == y } else { false },
+        pt_str(x) => if b is pt_str(y) { x == y } else { false },
+        pt_any | pt_bind(_) => false,
+    }
+}
+
+// The row without its first pattern, with what stands inside that one in front, if it is of this kind of value.
+fn inside(kind: ctor, row: slice[hir.pat]) -> option[vec[hir.pat]] needs { alloc } {
+    var out: vec[hir.pat] = []
+    if is_open(row[0]) {
+        for _ in kind.parts { push(mut out, hir.pat.pt_any) }
+    } else {
+        if not same_ctor(kind.pat, row[0]) { return none }
+        if row[0] is pt_variant(_, _, ps) { for x in ps { push(mut out, copy x) } }
+    }
+    while len(out) < len(kind.parts) { push(mut out, hir.pat.pt_any) }
+    while len(out) > len(kind.parts) { _ = pop(mut out) }
+    for i, x in row { if i > 0 { push(mut out, copy x) } }
+    some(move out)
+}
+
+// The first type of a union that has no variants, if it has one.
+fn caseless(c: mut context.cx, t: kinds.ty_id) -> bool needs { alloc } {
+    if not context.is_a(c, t, "one_of") { return false }
+    for one in context.args(c, t) {
+        if context.is_a(c, one, "one_of") {
+            if caseless(mut c, one) { return true }
+        } else if len(matches.variants_of(mut c, one)) == 0 {
+            return true
+        }
+    }
+    false
+}
+
+fn cases(c: mut context.cx, t: kinds.ty_id) -> vec[ctor] needs { alloc } {
+    var out: vec[ctor] = []
+    if context.is_a(c, t, "bool") {
+        for x in [false, true] { push(mut out, ctor(pat: hir.pat.pt_bool(x), parts: [])) }
+        return move out
+    }
+    var every_case = matches.variants_of(mut c, t)
+    while len(every_case) > 0 {
+        let v = remove_at(mut every_case, 0)
+        push(mut out, ctor(pat: hir.pat.pt_variant(copy v.owner, v.index, []), parts: copy v.carried))
+    }
+    // A type parameter, a struct or a number in a union has no case here, so only `_` covers it.
+    if caseless(mut c, t) { push(mut out, ctor(pat: hir.pat.pt_variant("", 0, []), parts: [])) }
+    move out
+}
+
+// Whether a case is left that no row covers, and if so one row for each type that says which. With `only`, looks just
+// inside that pattern.
+fn uncovered(c: mut context.cx, rows: slice[vec[hir.pat]], tys: slice[kinds.ty_id], only: option[vec[hir.pat]]) -> option[bool] needs { alloc } {
+    if len(tys) == 0 { return if len(rows) == 0 { some(true) } else { none } }
+    let ty = context.peel(c, tys[0])
+    var every_case = cases(mut c, ty)
+    var head: option[hir.pat] = none
+    if only is some(o) {
+        if not is_open(o[0]) { head = some(copy o[0]) }
+    }
+    // Cases that no row tells apart are one case. Going into them would never end for a type that holds itself.
+    var apart = false
+    for r in rows { if not is_open(r[0]) { apart = true } }
+    if head is none { if not apart { clear(mut every_case) } }
+    // Numbers and text have no end of cases: a literal is one, and everything else is the other.
+    if head is some(h) {
+        if len(every_case) == 0 {
+            push(mut every_case, ctor(pat: copy h, parts: []))
+        } else {
+            var kept: vec[ctor] = []
+            while len(every_case) > 0 {
+                let one = remove_at(mut every_case, 0)
+                if same_ctor(one.pat, h) { push(mut kept, move one) }
+            }
+            _ = replace(mut every_case, move kept)
+        }
+    }
+    var rest: vec[kinds.ty_id] = []
+    for i, t in tys { if i > 0 { push(mut rest, t) } }
+    if len(every_case) == 0 {
+        var open: vec[vec[hir.pat]] = []
+        for r in rows {
+            if is_open(r[0]) {
+                var tail: vec[hir.pat] = []
+                for i, x in r { if i > 0 { push(mut tail, copy x) } }
+                push(mut open, move tail)
+            }
+        }
+        var tail: option[vec[hir.pat]] = none
+        if only is some(o) {
+            var cut: vec[hir.pat] = []
+            for i, x in o { if i > 0 { push(mut cut, copy x) } }
+            tail = some(move cut)
+        }
+        return uncovered(mut c, open, rest, tail)
+    }
+    for kind in every_case {
+        var kept: vec[vec[hir.pat]] = []
+        for r in rows {
+            if inside(kind, r) is some(row) { push(mut kept, copy row) }
+        }
+        var looked: option[vec[hir.pat]] = none
+        if only is some(o) { looked = inside(kind, o) }
+        var next: vec[kinds.ty_id] = []
+        for t in kind.parts { push(mut next, t) }
+        for t in rest { push(mut next, t) }
+        let found = uncovered(mut c, kept, next, looked)
+        if found is some(_) { return some(true) }
+    }
+    none
+}

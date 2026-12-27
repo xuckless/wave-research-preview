@@ -1,0 +1,198 @@
+// The check of a call's arguments against a signature.
+import constructors
+import context
+import convert
+import facts
+import fit
+import hir
+import infer
+import kinds
+import lookup
+import namespaces
+import program
+import span
+import tables
+import tree
+import world
+
+pub fn through(p: program, c: mut context.cx, found: move constructors.made, types: move vec[kinds.ty_id], args: slice[tree.arg], want: option[kinds.ty_id], at: span, marks: context.marks) -> hir.ex_id needs { alloc } {
+    through_from(p, mut c, move found, move types, args, none, want, at, marks)
+}
+
+// Checks a call against a signature. The first argument may be `known` already.
+pub fn through_from(
+    p: program,
+    c: mut context.cx,
+    found: move constructors.made,
+    types: move vec[kinds.ty_id],
+    args: slice[tree.arg],
+    known: option[hir.ex_id],
+    want: option[kinds.ty_id],
+    at: span,
+    marks: context.marks,
+) -> hir.ex_id needs { alloc } {
+    let opens = found.sig.kind == fn_access or found.sig.kind == fn_iter
+    if opens {
+        var allowed = false
+        if c.opened is some(o) { allowed = o.at == at and o.kind == found.sig.kind }
+        c.opened = none
+        if not allowed { return context.bad(mut c, "E0308", at) }
+    }
+    if len(types) > 0 and len(types) != len(found.sig.generics) { return context.bad(mut c, "E0103", at) }
+    if len(args) != len(found.sig.params) { return context.bad(mut c, "E0105", at) }
+    let is_struct = if found.make is mk_struct { true } else { false }
+    for i, a in args {
+        var label = ""
+        var labelled = false
+        if a.label is some(l) {
+            append(mut label, program.text(p, c.part, l))
+            labelled = true
+        }
+        let wrong = label != found.sig.params[i].name
+        if (is_struct and (not labelled or wrong)) or (not is_struct and labelled and wrong) {
+            return context.bad(mut c, "E0117", p.parts[c.part].tree.exprs[a.value].at)
+        }
+    }
+    if len(found.sig.generics) > 0 { return context.unbuilt(mut c, "generic call", at) }
+    if len(found.sig.failing_like) > 0 or names_given(found.sig) { return context.unbuilt(mut c, "function value", at) }
+    var done: vec[option[hir.ex_id]] = []
+    for _ in args { push(mut done, none) }
+    if known is some(e) { done[0] = some(e) }
+    // What learns its type from the other arguments waits for them.
+    for now in [namespaces.turn.t_first, namespaces.turn.t_literals, namespaces.turn.t_closures, namespaces.turn.t_empty] {
+        for i, a in args {
+            let waits = if done[i] is none { namespaces.turn_of(p, c, a.value) == now } else { false }
+            if not waits { continue }
+            var hint: option[kinds.ty_id] = none
+            let param = found.sig.params[i].ty
+            if param != c.usual.never { hint = some(param) }
+            done[i] = some(infer.expr(p, mut c, a.value, hint))
+        }
+    }
+    if found.make is mk_fn(m) {
+        if c.in_function and only_in_tests(m, found.sig.name) { context.say(mut c, "E0616", at) }
+    }
+    // Whether its package answers for the C decides what the caller needs, which is for step 3.
+    if found.sig.kind == fn_c { context.missing(mut c, "c") }
+    paused(mut c, found.sig, at, marks)
+    for n in found.sig.needed { context.need(mut c, n, at) }
+    var out: vec[hir.arg] = []
+    for i, a in args {
+        let e = slot(done, i) else { continue }
+        infer.present(mut c, e)
+        let ty = found.sig.params[i].ty
+        let mode = found.sig.params[i].mode
+        let got = context.ty_of(c, e)
+        let e_at = context.at_of(c, e)
+        if not fit.fit(mut c, got, ty, e_at) { c.body.exprs[e].ty = c.usual.never }
+        let is_fn = if c.w.kinds.types[ty] is y_fn(_) { true } else { false }
+        if is_fn { context.missing(mut c, "function value") }
+        passed(mut c, e, ty, mode, a.mutable, is_struct, found.make)
+        push(mut out, hir.arg(mode: mode, value: e))
+    }
+    if not marks.handled and len(found.sig.failing) > 0 { context.say(mut c, "E0119", at) }
+    finished(p, mut c, move found, move out, want, at, marks)
+}
+
+// `else` may stand behind a call only.
+fn slot(done: slice[option[hir.ex_id]], i: i64) -> option[hir.ex_id] { done[i] }
+
+fn names_given(sig: world.sig) -> bool needs { alloc } {
+    for n in sig.needed {
+        let like = convert.waited(n)
+        for x in sig.params { if x.name == like and len(like) > 0 { return true } }
+    }
+    false
+}
+
+fn only_in_tests(module: str, name: str) -> bool {
+    for row in tables.in_tests { if row.first == module and row.second == name { return true } }
+    false
+}
+
+fn pauses(need: str) -> bool { need == "suspend" or starts_with(need, "await ") }
+
+fn paused(c: mut context.cx, sig: world.sig, at: span, marks: context.marks) needs { alloc } {
+    var may = false
+    for n in sig.needed { if pauses(n) { may = true } }
+    match marks.wait {
+        w_no => { if may { context.say(mut c, "E0701", at) } },
+        w_inside => { if not may { context.say(mut c, "E0702", at) } },
+        w_boxed => {
+            if may { context.need(mut c, "alloc", at) } else { context.say(mut c, "E0702", at) }
+        },
+    }
+}
+
+// How the argument is passed against how the parameter takes it.
+fn passed(c: mut context.cx, e: hir.ex_id, ty: kinds.ty_id, mode: tree.mode, mutable: bool, is_struct: bool, made_as: constructors.make) needs { alloc } {
+    let at = context.at_of(c, e)
+    match mode {
+        m_mut => {
+            if mutable { fit.writable(mut c, e) } else { context.say(mut c, "E0210", at) }
+        },
+        m_read => {
+            if mutable {
+                context.say(mut c, "E0211", at)
+            } else {
+                let moves = if c.body.exprs[e].kind is x_move(_) { true } else { false }
+                if moves { context.say(mut c, "E0211", at) }
+            }
+        },
+        m_move => {
+            if mutable {
+                context.say(mut c, "E0211", at)
+                return
+            }
+            let got = context.ty_of(c, e)
+            let view = context.class(c, ty) == k_view
+            if got != c.usual.never and not view and got != ty and not fit.pointers(c, got, ty) {
+                if not context.is_a(c, ty, "one_of") { context.say(mut c, "E0110", at) }
+            }
+            let is_variant = if made_as is mk_variant(_) { true } else { false }
+            if not is_variant or not view { fit.own(mut c, e, false) }
+        },
+    }
+}
+
+fn finished(p: program, c: mut context.cx, found: move constructors.made, out: move vec[hir.arg], want: option[kinds.ty_id], at: span, marks: context.marks) -> hir.ex_id needs { alloc } {
+    let last = context.top(c)
+    let may_change = match found.make {
+        mk_fn(module) => not lookup.is_library(c, module) or shares_any(c, found.sig),
+        mk_method(_) => true,
+        mk_variant(_) | mk_struct => false,
+    }
+    let in_clause = if c.frames[0].ret is r_clause { true } else { false }
+    if may_change and in_clause {
+        for a in out {
+            if facts.holds_shared(c.w, context.ty_of(c, a.value)) {
+                context.say(mut c, "E0707", context.at_of(c, a.value))
+                break
+            }
+        }
+    }
+    var ty = found.sig.ret
+    if found.sig.lends is some(l) { if l.optional { ty = context.of(mut c, "maybe", ty) } }
+    if found.sig.kind == fn_iter { ty = context.of(mut c, "items", ty) }
+    var values: vec[hir.ex_id] = []
+    for a in out { push(mut values, a.value) }
+    let name = copy found.sig.name
+    let kind = match found.make {
+        mk_struct => hir.ex_kind.x_struct(move values),
+        mk_variant(i) => hir.ex_kind.x_variant(i, move values),
+        mk_fn(m) => hir.ex_kind.x_call(hir.call(
+            callee: hir.callee.to_fn(copy m, copy name), types: [], args: move out, failing: copy found.sig.failing,
+            wait: marks.wait, heap: false,
+        )),
+        mk_method(i) => hir.ex_kind.x_call(hir.call(
+            callee: hir.callee.to_method(copy i, copy name), types: [], args: move out, failing: copy found.sig.failing,
+            wait: marks.wait, heap: false,
+        )),
+    }
+    context.add(mut c, at, ty, move kind)
+}
+
+fn shares_any(c: context.cx, sig: world.sig) -> bool needs { alloc } {
+    for x in sig.params { if facts.holds_shared(c.w, x.ty) { return true } }
+    false
+}

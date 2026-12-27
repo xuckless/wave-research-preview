@@ -1,0 +1,399 @@
+// The typed tree of each definition in one plain form, or why it was refused, as `wave dump --typed` prints it. A
+// definition that uses what `self/` does not check yet says so in its place, with a reason that the test counts.
+import check
+import hir
+import kinds
+import load
+import span
+import tree
+import wide
+
+// Text in one line: printable ASCII as it is, and every other byte as two digits.
+pub fn escaped(text: str) -> string needs { alloc } {
+    var out = vec.with_room[u8](len(text))
+    for b in bytes(text) {
+        if b >= ' ' and b <= '~' and b != '\\' and b != '"' {
+            push(mut out, b)
+        } else {
+            push(mut out, '\\')
+            push(mut out, digit(b / 16))
+            push(mut out, digit(b % 16))
+        }
+    }
+    unwrap_or(string.from_bytes(out), "")
+}
+
+fn digit(n: u8) -> u8 { if n < 10 { '0' + n } else { 'a' + n - 10 } }
+
+type printer = struct { out: string }
+
+fn line(p: mut printer, depth: i64, text: str) needs { alloc } {
+    for _ in 0..depth { append(mut p.out, "  ") }
+    append(mut p.out, text)
+    append(mut p.out, "\n")
+}
+
+fn places(at: span) -> string needs { alloc } { "{at.start}..{at.end}" }
+
+pub fn typed(l: load.loaded) -> string needs { alloc } {
+    // A program that uses a package is not loaded yet.
+    if l.beyond { return "part unread\n" }
+    if len(l.slips) > 0 or len(l.later) > 0 or len(l.refused) > 0 { return "part before\n" }
+    var checked = check.check(l.program)
+    if not checked.declared { return "part before\n" }
+    var p = printer(out: "part bodies\n")
+    for d in checked.defs {
+        let path = l.program.parts[d.part].path
+        line(mut p, 0, "def {path} {places(d.at)}")
+        match d.outcome {
+            done_todo(why) => {
+                let said = "unbuilt {why}"
+                line(mut p, 1, said)
+            },
+            done_refused(found) => {
+                for f in found { line(mut p, 1, "error {f.code} {path} {places(f.at)}") }
+            },
+            done_tree(made) => {
+                for one in made { definition(mut p, checked.w.kinds, one) }
+            },
+        }
+    }
+    replace(mut p.out, "")
+}
+
+fn definition(p: mut printer, k: kinds, d: check.lowered) needs { alloc } {
+    match d.kind {
+        low_fn(name) => {
+            line(mut p, 1, "fn {name}")
+            locals(mut p, k, d.body)
+            clauses(mut p, k, d.body, "requires", d.pre)
+            clauses(mut p, k, d.body, "ensures", d.post)
+            clauses(mut p, k, d.body, "audit-requires", d.audit_pre)
+            clauses(mut p, k, d.body, "audit-ensures", d.audit_post)
+            line(mut p, 1, "result {d.result}")
+            for e in d.examples {
+                line(mut p, 1, "example {e.trapping}")
+                ex(mut p, k, d.body, 2, e.value)
+            }
+            if d.fallback is some(e) {
+                line(mut p, 1, "fallback")
+                ex(mut p, k, d.body, 2, e)
+            }
+            if d.block is some(b) { block(mut p, k, d.body, 1, b) }
+        },
+        low_const(name) => {
+            line(mut p, 1, "const {name}")
+            locals(mut p, k, d.body)
+            if d.fallback is some(e) { ex(mut p, k, d.body, 2, e) }
+        },
+        low_test => {
+            locals(mut p, k, d.body)
+            if d.block is some(b) { block(mut p, k, d.body, 1, b) }
+        },
+        low_invariant => {
+            line(mut p, 1, "invariant")
+            locals(mut p, k, d.body)
+            if d.fallback is some(e) { ex(mut p, k, d.body, 2, e) }
+        },
+    }
+}
+
+fn clauses(p: mut printer, k: kinds, b: hir.body, word: str, listed: slice[hir.ex_id]) needs { alloc } {
+    for e in listed {
+        line(mut p, 1, word)
+        ex(mut p, k, b, 2, e)
+    }
+}
+
+fn locals(p: mut printer, k: kinds, b: hir.body) needs { alloc } {
+    for i, l in b.locals {
+        let origin = match l.origin {
+            o_owned(may) => { if may { "owned-var" } else { "owned" } },
+            o_ref(may) => { if may { "lent-mut" } else { "lent" } },
+        }
+        let name = escaped(l.name)
+        let ty = kinds.shown(k, l.ty)
+        line(mut p, 1, "local {i} \"{name}\" {ty} {origin} {places(l.at)}")
+    }
+}
+
+fn block(p: mut printer, k: kinds, b: hir.body, depth: i64, id: hir.block_id) needs { alloc } {
+    let ty = kinds.shown(k, b.blocks[id].ty)
+    line(mut p, depth, "block {places(b.blocks[id].at)} {places(b.blocks[id].end)} {ty}")
+    for s in b.blocks[id].stmts { st(mut p, k, b, depth + 1, s) }
+    if b.blocks[id].value is some(v) {
+        line(mut p, depth + 1, "value")
+        ex(mut p, k, b, depth + 2, v)
+    }
+}
+
+fn numbers(listed: slice[i64]) -> string needs { alloc } {
+    var out = "["
+    for i, n in listed {
+        if i > 0 { append(mut out, ", ") }
+        append(mut out, "{n}")
+    }
+    append(mut out, "]")
+    out
+}
+
+fn operator(op: tree.bin_op) -> string needs { alloc } {
+    let word = match op {
+        op_or => "Or",
+        op_and => "And",
+        op_eq => "Eq",
+        op_ne => "Ne",
+        op_lt => "Lt",
+        op_le => "Le",
+        op_gt => "Gt",
+        op_ge => "Ge",
+        op_range => "Range",
+        op_add => "Add",
+        op_sub => "Sub",
+        op_add_wrap => "AddWrap",
+        op_sub_wrap => "SubWrap",
+        op_bit_or => "BitOr",
+        op_bit_xor => "BitXor",
+        op_mul => "Mul",
+        op_div => "Div",
+        op_rem => "Rem",
+        op_mul_wrap => "MulWrap",
+        op_bit_and => "BitAnd",
+        op_shl => "Shl",
+        op_shr => "Shr",
+    }
+    "{word}"
+}
+
+fn moded(mode: tree.mode) -> string needs { alloc } {
+    let word = match mode { m_read => "Read", m_mut => "Mut", m_move => "Move" }
+    "{word}"
+}
+
+fn waiting(w: hir.waiting) -> string needs { alloc } {
+    let word = match w { w_no => "No", w_inside => "Inside", w_boxed => "Boxed" }
+    "{word}"
+}
+
+fn st(p: mut printer, k: kinds, b: hir.body, depth: i64, s: hir.st) needs { alloc } {
+    let at = places(s.at)
+    match s.kind {
+        st_let(i, v) => {
+            line(mut p, depth, "let {i} {at}")
+            ex(mut p, k, b, depth + 1, v)
+        },
+        st_destructure(listed, v) => {
+            line(mut p, depth, "destructure {numbers(listed)} {at}")
+            ex(mut p, k, b, depth + 1, v)
+        },
+        st_assign(op, place, v) => {
+            var how = "="
+            if op is some(o) { how = operator(o) }
+            line(mut p, depth, "assign {how} {at}")
+            ex(mut p, k, b, depth + 1, place)
+            ex(mut p, k, b, depth + 1, v)
+        },
+        st_do(e) => {
+            line(mut p, depth, "do {at}")
+            ex(mut p, k, b, depth + 1, e)
+        },
+        st_discard(e) => {
+            line(mut p, depth, "discard {at}")
+            ex(mut p, k, b, depth + 1, e)
+        },
+        st_defer(on_error, inner) => {
+            line(mut p, depth, "defer {on_error} {at}")
+            for one in inner.kind { st(mut p, k, b, depth + 1, hir.st(at: inner.at, kind: copy one)) }
+        },
+        st_assert(e) => {
+            line(mut p, depth, "assert {at}")
+            ex(mut p, k, b, depth + 1, e)
+        },
+        st_failed(e) => {
+            line(mut p, depth, "failed {at}")
+            ex(mut p, k, b, depth + 1, e)
+        },
+        st_for(binds, seq, body) => {
+            line(mut p, depth, "for {numbers(binds)} {at}")
+            ex(mut p, k, b, depth + 1, seq)
+            block(mut p, k, b, depth + 1, body)
+        },
+        st_while(cond, body) => {
+            line(mut p, depth, "while {at}")
+            ex(mut p, k, b, depth + 1, cond)
+            block(mut p, k, b, depth + 1, body)
+        },
+        st_par(seq, item) => {
+            line(mut p, depth, "par {at}")
+            ex(mut p, k, b, depth + 1, seq)
+            ex(mut p, k, b, depth + 1, item)
+        },
+        st_await_par(seq, over, next, run) => {
+            line(mut p, depth, "await-par {numbers(over)} {next} {at}")
+            ex(mut p, k, b, depth + 1, seq)
+            ex(mut p, k, b, depth + 1, run)
+        },
+        st_yield(e) => {
+            line(mut p, depth, "yield {at}")
+            ex(mut p, k, b, depth + 1, e)
+        },
+    }
+}
+
+fn pattern(found: hir.pat) -> string needs { alloc } {
+    match found {
+        pt_any => "_",
+        pt_bind(i) => "bind {i}",
+        pt_int(below, n) => {
+            let sign = if below { "-" } else { "" }
+            "{sign}{wide.decimal(n)}"
+        },
+        pt_bool(x) => "{x}",
+        pt_str(s) => "\"{escaped(s)}\"",
+        pt_variant(of, i, parts) => {
+            var out = "{of}#{i}("
+            for n, part in parts {
+                if n > 0 { append(mut out, ", ") }
+                let inner = pattern(part)
+                append(mut out, inner)
+            }
+            append(mut out, ")")
+            out
+        },
+    }
+}
+
+// What a line says of an expression, and which expressions and blocks stand under it.
+type node = struct { head: string, inside: vec[hir.ex_id], blocks: vec[hir.block_id] }
+
+fn bare(head: move string) -> node needs { alloc } { node(head: move head, inside: [], blocks: []) }
+
+fn over(head: move string, inside: move vec[hir.ex_id]) -> node needs { alloc } {
+    node(head: move head, inside: move inside, blocks: [])
+}
+
+fn one(word: str, a: hir.ex_id) -> node needs { alloc } { over("{word}", [a]) }
+
+fn described(k: kinds, b: hir.body, kind: hir.ex_kind) -> node needs { alloc } {
+    match kind {
+        x_bad => bare("bad"),
+        x_int(below, n) => {
+            let sign = if below { "-" } else { "" }
+            bare("int {sign}{wide.decimal(n)}")
+        },
+        x_float(bits) => bare("float {bits}"),
+        x_bool(x) => bare("bool {x}"),
+        x_str(s) => bare("str \"{escaped(s)}\""),
+        x_join(parts) => over("join", copy parts),
+        x_local(i) => bare("local {i}"),
+        x_const(n) => bare("const {n}"),
+        x_fn_name(n) => bare("fn-name {n}"),
+        x_field(of, i) => over("field {i}", [of]),
+        x_index(x, y) => over("index", [x, y]),
+        x_range(x, y) => over("range", [x, y]),
+        x_call(c) => called(k, c),
+        x_struct(parts) => over("struct", copy parts),
+        x_variant(i, parts) => over("variant {i}", copy parts),
+        x_some_ref(x) => one("some-ref", x),
+        x_no_ref => bare("no-ref"),
+        x_array(parts) => over("array", copy parts),
+        x_neg(x) => one("neg", x),
+        x_not(x) => one("not", x),
+        x_bit_not(x) => one("bit-not", x),
+        x_binary(op, x, y) => over("binary {operator(op)}", [x, y]),
+        x_convert(x) => one("convert", x),
+        x_truncate(x) => one("truncate", x),
+        x_box(x) => one("box", x),
+        x_dyn(x) => one("dyn", x),
+        x_copy(x) => one("copy", x),
+        x_move(x) => one("move", x),
+        x_old(x) => one("old", x),
+        x_mut_ref(x) => one("mut-ref", x),
+        x_try(x) => one("try", x),
+        x_catch_result(x) => one("catch-result", x),
+        x_end => bare("end"),
+        x_catch_block(call, i, body) => node(head: "catch {i}", inside: [call], blocks: [body]),
+        x_block(body) => node(head: "block", inside: [], blocks: [body]),
+        x_if(cond, then, other) => {
+            var inside: vec[hir.ex_id] = [cond]
+            if other is some(e) { push(mut inside, e) }
+            node(head: "if", inside: move inside, blocks: [then])
+        },
+        x_with(binds, value, body, other) => {
+            var blocks: vec[hir.block_id] = [body]
+            if other is some(o) { push(mut blocks, o) }
+            node(head: "with {numbers(binds)}", inside: [value], blocks: move blocks)
+        },
+        x_lock(parts) => over("lock", copy parts),
+        x_match(mode, value, arms) => {
+            var inside: vec[hir.ex_id] = [value]
+            var head = "match {moded(mode)} ["
+            for n, arm in arms {
+                if n > 0 { append(mut head, "; ") }
+                for m, found in arm.patterns {
+                    if m > 0 { append(mut head, " | ") }
+                    let shown = pattern(found)
+                    append(mut head, shown)
+                }
+                push(mut inside, arm.body)
+            }
+            append(mut head, "]")
+            over(move head, move inside)
+        },
+        x_quant(every, bind, range, body) => node(head: "quant {every} {bind}", inside: [range], blocks: [body]),
+        x_nursery(name, limit, body, failing) => {
+            var inside: vec[hir.ex_id] = []
+            if limit is some(e) { push(mut inside, e) }
+            let failures = kinds.shown_all(k, failing, " ")
+            node(head: "nursery {name} fails [{failures}]", inside: move inside, blocks: [body])
+        },
+        x_spawn(of, task, wait, times) => over("spawn {of} {waiting(wait)} {times}", [task]),
+        x_closure(f) => {
+            var head = "closure ["
+            for n, c in f.captures {
+                if n > 0 { append(mut head, ", ") }
+                append(mut head, "{moded(c.mode)} {c.local}")
+            }
+            append(mut head, "] {numbers(f.params)} {f.first}..{f.end}")
+            node(head: move head, inside: [], blocks: [f.body])
+        },
+        x_return(value) => {
+            var inside: vec[hir.ex_id] = []
+            if value is some(e) { push(mut inside, e) }
+            over("return", move inside)
+        },
+        x_fail(x) => one("fail", x),
+        x_break => bare("break"),
+        x_continue => bare("continue"),
+    }
+}
+
+fn called(k: kinds, c: hir.call) -> node needs { alloc } {
+    var inside: vec[hir.ex_id] = []
+    let to = match c.callee {
+        to_fn(m, n) => "fn {m}|{n}",
+        to_method(i, n) => "method {i}|{n}",
+        to_value(f) => {
+            push(mut inside, f)
+            "value"
+        },
+    }
+    var modes = ""
+    for n, a in c.args {
+        if n > 0 { append(mut modes, " ") }
+        append(mut modes, moded(a.mode))
+        push(mut inside, a.value)
+    }
+    let types = kinds.shown_all(k, c.types, " ")
+    let failures = kinds.shown_all(k, c.failing, " ")
+    let wait = match c.wait { w_no => "no", w_inside => "inside", w_boxed => "boxed" }
+    over("call {to} [{types}] fails [{failures}] wait {wait} heap {c.heap} modes [{modes}]", move inside)
+}
+
+fn ex(p: mut printer, k: kinds, b: hir.body, depth: i64, id: hir.ex_id) needs { alloc } {
+    let n = described(k, b, b.exprs[id].kind)
+    let ty = kinds.shown(k, b.exprs[id].ty)
+    line(mut p, depth, "{n.head} : {ty} {places(b.exprs[id].at)}")
+    for x in n.inside { ex(mut p, k, b, depth + 1, x) }
+    for x in n.blocks { block(mut p, k, b, depth + 1, x) }
+}

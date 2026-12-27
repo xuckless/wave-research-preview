@@ -3,6 +3,7 @@
 //   self dump FILE…              the tokens, the tree and the layout of each, as `wave dump` prints them
 //   self names FILE…             what was collected from each program, as `wave dump --names` prints it
 //   self library FILE…           the same for `std.wave`, read by way of each program
+//   self typed FILE…             the typed tree of each definition, or why it is refused, as `wave dump --typed` does
 //   self fmt FILE                the one layout
 //   self verify FILE…            checks what each pass promises to the next one, in a `wave build --audit`
 //   self bench PASS TIMES FILE…  runs `lex`, `parse`, `fmt` or `names` over all files TIMES times, to be measured
@@ -19,11 +20,12 @@ import parse
 import span
 import term
 import tree
+import typedump
 
 // Where `std.wave` and `std/` are, from where this is run.
 const SOURCES: string = "src"
 
-const USAGE: string = "usage: self dump FILE… | self names|library FILE… | self fmt FILE | self verify FILE… | self bench lex|parse|fmt TIMES FILE…"
+const USAGE: string = "usage: self dump FILE… | self names|library|typed FILE… | self fmt FILE | self verify FILE… | self bench lex|parse|fmt TIMES FILE…"
 
 pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, io.clock, alloc } {
     let command = if len(args) > 1 { copy args[1] } else { "" }
@@ -32,10 +34,10 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, io.cl
         term.print_error(USAGE)
         return 2
     }
-    if command == "names" or command == "library" {
+    if command == "names" or command == "library" or command == "typed" {
         for i in 2..len(args) {
             term.print("== {args[i]}")
-            _ = term.write(bytes(await named(args[i], command == "library")))
+            _ = term.write(bytes(await named(args[i], command)))
         }
         return 0
     }
@@ -143,12 +145,13 @@ fn run_pass(pass: str, src: str) -> i64 needs { alloc } {
     }
 }
 
-// The same text as `wave dump --names` prints for a program.
-fn named(path: str, library: bool) -> string needs { suspend, io.fs.read, alloc } {
+// The same text as `wave dump` prints for a program.
+fn named(path: str, command: str) -> string needs { suspend, io.fs.read, alloc } {
     let std = await standard()
     if move std is some(read) {
         let l = await load.load(path, move read, SOURCES) catch _ { return "part project\n" }
-        return namedump.named(l, library)
+        if command == "typed" { return typedump.typed(l) }
+        return namedump.named(l, command == "library")
     }
     "cannot read std.wave\n"
 }

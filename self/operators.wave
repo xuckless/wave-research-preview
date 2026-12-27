@@ -1,0 +1,347 @@
+// Operators: with one operand, with two, and a chain of two comparisons.
+import literals
+import calls
+import context
+import infer
+import facts
+import fit
+import hir
+import kinds
+import program
+import span
+import tree
+
+pub fn unary(p: program, c: mut context.cx, op: tree.un_op, whole: tree.expr_id, inner: tree.expr_id, want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
+    match op {
+        u_neg => {
+            if p.parts[c.part].tree.exprs[inner].kind is e_int(n) {
+                var ty = c.usual.int
+                if want is some(w) { if infer.is_whole(c, w) { ty = w } }
+                return literals.integer(mut c, true, n, ty, at)
+            }
+            let e = infer.expr(p, mut c, inner, want)
+            let ty = context.ty_of(c, e)
+            operands(mut c, op_sub, ty, context.at_of(c, e))
+            context.add(mut c, at, ty, x_neg(e))
+        },
+        u_not => {
+            let boolean = c.usual.boolean
+            let e = fit.expr_as(p, mut c, inner, boolean)
+            context.add(mut c, at, boolean, x_not(e))
+        },
+        u_bit_not => {
+            let e = infer.expr(p, mut c, inner, want)
+            let ty = context.ty_of(c, e)
+            operands(mut c, op_bit_and, ty, context.at_of(c, e))
+            context.add(mut c, at, ty, x_bit_not(e))
+        },
+        u_try | u_catch => marked_unary(p, mut c, op == u_catch, inner, want, at),
+        u_box => {
+            var hint: option[kinds.ty_id] = none
+            if want is some(w) { if context.is_a(c, w, "box") { hint = some(context.args(c, w)[0]) } }
+            let e = infer.expr(p, mut c, inner, hint)
+            fit.own(mut c, e, false)
+            context.need(mut c, "alloc", at)
+            let ty = context.ty_of(c, e)
+            let boxed = context.of(mut c, "box", ty)
+            context.add(mut c, at, boxed, x_box(e))
+        },
+        u_copy => copied(p, mut c, inner, want, at),
+        u_move => moved(p, mut c, inner, want, at),
+        u_await => {
+            let found = calls.awaited(p, c, whole)
+            let marks = context.marks(handled: false, wait: found.wait, front: at)
+            if calls.marked(p, mut c, found.call, want, marks) is some(done) { return done }
+            context.bad(mut c, "E0702", p.parts[c.part].tree.exprs[inner].at)
+        },
+    }
+}
+
+fn marked_unary(p: program, c: mut context.cx, catching: bool, inner: tree.expr_id, want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
+    let found = calls.awaited(p, c, inner)
+    var hint: option[kinds.ty_id] = none
+    if want is some(w) {
+        if not catching { hint = some(w) } else if context.is_a(c, w, "result") { hint = some(context.args(c, w)[0]) }
+    }
+    let marks = context.marks(handled: true, wait: found.wait, front: at)
+    let e = calls.marked(p, mut c, found.call, hint, marks) else {
+        return context.bad(mut c, "E0120", p.parts[c.part].tree.exprs[inner].at)
+    }
+    if catching {
+        fit.own(mut c, e, false)
+        let error = error_of(mut c, e)
+        var ok = context.ty_of(c, e)
+        if ok == c.usual.never { ok = c.usual.unit }
+        let ty = context.named(mut c, "result", [ok, error])
+        return context.add(mut c, at, ty, x_catch_result(e))
+    }
+    let error = error_of(mut c, e)
+    let ty = context.ty_of(c, e)
+    if context.ends_test(c) and error != c.usual.never {
+        let local = context.hidden(mut c, "shared", at, error, hir.origin.o_owned(false))
+        let ends = context.test_ends(mut c, local, at)
+        let whole = context.add(mut c, at, ty, x_catch_block(e, local, ends))
+        infer.chosen(mut c, whole)
+        return whole
+    }
+    let failing = failures_of(c, e)
+    for f in failing { context.may_fail(mut c, f, at) }
+    context.add(mut c, at, ty, x_try(e))
+}
+
+// What a call or a nursery may fail with.
+pub fn failures_of(c: context.cx, e: hir.ex_id) -> vec[kinds.ty_id] needs { alloc } {
+    match c.body.exprs[e].kind {
+        x_call(made) => copy made.failing,
+        x_nursery(_, _, _, failing) => copy failing,
+        _ => [],
+    }
+}
+
+// The type a failing call fails with. Reports a call that cannot fail.
+pub fn error_of(c: mut context.cx, call: hir.ex_id) -> kinds.ty_id needs { alloc } {
+    let at = context.at_of(c, call)
+    let failing = failures_of(c, call)
+    let never = c.usual.never
+    if len(failing) > 0 {
+        // Two type parameters may stand for one error.
+        var every: vec[kinds.ty_id] = []
+        for f in failing {
+            var there = false
+            for had in every { if had == f { there = true } }
+            if not there { push(mut every, f) }
+        }
+        // Its variants are known by the name of the enum.
+        var twice = false
+        for i, a in every {
+            let name = context.head(c, a)
+            if len(name) > 0 {
+                for j in 0..i { if context.is_a(c, every[j], name) { twice = true } }
+            }
+        }
+        if twice {
+            context.say(mut c, "E0107", at)
+            return never
+        }
+        if len(every) == 1 { return every[0] }
+        return context.named(mut c, "one_of", move every)
+    }
+    let refused = if c.body.exprs[call].kind is x_bad { true } else { false }
+    if not refused { context.say(mut c, "E0120", at) }
+    never
+}
+
+fn copied(p: program, c: mut context.cx, inner: tree.expr_id, want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
+    let e = infer.expr(p, mut c, inner, want)
+    infer.present(mut c, e)
+    let ty = context.ty_of(c, e)
+    let never = c.usual.never
+    if context.is_a(c, ty, "maybe") { return context.add(mut c, at, never, x_bad) }
+    let class = context.class_in(mut c, ty)
+    var made = ty
+    if context.is_a(c, ty, "str") {
+        made = c.usual.text
+    } else if context.is_a(c, ty, "slice") {
+        made = context.named(mut c, "vec", context.args(c, ty))
+    } else if ty != never and (class == k_view or not facts.copyable(mut c.w, ty, c.generics)) {
+        return context.bad(mut c, "E0204", at)
+    }
+    let at_once = context.class(c, ty) == k_copy or context.is_a(c, ty, "blob")
+    if not at_once and ty != never { context.need(mut c, "alloc", at) }
+    context.add(mut c, at, made, x_copy(e))
+}
+
+fn moved(p: program, c: mut context.cx, inner: tree.expr_id, want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
+    let e = infer.expr(p, mut c, inner, want)
+    let never = c.usual.never
+    var local = -1
+    var part_of = false
+    var refused = false
+    match c.body.exprs[e].kind {
+        x_local(i) => { local = i },
+        x_bad => { refused = true },
+        x_field(_, _) | x_index(_, _) => { part_of = true },
+        _ => { },
+    }
+    if local >= 0 { return taken(mut c, local, e, at) }
+    if refused { return e }
+    if part_of {
+        context.say(mut c, "E0213", at)
+        return context.add(mut c, at, never, x_bad)
+    }
+    // A loop says with it that each item is given away, whoever had the list.
+    var looped = false
+    if c.opened is some(o) { looped = o.at == at and o.kind == fn_iter }
+    if looped {
+        fit.own(mut c, e, false)
+        let ty = context.ty_of(c, e)
+        return context.add(mut c, at, ty, x_move(e))
+    }
+    context.say(mut c, "E0213", at)
+    context.add(mut c, at, never, x_bad)
+}
+
+// `e` is the local `i`, which is moved.
+pub fn taken(c: mut context.cx, i: i64, e: hir.ex_id, at: span) -> hir.ex_id needs { alloc } {
+    if c.body.locals[i].origin is o_ref(_) { return context.bad(mut c, "E0213", at) }
+    let ty = context.ty_of(c, e)
+    context.add(mut c, at, ty, x_move(e))
+}
+
+// Checks that `op` works on `ty`.
+pub fn operands(c: mut context.cx, op: tree.bin_op, ty: kinds.ty_id, at: span) needs { alloc } {
+    if ty == c.usual.never { return }
+    let whole = infer.is_whole(c, ty)
+    let float = facts.is_float(c.w, ty)
+    let ok = match op {
+        op_add | op_sub | op_mul | op_div => whole or float or facts.meets(mut c.w, ty, "number", c.generics),
+        op_rem | op_add_wrap | op_sub_wrap | op_mul_wrap | op_shl | op_shr | op_range => whole,
+        op_bit_and | op_bit_or | op_bit_xor => whole or context.is_a(c, ty, "bool"),
+        op_eq | op_ne => float or facts.meets(mut c.w, ty, "eq", c.generics),
+        op_lt | op_le | op_gt | op_ge => float or facts.meets(mut c.w, ty, "order", c.generics),
+        op_and | op_or => context.is_a(c, ty, "bool"),
+    }
+    if not ok { context.say(mut c, "E0113", at) }
+}
+
+fn compares(op: tree.bin_op) -> bool {
+    match op {
+        op_eq | op_ne | op_lt | op_le | op_gt | op_ge => true,
+        _ => false,
+    }
+}
+
+// A literal has no type of its own until something asks for one.
+pub fn loose(p: program, c: context.cx, id: tree.expr_id) -> bool needs { alloc } {
+    match p.parts[c.part].tree.exprs[id].kind {
+        e_int(_) | e_float(_) | e_char(_) => true,
+        e_name(sym) => infer.spelled_name(p, c, sym) == "none",
+        e_unary(op, x) => (op == u_neg or op == u_bit_not) and loose(p, c, x),
+        e_binary(op, a, b) => {
+            if op == op_shl or op == op_shr { return loose(p, c, a) }
+            if compares(op) or op == op_and or op == op_or { return false }
+            loose(p, c, a) and loose(p, c, b)
+        },
+        _ => false,
+    }
+}
+
+pub fn binary(p: program, c: mut context.cx, op: tree.bin_op, a: tree.expr_id, b: tree.expr_id, want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
+    if op == op_and or op == op_or {
+        let boolean = c.usual.boolean
+        let x = fit.expr_as(p, mut c, a, boolean)
+        let y = fit.expr_as(p, mut c, b, boolean)
+        return joined(mut c, op, x, y, at, false)
+    }
+    let both = operands_of(p, mut c, op, a, b, want)
+    joined(mut c, op, both.x, both.y, at, true)
+}
+
+type two = copy struct { x: hir.ex_id, y: hir.ex_id }
+
+fn operands_of(p: program, c: mut context.cx, op: tree.bin_op, a: tree.expr_id, b: tree.expr_id, want: option[kinds.ty_id]) -> two needs { alloc } {
+    var hint: option[kinds.ty_id] = none
+    if not compares(op) and op != op_range {
+        if want is some(w) { if facts.is_number(c.w, w) { hint = some(w) } }
+    }
+    let shift = op == op_shl or op == op_shr
+    // The side that knows its type goes first and tells the other. How far a shift goes has nothing to tell.
+    if loose(p, c, a) and not loose(p, c, b) and not shift {
+        let y = infer.expr(p, mut c, b, hint)
+        var told: option[kinds.ty_id] = none
+        if not context.is_never(c, y) { told = some(context.ty_of(c, y)) }
+        let x = infer.expr(p, mut c, a, told)
+        return two(x: x, y: y)
+    }
+    let x = infer.expr(p, mut c, a, hint)
+    var told: option[kinds.ty_id] = none
+    if not context.is_never(c, x) and not shift { told = some(context.ty_of(c, x)) }
+    let y = infer.expr(p, mut c, b, told)
+    two(x: x, y: y)
+}
+
+// What two operands make, once both are there.
+fn joined(c: mut context.cx, op: tree.bin_op, x: hir.ex_id, y: hir.ex_id, at: span, alike: bool) -> hir.ex_id needs { alloc } {
+    let never = c.usual.never
+    let left = context.ty_of(c, x)
+    let right = context.ty_of(c, y)
+    if alike {
+        let shift = (op == op_shl or op == op_shr) and infer.is_whole(c, right)
+        if not shift and not fit.fits(c, right, left) and not fit.fits(c, left, right) {
+            context.say(mut c, "E0110", at)
+            return context.add(mut c, at, never, x_bad)
+        }
+    }
+    var ty = if left == never { right } else { left }
+    operands(mut c, op, ty, at)
+    if op == op_range { ty = context.of(mut c, "range", ty) } else if compares(op) { ty = c.usual.boolean }
+    let kind = if op == op_range { hir.ex_kind.x_range(x, y) } else { hir.ex_kind.x_binary(op, x, y) }
+    context.add(mut c, at, ty, move kind)
+}
+
+// Whether reading it a second time is the same: nothing is called, made or given away there.
+fn read_again(p: program, c: context.cx, id: tree.expr_id) -> bool {
+    match p.parts[c.part].tree.exprs[id].kind {
+        e_int(_) | e_float(_) | e_char(_) | e_name(_) => true,
+        e_field(of, _) => read_again(p, c, of),
+        _ => false,
+    }
+}
+
+fn compared_parts(c: context.cx, e: hir.ex_id) -> option[two] {
+    if c.body.exprs[e].kind is x_binary(_, l, m) { return some(two(x: l, y: m)) }
+    none
+}
+
+type held = copy struct { local: i64, mode: tree.mode, value: hir.ex_id }
+
+// `value` as the one arm of a `match` holds it, in a local that no program names.
+fn hold(c: mut context.cx, value: hir.ex_id) -> held needs { alloc } {
+    var mode = tree.mode.m_read
+    var origin = hir.origin.o_ref(false)
+    if fit.fresh(c, value) and context.class(c, context.ty_of(c, value)) != k_copy {
+        fit.own(mut c, value, false)
+        mode = m_move
+        origin = hir.origin.o_owned(false)
+    }
+    let ty = context.peel(c, context.ty_of(c, value))
+    let local = context.hidden(mut c, "shared", context.at_of(c, value), ty, origin)
+    held(local: local, mode: mode, value: value)
+}
+
+fn held_in(c: mut context.cx, h: held, body: hir.ex_id) -> hir.ex_id needs { alloc } {
+    let pats: vec[hir.pat] = [hir.pat.pt_bind(h.local)]
+    let arms: vec[hir.arm] = [hir.arm(patterns: move pats, body: body)]
+    let boolean = c.usual.boolean
+    let at = context.at_of(c, h.value)
+    context.add(mut c, at, boolean, x_match(h.mode, h.value, move arms))
+}
+
+// `a <= x < b` is `a <= x and x < b`. A variable, a constant, a number or a field of one is read again, which nothing can
+// tell from reading it once. What else stands in the middle is held, as an arm of a `match` holds it, and `a` before it.
+pub fn between(p: program, c: mut context.cx, a: tree.expr_id, first: tree.bin_op, x: tree.expr_id, second: tree.bin_op, b: tree.expr_id, at: span) -> hir.ex_id needs { alloc } {
+    let boolean = c.usual.boolean
+    let left = binary(p, mut c, first, a, x, none, at)
+    let parts = compared_parts(c, left) else { return left }
+    let low = parts.x
+    let middle = parts.y
+    if read_again(p, c, x) {
+        let right = binary(p, mut c, second, x, b, some(boolean), at)
+        let compared = context.add(mut c, at, boolean, x_binary(first, low, middle))
+        return context.add(mut c, at, boolean, x_binary(op_and, compared, right))
+    }
+    let outer = hold(mut c, low)
+    let inner = hold(mut c, middle)
+    let ty = c.body.locals[inner.local].ty
+    let again = context.add(mut c, p.parts[c.part].tree.exprs[x].at, ty, x_local(inner.local))
+    var told: option[kinds.ty_id] = none
+    if ty != c.usual.never { told = some(ty) }
+    let other = infer.expr(p, mut c, b, told)
+    let right = joined(mut c, second, again, other, at, true)
+    let read_low = context.add(mut c, at, c.body.locals[outer.local].ty, x_local(outer.local))
+    let read_middle = context.add(mut c, at, ty, x_local(inner.local))
+    let compared = context.add(mut c, at, boolean, x_binary(first, read_low, read_middle))
+    let both = context.add(mut c, at, boolean, x_binary(op_and, compared, right))
+    let wrapped = held_in(mut c, inner, both)
+    held_in(mut c, outer, wrapped)
+}
