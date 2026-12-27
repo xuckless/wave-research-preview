@@ -25,7 +25,7 @@ pub fn main() needs { suspend, ffi, io.term, alloc, par } {
     let channel(give, take) = channel.new[i64](1)
     await nursery n {
         spawn(n, fn[move g, move take] { await owner(move g, move take) })
-        for i in 0..2 { await channel.send(give, i) catch _ {} }
+        for i in 0..2 { await channel.send(give, i) catch _ { } }
         _ = move give
     }
 }
