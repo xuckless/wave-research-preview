@@ -81,7 +81,7 @@ pub fn since(p: parser, from: span) -> span
     span(line: from.line, col: from.col, start: from.start, end: max(last, from.end))
 }
 
-fn fits(p: parser) fails diag needs { alloc } { if p.deep + p.tall > diag.DEEP { fail diag.too_deep(at(p)) } }
+pub fn fits(p: parser) fails diag needs { alloc } { if p.deep + p.tall > diag.DEEP { fail diag.too_deep(at(p)) } }
 
 // Before reading something that is `more` levels further in than what it is read for. `leave` takes what this gives.
 pub fn enter(p: mut parser, more: i64) -> i64 fails diag needs { alloc } {

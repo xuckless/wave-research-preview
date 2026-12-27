@@ -300,9 +300,15 @@ fn postfix(p: mut cursor.parser) -> tree.expr_id fails diag needs { alloc } {
         let kind = if opt(mut p, ".") {
             tree.expr_kind.e_field(e, try name(mut p))
         } else if opt(mut p, "[") {
-            e_index(e, try list(mut p, "]", bracket))
+            try descend(mut p)
+            let inside = try list(mut p, "]", bracket)
+            p.deep -= 1
+            e_index(e, move inside)
         } else if opt(mut p, "(") {
-            e_call(e, try list(mut p, ")", argument))
+            try descend(mut p)
+            let inside = try list(mut p, ")", argument)
+            p.deep -= 1
+            e_call(e, move inside)
         } else if name_is(p, 0, "as") and kind_at(p, 1) == t_name {
             let word = at(p)
             p.i += 1
@@ -316,6 +322,13 @@ fn postfix(p: mut cursor.parser) -> tree.expr_id fails diag needs { alloc } {
         e = node(mut p, from, move kind)
     }
     e
+}
+
+// What stands in brackets behind a value is a level further in. `grown` counts it into the height of the whole, but only on
+// the way back, and by then any number of them would have filled the stack.
+fn descend(p: mut cursor.parser) fails diag needs { alloc } {
+    p.deep += 1
+    try fits(p)
 }
 
 fn bracket(p: mut cursor.parser) -> tree.bracket fails diag needs { alloc } {
