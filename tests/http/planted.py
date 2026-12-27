@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A mistake put into what reads the bytes of strangers, in a copy of the library: whoever's bytes run into it hears a `500` or is
+"""A mistake put into what reads the bytes of strangers, of HTTP and of WebSocket frames, in a copy of the library: whoever's bytes run into it hears a `500` or is
 closed, and all others go on.
 
     python3 tests/http/planted.py    after `cargo build`
@@ -14,22 +14,35 @@ import alarm, cache
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
 PATIENCE = 30
 # The modules of the library that are copied, and what the copies are called.
-COPIES = {"http": "web"}
+COPIES = {"http": "web", "websocket": "socks"}
 # What is put in front of a line of one of them.
-PLANTS = [("http", "    let colon = try colon_in(line)\n    let at = len(r.raw)\n", "    assert line[0] != 'Z'\n")]
+PLANTS = [
+    ("http", "    let colon = try colon_in(line)\n    let at = len(r.raw)\n", "    assert line[0] != 'Z'\n"),
+    ("websocket", "    s.at += head + size\n", "    assert size == 0 or payload[0] != 'Z'\n"),
+]
 MAIN = """import net
+import socks
 import term
 import web
 
 fn page(m: web.message, _s: i64) -> web.reply needs { alloc } {
     assert web.path(m.head) != "/trap"
-    web.text(200, web.path(m.head))
+    if web.path(m.head) == "/chat" { socks.accept(m.head) } else { web.text(200, web.path(m.head)) }
+}
+
+fn echo(ask: mut fn(vec[socks.message]) -> option[socks.message] needs { suspend, alloc }, _s: i64) -> vec[socks.message] needs { suspend, alloc } {
+    var out: vec[socks.message] = []
+    while true {
+        let m = match await ask(out) { some(m) => m, none => break }
+        out = [move m]
+    }
+    []
 }
 
 pub fn main() needs { suspend, par, io, alloc } {
     let l = await net.listen("127.0.0.1:0") catch _ { return }
     term.print("{net.port(l)}")
-    await web.serve(move l, web.server_defaults(), 0, page) catch _ { }
+    await socks.serve(move l, web.server_defaults(), socks.defaults(), 0, page, echo) catch _ { }
 }
 """
 
@@ -48,6 +61,46 @@ ROWS = [
 ]
 
 
+def framed(words, mask=b"\x07\x63\xc8\x01"):
+    """A frame of text as a client sends it, shorter than 126 bytes."""
+    return bytes([0x81, 0x80 | len(words)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(words))
+
+
+def echoed(words):
+    return bytes([0x81, len(words)]) + words
+
+
+# The close frame with 1011, which says that the server made a mistake.
+BROKE = b"\x88\x02\x03\xf3"
+# What a client of a WebSocket sends at once, and all that it then hears.
+FRAMES = [
+    ("a message that the reader of frames trips over", framed(b"Zap"), BROKE),
+    ("behind a message that came with it", framed(b"hi") + framed(b"Zap"), echoed(b"hi") + BROKE),
+]
+
+
+def switched(port):
+    c = dial(port)
+    c.sendall(asked("/chat", fields="Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"))
+    got = b""
+    while not got.endswith(b"\r\n\r\n"):
+        more = c.recv(1)
+        assert more, got
+        got += more
+    assert got.startswith(b"HTTP/1.1 101"), got
+    return c
+
+
+def reads(c, n):
+    got = b""
+    while len(got) < n:
+        more = c.recv(n - len(got))
+        if not more:
+            break
+        got += more
+    return got
+
+
 def copies(folder):
     for module, name in COPIES.items():
         with open(os.path.join(ROOT, "src", "std", module + ".wave")) as f:
@@ -59,6 +112,9 @@ def copies(folder):
         for other, renamed in COPIES.items():
             text = re.sub(rf"^import {other}$", f"import {renamed}", text, flags=re.M)
             text = re.sub(rf"\b{other}\.(?=[a-z_])", f"{renamed}.", text)
+        # A type of the library that another module is in the name of needs no module in front, and one of a copy does.
+        if module != "http":
+            text = re.sub(r"(?<![\w.])http_err\b", "web.http_err", text)
         with open(os.path.join(folder, name + ".wave"), "w") as f:
             f.write(text)
     with open(os.path.join(folder, "main.wave"), "w") as f:
@@ -115,15 +171,32 @@ def main():
                 if heard != statuses or not got.endswith(end):
                     wrong.append(f"{name}: heard {got!r}")
                 goes_on(name)
+            talking = switched(port)
+
+            def talks_on(after):
+                talking.sendall(framed(b"still"))
+                if reads(talking, 7) != echoed(b"still"):
+                    wrong.append(f"{after}: the one beside it was not echoed")
+
+            talks_on("at the start")
+            for name, sent, expected in FRAMES:
+                with switched(port) as c:
+                    c.sendall(sent)
+                    got = reads(c, len(expected))
+                if got != expected:
+                    wrong.append(f"{name}: heard {got!r}")
+                talks_on(name)
+                goes_on(name)
+            talking.close()
             bystander.close()
             errors.seek(0)
             traps = errors.read().count("trap:")
-            if server.poll() is not None or traps != len(ROWS):
-                wrong.append(f"the server ended with {server.poll()}, after {traps} traps for {len(ROWS)} rows")
+            if server.poll() is not None or traps != len(ROWS + FRAMES):
+                wrong.append(f"the server ended with {server.poll()}, after {traps} traps for {len(ROWS + FRAMES)} rows")
         finally:
             server.kill()
             server.wait()
-    print(f"{len(ROWS)} rows, {len(wrong)} wrong")
+    print(f"{len(ROWS + FRAMES)} rows, {len(wrong)} wrong")
     for line in wrong:
         print(" ", line)
     sys.exit(bool(wrong))

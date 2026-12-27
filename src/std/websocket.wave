@@ -208,29 +208,41 @@ pub fn give(s: mut socket, part: slice[u8]) needs { alloc }
 pub fn next(s: mut socket) -> step fails ws_err needs { io.rand, alloc }
     changes s
 {
+    try step_by(mut s, drawn)
+}
+
+// Four bytes under which a client hides what it sends.
+fn drawn() -> vec[u8] needs { io.rand, alloc } { rand.secret_bytes(4) }
+
+// A server hides nothing, so what gets this in the place of `drawn` needs no chance.
+fn unmasked() -> vec[u8] needs { alloc } { [] }
+
+fn step_by(s: mut socket, draw: fn() -> vec[u8] needs { io.rand, alloc }) -> step fails ws_err needs { draw, alloc }
+    changes s
+{
     match s.stage {
         failed(e) => { fail e },
         ended => { return closed },
         asking | answering | talking | closing => { },
     }
-    match catch advance(mut s) {
+    match catch advance(mut s, draw) {
         ok(found) => found,
         err(e) => {
-            if s.stage == talking { put_close(mut s, code_of(e), "") }
+            if s.stage == talking { put_close(mut s, code_of(e), "", draw) }
             s.stage = failed(e)
             fail e
         },
     }
 }
 
-fn advance(s: mut socket) -> step fails ws_err needs { io.rand, alloc } {
+fn advance(s: mut socket, draw: fn() -> vec[u8] needs { io.rand, alloc }) -> step fails ws_err needs { draw, alloc } {
     match s.stage {
         asking => { return try asked(mut s) },
         answering => { return try answered(mut s) },
         talking | closing | ended | failed(_) => { },
     }
     while true {
-        let found = try frame(mut s)
+        let found = try frame(mut s, draw)
         match found { some(step) => { return step }, none => { } }
     }
 }
@@ -296,7 +308,7 @@ fn begun(s: mut socket) -> step needs { alloc } {
 }
 
 // One frame, if it is there as a whole, and what it tells. None where nothing is to be told and another may follow.
-fn frame(s: mut socket) -> option[step] fails ws_err needs { io.rand, alloc } {
+fn frame(s: mut socket, draw: fn() -> vec[u8] needs { io.rand, alloc }) -> option[step] fails ws_err needs { draw, alloc } {
     let have = len(s.src) - s.at
     if have < 2 { return try wanting(s) }
     let first = s.src[s.at]
@@ -339,7 +351,7 @@ fn frame(s: mut socket) -> option[step] fails ws_err needs { io.rand, alloc } {
     var payload = copy s.src[s.at + head..s.at + head + size]
     if masked { for i in 0..size { payload[i] ^= mask[i % 4] } }
     s.at += head + size
-    if control { return try control_frame(mut s, op, move payload) }
+    if control { return try control_frame(mut s, op, move payload, draw) }
     if op != 0 { s.kind = op }
     append(mut s.parts, payload)
     if s.kind == TEXT { try check_text(mut s, fin) }
@@ -359,10 +371,10 @@ fn wanting(s: socket) -> option[step] fails ws_err needs {} {
     some(more)
 }
 
-fn control_frame(s: mut socket, op: u8, payload: move vec[u8]) -> option[step] fails ws_err needs { io.rand, alloc } {
+fn control_frame(s: mut socket, op: u8, payload: move vec[u8], draw: fn() -> vec[u8] needs { io.rand, alloc }) -> option[step] fails ws_err needs { draw, alloc } {
     if op == PING {
         if s.stage != talking { return none }
-        put_frame(mut s, PONG, payload)
+        put_frame(mut s, PONG, payload, draw)
         return some(pinged)
     }
     if op == PONG { return some(ponged) }
@@ -375,7 +387,7 @@ fn control_frame(s: mut socket, op: u8, payload: move vec[u8]) -> option[step] f
     }
     s.code = code
     // The answer to it says the same.
-    if s.stage == talking { put_close(mut s, code, "") }
+    if s.stage == talking { put_close(mut s, code, "", draw) }
     s.stage = ended
     some(closed)
 }
@@ -437,7 +449,7 @@ pub fn sent(s: mut socket) needs {}
     clear(mut s.out)
 }
 
-fn put_frame(s: mut socket, op: u8, payload: slice[u8]) needs { io.rand, alloc } {
+fn put_frame(s: mut socket, op: u8, payload: slice[u8], draw: fn() -> vec[u8] needs { io.rand, alloc }) needs { draw, alloc } {
     let size = len(payload)
     let masks: u8 = if s.side == client { 0x80 } else { 0 }
     push(mut s.out, 0x80 | op)
@@ -455,29 +467,35 @@ fn put_frame(s: mut socket, op: u8, payload: slice[u8]) needs { io.rand, alloc }
         append(mut s.out, payload)
         return
     }
-    let mask = rand.secret_bytes(4)
+    let mask = draw()
     append(mut s.out, mask)
     for i in 0..size { push(mut s.out, payload[i] ^ mask[i % 4]) }
 }
 
-fn put_close(s: mut socket, code: i64, reason: str) needs { io.rand, alloc } {
+fn put_close(s: mut socket, code: i64, reason: str, draw: fn() -> vec[u8] needs { io.rand, alloc }) needs { draw, alloc } {
     var payload: vec[u8] = []
     if code != 1005 {
         push(mut payload, trunc[u8](code >> 8))
         push(mut payload, trunc[u8](code))
         append(mut payload, bytes(reason))
     }
-    put_frame(mut s, CLOSE, payload)
+    put_frame(mut s, CLOSE, payload, draw)
 }
 
 // Writes what the other side is to get, in one frame.
 pub fn send(s: mut socket, m: message) fails ws_err needs { io.rand, alloc }
     changes s
 {
+    try say(mut s, m, drawn)
+}
+
+fn say(s: mut socket, m: message, draw: fn() -> vec[u8] needs { io.rand, alloc }) fails ws_err needs { draw, alloc }
+    changes s
+{
     if s.stage != talking { fail closed }
     match m {
-        text(words) => put_frame(mut s, TEXT, bytes(words)),
-        data(part) => put_frame(mut s, BINARY, part),
+        text(words) => put_frame(mut s, TEXT, bytes(words), draw),
+        data(part) => put_frame(mut s, BINARY, part, draw),
     }
 }
 
@@ -486,7 +504,7 @@ pub fn send_ping(s: mut socket) fails ws_err needs { io.rand, alloc }
     changes s
 {
     if s.stage != talking { fail closed }
-    put_frame(mut s, PING, [])
+    put_frame(mut s, PING, [], drawn)
 }
 
 // Says that nothing more comes. What the other side still sends is passed over until it answers with its own close frame. A code
@@ -495,8 +513,14 @@ pub fn close(s: mut socket, code: i64, reason: str) needs { io.rand, alloc }
     requires is_code(code) and len(reason) <= 123
     changes s
 {
+    say_close(mut s, code, reason, drawn)
+}
+
+fn say_close(s: mut socket, code: i64, reason: str, draw: fn() -> vec[u8] needs { io.rand, alloc }) needs { draw, alloc }
+    changes s
+{
     if s.stage != talking { return }
-    put_close(mut s, code, reason)
+    put_close(mut s, code, reason, draw)
     s.stage = closing
 }
 
@@ -519,14 +543,14 @@ pub fn close(s: mut socket, code: i64, reason: str) needs { io.rand, alloc }
 // `http.serve`, where `answer` may give a connection to `talk` by the reply that `accept` makes of a request. That is where it says
 // who may connect.
 //
-// Each such connection has a place among the sessions, and an isolate, in which `talk` runs: a mistake there, or too much memory or
-// time, closes that one connection with 1011. The times are those of `http`: a connection that rests is asked after `idle` by a
+// Each such connection has a place among the sessions, and an isolate, in which the frames are read and `talk` runs, while the
+// connection stays outside: a mistake there, or too much memory or time, closes that one connection with 1011. The times are those of `http`: a connection that rests is asked after `idle` by a
 // ping and after as long again closed, a message that has begun has `body` to come whole, what is sent has `reply`, and after a close
 // frame the other side has `goodbye`. Those who are talking when the program is asked to end have the time of grace and hear 1001.
 pub fn serve[s: isolate.value](
     l: move net.listener, most: http.server_limits, sockets: limits, settings: s, answer: fnptr(http.message, s) -> http.reply needs { suspend, io, par, alloc },
     talk: fnptr(mut fn(vec[message]) -> option[message] needs { suspend, alloc }, s) -> vec[message] needs { suspend, io, par, alloc },
-) fails net_err needs { suspend, await answer, await talk, par, io.net.listen, io.clock, io.proc, io.rand, alloc }
+) fails net_err needs { suspend, await answer, await talk, par, io.net.listen, io.clock, io.proc, alloc }
     requires most.sessions > 0 and most.cores > 0
 {
     let http.front(door, house) = http.new_house(most)
@@ -545,126 +569,188 @@ pub fn serve[s: isolate.value](
     } catch e { fail move e }
 }
 
-// What one session has besides its connection.
-type talking = struct { socket: socket, asked_after: bool }
+// What the work of a session says to its caller: frames for the client, perhaps none, and what comes then. `nth` counts the
+// messages that have come.
+type word = struct { out: vec[u8], then: then, nth: i64 }
+
+// What the bytes that are waited for are part of: none is under way, or a message, or the answer to a close frame.
+type wait = copy enum { resting, message_under_way, goodbye } derives eq
+
+type then = copy enum {
+    // The next bytes, for that.
+    wants(wait),
+    // Nothing is wanted: what goes out is the whole of it, or ends with a close frame.
+    all_sent,
+    closed_by_us,
+} derives eq
+
+// What came of a wait.
+type arrived = enum { came(vec[u8]), quiet }
+
+// How far what goes to the client has come: whole frames, a part of one, or the close frame.
+type sending = copy enum { between, part_way, close_sent } derives eq
+
+// What the caller of a session knows of it, beside its connection.
+type serving = struct { wait: option[wait], nth: i64, since: i64, sending: sending }
+
+// What the work of a session has besides what `talk` keeps.
+type talking = struct { socket: socket, asked_after: bool, got: i64 }
 
 // A session on a connection that has switched, with `wire` between them, and what the client sent behind its request. `serve` calls
 // this for each, and leaves the closing of the connection to whoever opened it.
 pub fn attend[s: isolate.value](
     l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, rest: slice[u8], most: http.server_limits, sockets: limits, settings: s,
     talk: fnptr(mut fn(vec[message]) -> option[message] needs { suspend, alloc }, s) -> vec[message] needs { suspend, io, par, alloc },
-) needs { suspend, await talk, wire, io.clock, io.rand, alloc }
+) needs { suspend, await talk, wire, io.clock, alloc }
     changes l, wire
 {
-    var t = talking(socket: new_open(server, sockets, rest), asked_after: false)
-    // Where the time of grace is over, this is all that it hears.
-    defer await leave(mut l, mut wire, mut t, most, 1001)
-    match catch await isolate.run(most.memory, most.work, session, isolate.outside(fn[mut l, mut wire, mut t](out: vec[message]) {
-        await turn(mut l, mut wire, mut t, most, out)
-    }), settings, talk) {
-        ok(last) => {
-            for m in last { send(mut t.socket, m) catch _ { } }
-            await leave(mut l, mut wire, mut t, most, 1000)
-        },
-        err(_) => await leave(mut l, mut wire, mut t, most, 1011),
+    var t = serving(wait: none, nth: 0, since: clock.now(), sending: between)
+    // What the client hears if nobody has said otherwise: that the server goes, where the time of grace is over.
+    var code = 1001
+    defer await part_ways(mut l, mut wire, t.sending, most, code)
+    match catch await isolate.run(most.memory, most.work, session, isolate.outside(fn[mut l, mut wire, mut t](w: word) {
+        await pass_on(mut l, mut wire, mut t, most, w)
+    }), sockets, rest, settings, talk) {
+        ok(_) => { code = 1000 },
+        err(_) => { code = 1011 },
     }
 }
 
-// The work of one session.
+// The work of one session: the frames of the client are read here, and `talk` runs here.
 fn session[s: isolate.value](
-    ask: mut fn(vec[message]) -> option[message] needs { suspend, alloc }, settings: s,
+    ask: mut fn(word) -> option[arrived] needs { suspend, alloc }, sockets: limits, rest: slice[u8], settings: s,
     talk: fnptr(mut fn(vec[message]) -> option[message] needs { suspend, alloc }, s) -> vec[message] needs { suspend, io, par, alloc },
-) -> vec[message] needs { suspend, await talk, alloc } {
-    await box talk(mut ask, settings)
+) needs { suspend, await talk, alloc } {
+    var t = talking(socket: new_open(server, sockets, rest), asked_after: false, got: 0)
+    let last = await box talk(fn[mut ask, mut t](out: vec[message]) { await turn(mut ask, mut t, out) }, settings)
+    for m in last { say(mut t.socket, m, unmasked) catch _ { } }
+    await leave(mut ask, mut t, 1000)
 }
 
-fn flush(l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, t: mut talking, most: http.server_limits) -> bool needs { suspend, wire, io.clock, alloc } {
-    if len(written(t.socket)) == 0 { return true }
+// Sends what was written, with what the caller has to know of it. False once the session is over.
+fn flush(ask: mut fn(word) -> option[arrived] needs { suspend, alloc }, t: mut talking, then: then) -> bool needs { suspend, alloc } {
+    if len(written(t.socket)) == 0 and then == all_sent { return true }
     let out = copy written(t.socket)
     sent(mut t.socket)
-    await nursery n within most.reply { try await http.transmit(mut l, mut wire, move out) } catch _ { return false }
-    true
+    is_some(await ask(word(out: move out, then: then, nth: t.got)))
 }
 
-// Waits for more bytes. False where none will come in time.
-fn fill(l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, t: mut talking, longest: clock.duration) -> bool needs { suspend, wire, io.clock, alloc } {
-    await nursery n within longest {
-        let part = try await http.receive(mut l, mut wire)
-        give(mut t.socket, part)
-    } catch _ { return false }
-    true
-}
-
-// What has come: a message, nothing with no message under way, or the end.
-type heard = enum { message(message), rests, gone }
-
-// Goes on until there is a message, or nothing is under way. It waits only for the rest of a message that has begun.
-fn hear(l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, t: mut talking, most: http.server_limits) -> heard
-    needs { suspend, wire, io.clock, io.rand, alloc }
-{
-    while true {
-        match catch next(mut t.socket) {
-            ok(more) => {
-                if is_between(t.socket) { return rests }
-                if not await fill(mut l, mut wire, mut t, most.body) {
-                    // Too slow for a message that it began.
-                    close(mut t.socket, 1008, "")
-                    return gone
-                }
+// Sends what was written and waits for more bytes. True where some came, false where none came in time, none once the session
+// is over.
+fn fill(ask: mut fn(word) -> option[arrived] needs { suspend, alloc }, t: mut talking, wanted: wait) -> option[bool] needs { suspend, alloc } {
+    let out = copy written(t.socket)
+    sent(mut t.socket)
+    match await ask(word(out: move out, then: wants(wanted), nth: t.got)) {
+        some(found) => match move found {
+            came(part) => {
+                give(mut t.socket, part)
+                some(true)
             },
-            ok(got) => { return message(take(mut t.socket)) },
-            ok(open) => { },
-            ok(pinged) => if not await flush(mut l, mut wire, mut t, most) { return gone },
-            ok(ponged) => { t.asked_after = false },
-            ok(closed) => { return gone },
-            err(_) => { return gone },
-        }
+            quiet => some(false),
+        },
+        none => none,
     }
 }
 
 // Sends what `out` says, and gives the next message. None once the connection is over.
-fn turn(l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, t: mut talking, most: http.server_limits, out: slice[message]) -> option[message]
-    needs { suspend, wire, io.clock, io.rand, alloc }
+fn turn(ask: mut fn(word) -> option[arrived] needs { suspend, alloc }, t: mut talking, out: slice[message]) -> option[message]
+    needs { suspend, alloc }
 {
-    for m in out { send(mut t.socket, m) catch _ { return none } }
-    if not await flush(mut l, mut wire, mut t, most) { return none }
+    for m in out { say(mut t.socket, m, unmasked) catch _ { return none } }
+    // Where more is here already, what is to be sent does not wait for the reading of that.
+    if not is_between(t.socket) and not await flush(mut ask, mut t, all_sent) { return none }
     while true {
-        match await hear(mut l, mut wire, mut t, most) {
-            heard.message(m) => { return some(move m) },
-            gone => { return none },
-            rests => if not await fill(mut l, mut wire, mut t, most.idle) {
-                if t.asked_after {
-                    close(mut t.socket, 1001, "")
-                    return none
+        match catch step_by(mut t.socket, unmasked) {
+            ok(more) => {
+                let wanted: wait = if is_between(t.socket) { resting } else { message_under_way }
+                match await fill(mut ask, mut t, wanted) {
+                    some(true) => { },
+                    some(false) => {
+                        // Too slow for a message that it began, or silent also after a ping.
+                        if wanted == message_under_way or t.asked_after {
+                            say_close(mut t.socket, if wanted == resting { 1001 } else { 1008 }, "", unmasked)
+                            break
+                        }
+                        t.asked_after = true
+                        put_frame(mut t.socket, PING, [], unmasked)
+                    },
+                    none => { return none },
                 }
-                t.asked_after = true
-                send_ping(mut t.socket) catch _ { return none }
-                if not await flush(mut l, mut wire, mut t, most) { return none }
             },
+            ok(got) => {
+                t.got += 1
+                if not await flush(mut ask, mut t, all_sent) { return none }
+                return some(take(mut t.socket))
+            },
+            ok(ponged) => { t.asked_after = false },
+            // A pong goes with what is sent next.
+            ok(open) | ok(pinged) => { },
+            ok(closed) | err(_) => break,
         }
+    }
+    // Whoever talks may take its time, and the close frame does not wait for that.
+    _ = await flush(mut ask, mut t, closed_by_us)
+    none
+}
+
+// Closes, if that is not done: says why, and waits for the close frame of the other side.
+fn leave(ask: mut fn(word) -> option[arrived] needs { suspend, alloc }, t: mut talking, code: i64) needs { suspend, alloc } {
+    say_close(mut t.socket, code, "", unmasked)
+    while not is_over(t.socket) {
+        match catch step_by(mut t.socket, unmasked) {
+            ok(more) => if await fill(mut ask, mut t, goodbye) != some(true) { break },
+            ok(open) | ok(got) | ok(pinged) | ok(ponged) | ok(closed) => { },
+            err(_) => break,
+        }
+    }
+    // The answer to the close frame of the other side.
+    _ = await flush(mut ask, mut t, closed_by_us)
+}
+
+// What the caller of a session does with what it says: sends it, and then gives what comes next. None once the session is over.
+fn pass_on(l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, t: mut serving, most: http.server_limits, w: word) -> option[arrived]
+    needs { suspend, wire, io.clock, alloc }
+{
+    if len(w.out) > 0 {
+        t.sending = part_way
+        await nursery n within most.reply { try await http.transmit(mut l, mut wire, copy w.out) } catch _ { return none }
+        t.sending = between
+    }
+    match w.then {
+        wants(wanted) => {
+            if wanted == goodbye { t.sending = close_sent }
+            // A connection that rests has `idle` from the last that was heard. The others have their time as a whole.
+            if wanted == resting or t.wait != some(wanted) or t.nth != w.nth { t.since = clock.now() }
+            t.wait = some(wanted)
+            t.nth = w.nth
+            let longest = match wanted { resting => most.idle, message_under_way => most.body, goodbye => most.goodbye }
+            match catch await nursery n within clock.left(longest, t.since) { try await http.receive(mut l, mut wire) } {
+                ok(part) => some(came(move part)),
+                err(timed_out) => some(quiet),
+                err(_) => none,
+            }
+        },
+        all_sent => some(quiet),
+        closed_by_us => {
+            t.sending = close_sent
+            some(quiet)
+        },
     }
 }
 
-// Closes, if that is not done: says why, waits for the close frame of the other side, and then for the connection to end.
-fn leave(l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, t: mut talking, most: http.server_limits, code: i64)
-    needs { suspend, wire, io.clock, io.rand, alloc }
+// Closes the connection, with a close frame of its own where the work has sent none, as after a trap.
+fn part_ways(l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, sending: sending, most: http.server_limits, code: i64)
+    needs { suspend, wire, io.clock, alloc }
 {
-    close(mut t.socket, code, "")
-    if not await flush(mut l, mut wire, mut t, most) { return }
-    await nursery n within most.goodbye {
-        while not is_over(t.socket) {
-            match catch next(mut t.socket) {
-                ok(more) => {
-                    let part = try await http.receive(mut l, mut wire)
-                    give(mut t.socket, part)
-                },
-                ok(open) | ok(got) | ok(pinged) | ok(ponged) | ok(closed) => { },
-                err(_) => break,
-            }
-        }
-    } catch _ { }
-    // The answer to the close frame of the other side.
-    if not await flush(mut l, mut wire, mut t, most) { return }
+    match sending {
+        between => {
+            let frame: vec[u8] = [0x80 | CLOSE, 2, trunc[u8](code >> 8), trunc[u8](code)]
+            await nursery n within most.reply { try await http.transmit(mut l, mut wire, move frame) } catch _ { return }
+        },
+        // Nothing may follow a part.
+        part_way => { return },
+        close_sent => { },
+    }
     await http.let_go(mut l, mut wire, most.goodbye)
 }
 
