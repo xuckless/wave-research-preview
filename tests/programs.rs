@@ -2228,6 +2228,13 @@ fn tls_and_websockets_use_several_cores() {
     assert!(ok, "{text}");
 }
 
+/// Messages cut anywhere and with bytes changed, at running servers for HTTP, TLS and WebSockets.
+#[test]
+fn broken_messages_cost_their_own_connection() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/https/broken.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
 /// A server on four cores gives a connection to the one with the fewest, and mistakes and its end reach whom they should.
 #[test]
 fn a_server_uses_several_cores() {
