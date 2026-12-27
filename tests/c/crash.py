@@ -221,11 +221,17 @@ def main():
         (room / "caller.c").write_text(CALLER)
         made(["clang", "-w", room / "caller.c", room / "libgiven.a", "-lm", "-lpthread", "-o", room / "caller"])
         notices += filter(None, [wrong(room / "caller", "", (SEGV, ""))])
-        for what, was, now, word in MISTAKES:
-            other = changed(c, was, now)
-            if not (before(room, other) if word == "before" else wrong(compiled(room, other), word, sent if word == "waits" else WORDS[word], limit=20)): notices.append(f"not noticed: {what}")
-        for what, was, now, word, code, said in IN_THE_HANDLER:
-            notices += [f"{what}: {w}" for w in [wrong(compiled(room, changed(c, was, now)), word, (code, said))] if w]
+        with ThreadPoolExecutor(8) as pool:
+            def planted(row):
+                what, was, now, word = row
+                folder, other = Path(tempfile.mkdtemp(dir=room)), changed(c, was, now)
+                if not (before(folder, other) if word == "before" else wrong(compiled(folder, other), word, sent if word == "waits" else WORDS[word], limit=20)): return f"not noticed: {what}"
+
+            def in_the_handler(row):
+                what, was, now, word, code, said = row
+                if w := wrong(compiled(Path(tempfile.mkdtemp(dir=room)), changed(c, was, now)), word, (code, said)): return f"{what}: {w}"
+
+            notices += filter(None, [*pool.map(planted, MISTAKES), *pool.map(in_the_handler, IN_THE_HANDLER)])
     finally: shutil.rmtree(room)
     print("\n".join(notices) or f"{len(WORDS) + len(WAITS)} words said what they should, and {len(MISTAKES)} mistakes were noticed")
     sys.exit(bool(notices))

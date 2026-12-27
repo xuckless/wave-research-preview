@@ -6,6 +6,7 @@ There every size that a block is freed with is wrong once.
     cargo build && python3 tests/c/alloc.py
 """
 import os, re, shutil, signal, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -138,19 +139,30 @@ def wrong_sizes(c):
     for row in set(re.findall(r"WAVE_KIND wave_kind kind\S+ = .*", c)): yield f"twice the size in {row}", c.replace(row, row.replace("sizeof", "2 * sizeof"))
 
 
+def in_the_allocator(room, what, was, now, how):
+    headers = Path(tempfile.mkdtemp(dir=room))
+    shutil.copytree(SOURCE, headers, ignore=lambda _, names: [n for n in names if not n.endswith(".h")], dirs_exist_ok=True)
+    header = "alloc.h" if was in (SOURCE / "alloc.h").read_text() else "isolate.h"
+    (headers / header).write_text(changed((SOURCE / header).read_text(), was, now))
+    # Some of them hang, and nobody needs to wait long for that.
+    if not wrong(build(headers, how, headers, ["-DPATIENCE=10"]), ISOLATES if how in IN else ROWS): return f"not noticed: {what}"
+
+
+def in_a_program(room, what, c):
+    code, said = checked(Path(tempfile.mkdtemp(dir=room)), c)
+    if not what and code: return f"nothing was changed: exit {code}, {said[:1500]}"
+    if what and not code: return f"not noticed: {what}"
+
+
 def main():
     room, notices = Path(tempfile.mkdtemp(prefix="wave-alloc-")), []
     try:
-        notices += [f"{how}: {what}" for how in BUILDS if (what := wrong(build(room, how), IN.get(how, ROWS)))]
-        headers = room / "src"
-        shutil.copytree(SOURCE, headers, ignore=lambda _, names: [n for n in names if not n.endswith(".h")])
-        for what, was, now, how in IN_THE_ALLOCATOR:
-            header = "alloc.h" if was in (SOURCE / "alloc.h").read_text() else "isolate.h"
-            right = (SOURCE / header).read_text()
-            (headers / header).write_text(changed(right, was, now))
-            # Some of them hang, and nobody needs to wait long for that.
-            if not wrong(build(room, how, headers, ["-DPATIENCE=10"]), ISOLATES if how in IN else ROWS): notices.append(f"not noticed: {what}")
-            (headers / header).write_text(right)
+        with ThreadPoolExecutor(8) as pool:
+            def as_it_is(how):
+                if what := wrong(build(room, how), IN.get(how, ROWS)): return f"{how}: {what}"
+
+            notices += filter(None, pool.map(as_it_is, BUILDS))
+            notices += filter(None, pool.map(lambda row: in_the_allocator(room, *row), IN_THE_ALLOCATOR))
         # What nests a million deep is freed. With a sanitizer, which has memory of its own, it is less.
         for how, deep in ((), 1_000_000), (("--sanitize",), 50_000):
             code, said = run([WAVE, "build", HERE / "deep.wave", *how, "-o", room / "deep"])
@@ -161,10 +173,8 @@ def main():
         lines, memory = emitted(room, HERE / "lines.wave"), emitted(room, HERE.parent / "run/memory.wave")
         sizes = list(wrong_sizes(memory))
         planted = [("", lines), ("", memory), *((what, changed(lines, was, now)) for what, was, now in IN_A_PROGRAM), *sizes]
-        for what, c in planted:
-            code, said = checked(room, c)
-            if not what and code: notices.append(f"nothing was changed: exit {code}, {said[:1500]}")
-            if what and not code: notices.append(f"not noticed: {what}")
+        with ThreadPoolExecutor(8) as pool:
+            notices += filter(None, pool.map(lambda row: in_a_program(room, *row), planted))
     finally: shutil.rmtree(room)
     print("\n".join(notices) or f"{len(ISOLATES + ROWS)} rows ran as they should in {len(BUILDS)} builds, and {len(IN_THE_ALLOCATOR) + len(IN_A_PROGRAM) + len(sizes)} mistakes were noticed")
     sys.exit(bool(notices))

@@ -5,6 +5,7 @@ did not. What the program itself says of a crash has to come all the same. Then 
     cargo build && python3 tests/c/tells.py
 """
 import os, re, shutil, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from crash import ABRT, FLAGS, HERE, MAC, SEGV, WAVE, changed, crash, inside, made, run
 
@@ -123,10 +124,16 @@ def main():
         by_hand = lambda one, two, name: host(room, [library(room, one, "given"), library(room, two, "other"), room / "hurt.o"], name)
         whole = by_hand(given, other, "whole")
         notices += [f"by hand: {w}" for word, expected in WORDS.items() if (w := wrong([whole, word], expected))]
-        for what, was, now, word in MISTAKES:
-            program = by_hand(changed(given, was, now), changed(other, was, now), "changed")
+        def planted(row):
+            what, was, now, word = row
+            folder = Path(tempfile.mkdtemp(dir=room))
+            for header in room.glob("*.h"): shutil.copy(header, folder)
+            program = host(folder, [library(folder, changed(given, was, now), "given"), library(folder, changed(other, was, now), "other"), room / "hurt.o"], "changed")
             # "together" shows only when two threads meet.
-            if not any(wrong([program, word], WORDS[word]) for _ in range(8)): notices.append(f"not noticed: {what}")
+            if not any(wrong([program, word], WORDS[word]) for _ in range(8)): return f"not noticed: {what}"
+
+        with ThreadPoolExecutor(8) as pool:
+            notices += filter(None, pool.map(planted, MISTAKES))
     finally: shutil.rmtree(room)
     print("\n".join(notices) or f"{len(WORDS)} words and {len(rows)} calls from {', '.join(LANGUAGES[l] for l in called)} said what they should, and {len(MISTAKES)} mistakes were noticed")
     left = [name for language, name in LANGUAGES.items() if language not in called]
