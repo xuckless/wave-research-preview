@@ -1,0 +1,120 @@
+// The type parameters of a signature, worked out from what a call gives. Each is `$name` while it is open.
+import context
+import kinds
+import world
+
+// Each parameter of the signature, as one that the call is to work out.
+pub fn fresh(c: mut context.cx, generics: slice[world.generic]) -> map[string, kinds.ty_id] needs { alloc } {
+    var open = map.new[string, kinds.ty_id]()
+    for g in generics {
+        let made = kinds.param(mut c.w.kinds, "${g.name}")
+        insert(mut open, copy g.name, made)
+    }
+    open
+}
+
+pub fn filled(c: mut context.cx, t: kinds.ty_id, given: map[string, kinds.ty_id]) -> kinds.ty_id needs { alloc } {
+    kinds.filled(mut c.w.kinds, t, given)
+}
+
+pub fn found_in(given: map[string, kinds.ty_id], name: str) -> option[kinds.ty_id] needs { alloc } {
+    var one: option[kinds.ty_id] = none
+    with t = lookup(given, name) { one = some(copy t) } else { }
+    one
+}
+
+// What stands there first is kept.
+pub fn settle(given: mut map[string, kinds.ty_id], name: str, t: kinds.ty_id) needs { alloc } {
+    if not contains(given, name) { insert(mut given, "{name}", t) }
+}
+
+// Learns type parameters by laying the parameter's type over the argument's.
+// `kept` where the texts are those of a constant, or are only counted.
+pub fn solve(c: mut context.cx, param: kinds.ty_id, got: kinds.ty_id, solved: mut map[string, kinds.ty_id], kept: bool) needs { alloc } {
+    if got == c.usual.never { return }
+    let shape = copy c.w.kinds.types[param]
+    let given = copy c.w.kinds.types[got]
+    match shape {
+        y_param(name) => {
+            if starts_with(name, "$") {
+                learn(mut c, name, got, mut solved, kept)
+                return
+            }
+        },
+        y_named(name, args) => {
+            if name == "map.view" {
+                solve(mut c, args[0], got, mut solved, kept)
+                return
+            }
+        },
+        y_fn(_) | y_int(_) | y_never => { },
+    }
+    match given {
+        y_named(g, held) => {
+            var same = false
+            if shape is y_named(name, args) {
+                same = name == g or (name == "slice" and (g == "vec" or g == "array"))
+                if same {
+                    for i, a in args {
+                        if i < len(held) { solve(mut c, a, held[i], mut solved, kept) }
+                    }
+                }
+            }
+            if not same and g == "box" { solve(mut c, param, held[0], mut solved, kept) }
+        },
+        y_fn(had) => {
+            if shape is y_fn(wanted) {
+                for i, p in wanted.params {
+                    if i < len(had.params) { solve(mut c, p.ty, had.params[i].ty, mut solved, kept) }
+                }
+                solve(mut c, wanted.ret, had.ret, mut solved, kept)
+            }
+        },
+        y_param(_) | y_int(_) | y_never => { },
+    }
+}
+
+fn learn(c: mut context.cx, name: str, got: kinds.ty_id, solved: mut map[string, kinds.ty_id], kept: bool) needs { alloc } {
+    let had = found_in(solved, name)
+    if had is some(before) {
+        // Of several functions it does what any of them may do.
+        var both = false
+        if c.w.kinds.types[before] is y_fn(_) { both = before != got }
+        if both { context.missing(mut c, "function value") }
+        return
+    }
+    // A view of text is learned as the text it views, since a view cannot be a type argument.
+    let learned = if context.head(c, got) == "str" and not kept { c.usual.text } else { got }
+    insert(mut solved, "{name}", learned)
+}
+
+// What is known of a type with open parts, which become `never`. It says which of its forms a literal takes, and nothing
+// more, so there is none where the whole type or a function in it is open.
+pub fn outline(c: mut context.cx, t: kinds.ty_id) -> option[kinds.ty_id] needs { alloc } {
+    if not unsolved(c.w.kinds, t) { return some(t) }
+    match copy c.w.kinds.types[t] {
+        y_named(name, args) => {
+            var known = vec.with_room[kinds.ty_id](len(args))
+            for a in args {
+                if outline(mut c, a) is some(x) { push(mut known, x) } else { push(mut known, c.usual.never) }
+            }
+            some(kinds.named(mut c.w.kinds, name, move known))
+        },
+        y_param(_) | y_fn(_) | y_int(_) | y_never => none,
+    }
+}
+
+fn unsolved(k: kinds, t: kinds.ty_id) -> bool {
+    match k.types[t] {
+        y_param(name) => starts_with(name, "$"),
+        y_named(_, args) => {
+            for a in args { if unsolved(k, a) { return true } }
+            false
+        },
+        y_fn(f) => {
+            for p in f.params { if unsolved(k, p.ty) { return true } }
+            unsolved(k, f.ret)
+        },
+        y_int(_) | y_never => false,
+    }
+}

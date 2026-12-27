@@ -1,0 +1,72 @@
+// Small questions about the names of a program that the check of calls asks.
+import context
+import hir
+import infer
+import program
+import span
+import tables
+import tree
+import world
+
+pub fn nothing(c: mut context.cx, at: span) -> hir.ex_id needs { alloc } {
+    let never = c.usual.never
+    context.add(mut c, at, never, x_bad)
+}
+
+pub fn name_of(p: program, c: context.cx, id: tree.expr_id) -> option[string] needs { alloc } {
+    if p.parts[c.part].tree.exprs[id].kind is e_name(sym) { return some(infer.spelled_name(p, c, sym)) }
+    none
+}
+
+fn copy_sig(c: context.cx, id: world.sig_id) -> world.sig needs { alloc } { copy c.w.sigs[id] }
+
+pub fn sig_of(c: context.cx, module: str, name: str) -> option[world.sig] needs { alloc } {
+    var found: option[world.sig_id] = none
+    with id = lookup(c.w.fns, world.key(module, name)) { found = some(copy id) } else { }
+    if found is some(id) { return some(copy_sig(c, id)) }
+    none
+}
+
+pub fn has_fn(c: context.cx, module: str, name: str) -> bool needs { alloc } { contains(c.w.fns, world.key(module, name)) }
+
+pub fn method_of(c: context.cx, interface_name: str, method: str) -> option[world.sig] needs { alloc } {
+    var found: option[world.sig_id] = none
+    with every = lookup(c.w.interfaces, interface_name) {
+        for id in every { if c.w.sigs[id].name == method { found = some(id) } }
+    } else { }
+    if found is some(id) { return some(copy_sig(c, id)) }
+    none
+}
+
+pub fn always(module: str) -> bool {
+    for x in tables.always { if x == module { return true } }
+    false
+}
+
+pub fn is_library(c: context.cx, module: str) -> bool {
+    for x in c.w.modules { if x == module { return true } }
+    false
+}
+
+// Whether this file says `import` for the module.
+pub fn imports(p: program, c: context.cx, module: str) -> bool needs { alloc } {
+    for path in p.parts[c.part].tree.imports {
+        var name = program.dotted(p, c.part, path)
+        with full = lookup(p.parts[c.part].names, program.short(name)) { _ = replace(mut name, copy full) } else { }
+        if name == module { return true }
+    }
+    false
+}
+
+pub fn is_number_name(name: str) -> bool {
+    if name == "f32" or name == "f64" { return true }
+    for x in tables.whole_numbers { if x == name { return true } }
+    false
+}
+
+// Whether another file keeps what has this full name to itself.
+pub fn is_private(p: program, c: context.cx, name: str) -> bool needs { alloc } {
+    var private = false
+    with known = lookup(c.w.items, name) { private = not known.public and program.front(name) != program.module_of(p, c.part) } else { }
+    private
+}

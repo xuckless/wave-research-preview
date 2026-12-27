@@ -15,6 +15,7 @@ tests, and in a `wave build --audit`, where `self verify` runs the passes on eve
 | `names.intern`: the symbol shows as the text | Two names become one, or one two, in every later pass | That a map and a store stay in step |
 | `kinds.intern`: the id it gives stands for what was asked | Two types count as one, or one as two, in every check of 2b and 2c | That the map and the store stay in step |
 | `collect.resolved`: where nothing was refused, every name in a field, signature or constant is a type that there is | 2b looks up a type that is not there | That each name went through `world.whole` and was found, or a mistake was said |
+| `typedump.tree_text`: a definition that is neither refused nor unbuilt has no `bad` expression | 2c and the backend meet an expression that stands for nothing | That every `bad` is made with a mistake said, or a reason why it is not built |
 | `load.one_each`: a module is one part | Two files define under one name, and a private name is taken for its neighbour's | That `found` has every file that was read |
 | `fmt.same_meaning`: the same tree and comments, and a second time changes nothing | `fmt` changes what a program does | A relation between two runs of the parser. The hardest of the list |
 

@@ -1,0 +1,320 @@
+// The check of bodies: every definition of every part, in the order they are written.
+import context
+import facts
+import fit
+import names
+import hir
+import kinds
+import program
+import bodies
+import collect
+import span
+import tree
+import world
+
+pub type shown_case = struct { pub trapping: bool, pub value: hir.ex_id }
+
+pub type low_kind = enum {
+    low_fn(string),
+    low_const(string),
+    low_test,
+    low_invariant,
+}
+
+// A definition as it was lowered.
+pub type lowered = struct {
+    pub kind: low_kind,
+    pub body: hir.body,
+    pub pre: vec[hir.ex_id],
+    pub post: vec[hir.ex_id],
+    pub audit_pre: vec[hir.ex_id],
+    pub audit_post: vec[hir.ex_id],
+    pub result: i64,
+    pub examples: vec[shown_case],
+    // What C gets without the handler, or the value of a constant.
+    pub fallback: option[hir.ex_id],
+    pub block: option[hir.block_id],
+}
+
+pub type outcome = enum {
+    // Something in it is not checked here yet.
+    done_todo(string),
+    done_refused(vec[world.finding]),
+    done_tree(vec[lowered]),
+}
+
+pub type done = struct { pub part: i64, pub at: span, pub outcome: outcome }
+
+pub type checked = struct {
+    // Whether nothing was refused before the bodies.
+    pub declared: bool,
+    pub w: world,
+    pub defs: vec[done],
+}
+
+fn bare(kind: move low_kind, body: move hir.body) -> lowered needs { alloc } {
+    lowered(
+        kind: move kind, body: move body, pre: [], post: [], audit_pre: [], audit_post: [], result: 0,
+        examples: [], fallback: none, block: none,
+    )
+}
+
+pub fn check(p: program) -> checked needs { alloc } {
+    let w = collect.collect(p)
+    var declared = true
+    // What stands between Wave and C is told apart, and dropped.
+    for f in w.found { if not starts_with(f.code, "E08") { declared = false } }
+    if not declared { return checked(declared: false, w: move w, defs: []) }
+    var c = context.new(move w)
+    var defs: vec[done] = []
+    for part in 0..len(p.parts) {
+        for item in p.parts[part].tree.items {
+            c.part = part
+            _ = replace(mut c.todo, "")
+            let before = len(c.w.found)
+            var made: vec[lowered] = []
+            var printed = true
+            match item.kind {
+                i_type(t) => {
+                    if len(t.invariants) == 0 { printed = false } else { context.missing(mut c, "invariant") }
+                },
+                i_const(name, _, value) => constant(p, mut c, name, value, mut made),
+                i_fn(f) => function(p, mut c, "{program.module_of(p, part)}", f, mut made),
+                i_impl(_, of, target, fns) => implementation(p, mut c, of, target, fns, mut made),
+                i_test(_, block) => a_test(p, mut c, block, mut made),
+                i_extern(_, _) => context.missing(mut c, "c"),
+                i_interface(_, _) => { printed = false },
+            }
+            if not printed { continue }
+            var found: vec[world.finding] = []
+            var i = before
+            while i < len(c.w.found) {
+                // What stands between Wave and C is for step 3, and leaves a tree with a hole in it.
+                if starts_with(c.w.found[i].code, "E08") {
+                    context.missing(mut c, "c")
+                } else {
+                    push(mut found, world.finding(part: c.w.found[i].part, code: copy c.w.found[i].code, at: c.w.found[i].at))
+                }
+                i = i + 1
+            }
+            in_order(mut found)
+            let outcome = if len(c.todo) > 0 {
+                outcome.done_todo(copy c.todo)
+            } else if len(found) > 0 {
+                outcome.done_refused(move found)
+            } else {
+                outcome.done_tree(move made)
+            }
+            push(mut defs, done(part: part, at: item.at, outcome: move outcome))
+        }
+    }
+    checked(declared: true, w: copy_out(move c), defs: move defs)
+}
+
+// By place, and at one place by code.
+fn in_order(found: mut vec[world.finding]) needs { alloc } {
+    var i = 1
+    while i < len(found) {
+        var k = i
+        while k > 0 {
+            let a = found[k - 1].at.start
+            let b = found[k].at.start
+            let later = a > b or (a == b and found[k - 1].code > found[k].code)
+            if not later { break }
+            let one = remove_at(mut found, k)
+            insert_at(mut found, k - 1, move one)
+            k = k - 1
+        }
+        i = i + 1
+    }
+}
+
+fn copy_out(c: move context.cx) -> world needs { alloc } {
+    var held = move c
+    replace(mut held.w, world.new())
+}
+
+fn constant(p: program, c: mut context.cx, name: tree.name, value: tree.expr_id, made: mut vec[lowered]) needs { alloc } {
+    let whole = program.joined(program.module_of(p, c.part), program.text(p, c.part, name))
+    context.open(mut c, [], context.a_frame(context.returns.r_clause, []))
+    var ty = c.usual.never
+    with found = lookup(c.w.consts, whole) { ty = copy found } else { }
+    c.constant = true
+    c.whole_value = some(p.parts[c.part].tree.exprs[value].at)
+    let e = fit.owned_as(p, mut c, value, ty)
+    c.constant = false
+    c.whole_value = none
+    match context.class(c, ty) {
+        k_linear => context.say(mut c, "E0203", name.at),
+        // Text lies in the program itself.
+        k_view => { if not facts.is_text(c.w, ty) { context.say(mut c, "E0201", name.at) } },
+        k_copy | k_owned => { },
+    }
+    if facts.holds_shared(c.w, ty) { context.say(mut c, "E0707", name.at) }
+    if facts.keeps_texts(c.w, ty) {
+        if computed_text(mut c, e, ty) is some(at) { context.say(mut c, "E0201", at) }
+    }
+    var one = bare(low_const(move whole), replace(mut c.body, hir.new()))
+    one.fallback = some(e)
+    push(mut made, move one)
+}
+
+// Where a text of this value of `want` is not written as a literal. A constant that is named is asked at its own place.
+fn computed_text(c: mut context.cx, e: hir.ex_id, want: kinds.ty_id) -> option[span] needs { alloc } {
+    if not facts.is_text(c.w, want) { return none }
+    let args = context.args(c, want)
+    var parts: vec[hir.ex_id] = []
+    var wanted: vec[kinds.ty_id] = []
+    match copy c.body.exprs[e].kind {
+        x_str(_) | x_bad | x_const(_) => { return none },
+        // The first argument of an `array` and of an `option` is what each of its parts is.
+        x_array(every) | x_variant(_, every) => {
+            for x in every {
+                push(mut parts, x)
+                push(mut wanted, args[0])
+            }
+        },
+        x_struct(every) => {
+            append_moved(mut parts, copy every)
+            for f in facts.fields(mut c.w, want) { push(mut wanted, f.ty) }
+        },
+        _ => { return some(context.at_of(c, e)) },
+    }
+    for i, x in parts {
+        if i < len(wanted) {
+            if computed_text(mut c, x, wanted[i]) is some(at) { return some(at) }
+        }
+    }
+    none
+}
+
+fn a_test(p: program, c: mut context.cx, block: tree.block_id, made: mut vec[lowered]) needs { alloc } {
+    // A test may do anything; it runs on the simulated runtime.
+    var every: vec[string] = []
+    for x in ["alloc", "suspend", "par", "lock", "io", "ffi"] { push(mut every, "{x}") }
+    var mine = context.a_frame(context.returns.r_value(c.usual.unit), move every)
+    mine.gathers = g_test
+    context.open(mut c, [], move mine)
+    let unit = c.usual.unit
+    let b = bodies.block(p, mut c, block, some(unit))
+    var one = bare(low_test, replace(mut c.body, hir.new()))
+    one.block = some(b)
+    push(mut made, move one)
+}
+
+fn implementation(p: program, c: mut context.cx, of: tree.path, target: tree.type_id, fns: slice[tree.fn_def], made: mut vec[lowered]) needs { alloc } {
+    var written = ""
+    if p.parts[c.part].tree.types[target].kind is t_path(parts, _) {
+        written = tree_names(p, c.part, parts)
+    }
+    let face = world.whole(p, c.w, program.dotted(p, c.part, of), c.part)
+    let kind = world.whole(p, c.w, written, c.part)
+    var face_name = ""
+    var type_name = ""
+    if face is some(full) { face_name = copy full } else { return }
+    if kind is some(full) { type_name = copy full } else { return }
+    let module = "{face_name} for {type_name}"
+    for f in fns {
+        if contains(c.w.fns, world.key(module, program.text(p, c.part, f.head.name))) {
+            function(p, mut c, copy module, f, mut made)
+        }
+    }
+}
+
+fn tree_names(p: program, part: i64, parts: slice[names.symbol]) -> string needs { alloc } {
+    var out = ""
+    for i, s in parts {
+        if i > 0 { append(mut out, ".") }
+        append(mut out, names.shown(p.parts[part].tree.names, s))
+    }
+    out
+}
+
+fn function(p: program, c: mut context.cx, module: move string, f: tree.fn_def, made: mut vec[lowered]) needs { alloc } {
+    var found: option[world.sig_id] = none
+    with id = lookup(c.w.fns, world.key(module, program.text(p, c.part, f.head.name))) { found = some(copy id) } else { }
+    if found is some(id) { lower(p, mut c, move module, f, id, mut made) }
+}
+
+fn lower(p: program, c: mut context.cx, module: move string, f: tree.fn_def, id: world.sig_id, made: mut vec[lowered]) needs { alloc } {
+    let kind = c.w.sigs[id].kind
+    match kind {
+        fn_plain | fn_access | fn_iter => { },
+        fn_interrupt | fn_extern | fn_callback | fn_handler | fn_c => {
+            context.missing(mut c, "c")
+            return
+        },
+    }
+    let yields = kind == fn_access or kind == fn_iter
+    var failing = copy c.w.sigs[id].failing
+    var likes: vec[string] = copy c.w.sigs[id].failing_like
+    for n in likes {
+        let open = kinds.param(mut c.w.kinds, n)
+        push(mut failing, open)
+    }
+    var ret = c.w.sigs[id].ret
+    let lends = c.w.sigs[id].lends
+    if lends is some(l) { if l.optional { ret = context.of(mut c, "maybe", ret) } }
+    let given = world.copied(c.w.sigs[id].generics)
+    let answer = if yields { c.usual.unit } else { ret }
+    var mine = context.a_frame(context.returns.r_value(answer), copy c.w.sigs[id].needed)
+    mine.lends = lends
+    mine.failing = move failing
+    if yields { mine.yields = some(ret) }
+    context.open(mut c, given, move mine)
+    _ = replace(mut c.fails_like, copy likes)
+    c.in_function = true
+    for i, x in f.head.params {
+        let mode = c.w.sigs[id].params[i].mode
+        let ty = c.w.sigs[id].params[i].ty
+        if context.class(c, ty) == k_view and context.is_a(c, ty, "option") { context.missing(mut c, "c") }
+        let origin = match mode {
+            m_read => hir.origin.o_ref(false),
+            m_mut => hir.origin.o_ref(true),
+            m_move => hir.origin.o_owned(true),
+        }
+        _ = context.declare(mut c, program.text(p, c.part, x.name), x.name.at, ty, origin)
+    }
+    if len(f.clauses) > 0 { context.missing(mut c, "contract") }
+    let result = context.hidden(mut c, "result", f.head.name.at, ret, hir.origin.o_ref(false))
+    if f.fallback is some(_) { context.missing(mut c, "c") }
+    let nothing = c.usual.unit
+    let b = bodies.block(p, mut c, f.body, some(if yields { nothing } else { ret }))
+    let declared = c.w.sigs[id].ret
+    if not yields {
+        if c.body.blocks[b].value is some(v) { fit.only(mut c, v, declared) }
+    }
+    var mutably = false
+    var lent = false
+    if lends is some(l) {
+        if not yields {
+            lent = true
+            mutably = l.mutable
+        }
+    }
+    if not lent { fit.own_block(mut c, b) }
+    if mutably {
+        if c.body.blocks[b].value is some(v) { fit.lent_mut(mut c, v) }
+    }
+    if c.body.blocks[b].value is some(v) { fit.leaves_by_arms(mut c, v) }
+    let called = world.key(module, program.text(p, c.part, f.head.name))
+    var one = bare(low_fn(move called), replace(mut c.body, hir.new()))
+    one.result = result
+    one.block = some(b)
+    push(mut made, move one)
+    if len(module) == 0 and program.text(p, c.part, f.head.name) == "main" {
+        if not starts(mut c, id) { context.say(mut c, "E0108", f.head.name.at) }
+    }
+}
+
+// Whether a program can start here.
+fn starts(c: mut context.cx, id: world.sig_id) -> bool needs { alloc } {
+    let text = c.usual.text
+    let args = context.of(mut c, "vec", text)
+    if len(c.w.sigs[id].params) > 1 { return false }
+    for x in c.w.sigs[id].params { if x.mode != m_read or x.ty != args { return false } }
+    let ret = c.w.sigs[id].ret
+    let number = facts.is_whole(c.w, ret)
+    if c.w.sigs[id].lends is some(_) { return false }
+    (ret == c.usual.unit or number) and len(c.w.sigs[id].failing) == 0 and len(c.w.sigs[id].generics) == 0
+}

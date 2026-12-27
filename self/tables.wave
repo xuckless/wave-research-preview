@@ -228,3 +228,92 @@ pub const written_modules: array[string, 35] = [
     "whole",
     "zip",
 ]
+
+pub type whole = copy struct { pub below: u64, pub most: u64 }
+
+pub const ranges: array[whole, 18] = [
+    whole(below: 128, most: 127),
+    whole(below: 32768, most: 32767),
+    whole(below: 2147483648, most: 2147483647),
+    whole(below: 9223372036854775808, most: 9223372036854775807),
+    whole(below: 0, most: 255),
+    whole(below: 0, most: 65535),
+    whole(below: 0, most: 4294967295),
+    whole(below: 0, most: 18446744073709551615),
+    whole(below: 128, most: 127),
+    whole(below: 32768, most: 32767),
+    whole(below: 0, most: 65535),
+    whole(below: 2147483648, most: 2147483647),
+    whole(below: 0, most: 4294967295),
+    whole(below: 9223372036854775808, most: 9223372036854775807),
+    whole(below: 0, most: 18446744073709551615),
+    whole(below: 9223372036854775808, most: 9223372036854775807),
+    whole(below: 0, most: 18446744073709551615),
+    whole(below: 0, most: 18446744073709551615),
+]
+
+pub type places = struct { pub of: string, pub modules: string }
+
+pub const namespaces: array[places, 32] = [
+    places(of: "string", modules: "string str"),
+    places(of: "str", modules: "str"),
+    places(of: "vec", modules: "vec slice"),
+    places(of: "array", modules: "array slice"),
+    places(of: "buf", modules: "buf"),
+    places(of: "ringbuf", modules: "ringbuf"),
+    places(of: "slice", modules: "slice"),
+    places(of: "slice.gap", modules: "slice"),
+    places(of: "map", modules: "map"),
+    places(of: "store", modules: "store"),
+    places(of: "pool", modules: "pool"),
+    places(of: "option", modules: "option"),
+    places(of: "blob", modules: "blob"),
+    places(of: "items", modules: "items"),
+    places(of: "channel.sender", modules: "channel"),
+    places(of: "channel.receiver", modules: "channel"),
+    places(of: "channel.slot", modules: "channel"),
+    places(of: "signal", modules: "signal"),
+    places(of: "hook", modules: "hook"),
+    places(of: "mutex", modules: "mutex"),
+    places(of: "atomic", modules: "atomic"),
+    places(of: "fs.file", modules: "fs"),
+    places(of: "fs.temp_file", modules: "fs"),
+    places(of: "fs.appended", modules: "fs"),
+    places(of: "net.conn", modules: "net"),
+    places(of: "net.reading", modules: "net"),
+    places(of: "net.writing", modules: "net"),
+    places(of: "net.listener", modules: "net"),
+    places(of: "rand.repeatable", modules: "rand"),
+    places(of: "simd.u8x16", modules: "simd"),
+    places(of: "proc.command", modules: "proc"),
+    places(of: "proc.child", modules: "proc"),
+]
+
+pub const always: array[string, 19] = [
+    "core",
+    "option",
+    "vec",
+    "slice",
+    "map",
+    "store",
+    "pool",
+    "str",
+    "string",
+    "array",
+    "buf",
+    "ringbuf",
+    "blob",
+    "items",
+    "channel",
+    "signal",
+    "atomic",
+    "hook",
+    "mutex",
+]
+
+pub const in_tests: array[pair, 4] = [
+    pair(first: "env", second: "pretend"),
+    pair(first: "proc", second: "pretend"),
+    pair(first: "proc", second: "pretend_asked"),
+    pair(first: "clock", second: "pretend"),
+]

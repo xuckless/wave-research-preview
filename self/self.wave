@@ -3,10 +3,12 @@
 //   self dump FILE…              the tokens, the tree and the layout of each, as `wave dump` prints them
 //   self names FILE…             what was collected from each program, as `wave dump --names` prints it
 //   self library FILE…           the same for `std.wave`, read by way of each program
+//   self typed FILE…             the typed tree of each definition, or why it is refused, as `wave dump --typed` does
 //   self fmt FILE                the one layout
 //   self verify FILE…            checks what each pass promises to the next one, in a `wave build --audit`
-//   self bench PASS TIMES FILE…  runs `lex`, `parse`, `fmt` or `names` over all files TIMES times, to be measured
+//   self bench PASS TIMES FILE…  runs `lex`, `parse`, `fmt`, `names` or `typed` over all files TIMES times, to be measured
 import diag
+import check
 import collect
 import dump
 import files
@@ -19,11 +21,12 @@ import parse
 import span
 import term
 import tree
+import typedump
 
 // Where `std.wave` and `std/` are, from where this is run.
 const SOURCES: string = "src"
 
-const USAGE: string = "usage: self dump FILE… | self names|library FILE… | self fmt FILE | self verify FILE… | self bench lex|parse|fmt TIMES FILE…"
+const USAGE: string = "usage: self dump FILE… | self names|library|typed FILE… | self fmt FILE | self verify FILE… | self bench lex|parse|fmt|names|typed TIMES FILE…"
 
 pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, io.clock, alloc } {
     let command = if len(args) > 1 { copy args[1] } else { "" }
@@ -32,14 +35,14 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, io.cl
         term.print_error(USAGE)
         return 2
     }
-    if command == "names" or command == "library" {
+    if command == "names" or command == "library" or command == "typed" {
         for i in 2..len(args) {
             term.print("== {args[i]}")
-            _ = term.write(bytes(await named(args[i], command == "library")))
+            _ = term.write(bytes(await named(args[i], command)))
         }
         return 0
     }
-    if command == "bench" and args[2] == "names" { return await bench_names(args) }
+    if command == "bench" and (args[2] == "names" or args[2] == "typed") { return await bench_loaded(args) }
     var sources = vec.new[string]()
     for i in from..len(args) {
         let src = await files.read_text(args[i]) catch e {
@@ -143,12 +146,13 @@ fn run_pass(pass: str, src: str) -> i64 needs { alloc } {
     }
 }
 
-// The same text as `wave dump --names` prints for a program.
-fn named(path: str, library: bool) -> string needs { suspend, io.fs.read, alloc } {
+// The same text as `wave dump` prints for a program.
+fn named(path: str, command: str) -> string needs { suspend, io.fs.read, alloc } {
     let std = await standard()
     if move std is some(read) {
         let l = await load.load(path, move read, SOURCES) catch _ { return "part project\n" }
-        return namedump.named(l, library)
+        if command == "typed" { return typedump.typed(l) }
+        return namedump.named(l, command == "library")
     }
     "cannot read std.wave\n"
 }
@@ -162,8 +166,9 @@ fn standard() -> option[tree] needs { suspend, io.fs.read, alloc } {
     }
 }
 
-// Loads and collects each program TIMES times. As the Rust compiler does, it parses `std.wave` once.
-fn bench_names(args: slice[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+// Loads each program TIMES times and collects it, and for `typed` checks its bodies too. As the Rust compiler does, it
+// parses `std.wave` once.
+fn bench_loaded(args: slice[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
     let times = parse_i64(args[3]) else { 1 }
     let std = await standard()
     var made = 0
@@ -171,8 +176,13 @@ fn bench_names(args: slice[string]) -> u8 needs { suspend, io.fs.read, io.term, 
         for _ in 0..times {
             for i in 4..len(args) {
                 let l = await load.load(args[i], copy read, SOURCES) catch _ { continue }
-                let w = collect.collect(l.program)
-                made += len(w.found) + 1
+                if args[2] == "names" {
+                    let w = collect.collect(l.program)
+                    made += len(w.found) + 1
+                } else {
+                    let checked = check.check(l.program)
+                    made += len(checked.defs) + 1
+                }
             }
         }
     }

@@ -1,0 +1,253 @@
+// The signature of what a name builds: a struct, or a variant of an enum.
+import context
+import fit
+import hir
+import infer
+import kinds
+import lookup
+import matches
+import program
+import span
+import through
+import tree
+import world
+
+// What a call through a signature builds.
+pub type make = enum {
+    mk_fn(string),
+    mk_method(string),
+    mk_variant(i64),
+    mk_struct,
+}
+
+pub type made = struct { pub sig: world.sig, pub make: make }
+
+pub type constructed = enum { ct_none, ct_some(made), ct_bad(hir.ex_id) }
+
+// Whether the program calls so what can be called or stand as a value: a function, a constant or a struct.
+fn makes(c: context.cx, name: str) -> bool needs { alloc } {
+    var value = false
+    with found = lookup(c.w.items, name) { value = found.meaning == n_value } else { }
+    if value { return true }
+    let home = world.home(c.w, name)
+    if home is none { return false }
+    var structured = false
+    with info = lookup(c.w.types, name) { if info.shape is st_struct(_) { structured = true } } else { }
+    structured
+}
+
+// Whether a variant of this enum may be written alone here: it is of this module or of the language.
+fn near(p: program, c: context.cx, of: str) -> bool needs { alloc } {
+    let home = world.home(c.w, of)
+    if home is some(h) { return h == program.module_of(p, c.part) }
+    not is_dotted(of)
+}
+
+fn is_dotted(name: str) -> bool {
+    for b in bytes(name) { if b == '.' { return true } }
+    false
+}
+
+fn own_type(c: context.cx, name: str) -> bool needs { alloc } {
+    let home = world.home(c.w, name)
+    if home is some(_) { true } else { false }
+}
+
+fn plain_sig(name: str, params: move vec[world.param], ret: kinds.ty_id, generics: move vec[world.generic]) -> world.sig needs { alloc } {
+    world.sig(
+        kind: fn_plain, name: "{name}", generics: move generics, params: move params, ret: ret, lends: none, from: [],
+        failing: [], failing_like: [], needed: [],
+    )
+}
+
+fn unnamed_params(types: slice[kinds.ty_id]) -> vec[world.param] needs { alloc } {
+    var out: vec[world.param] = []
+    for t in types { push(mut out, world.param(name: "", mode: m_move, ty: t)) }
+    out
+}
+
+fn any_generic(name: str) -> world.generic needs { alloc } {
+    var bounds: vec[string] = []
+    push(mut bounds, "any")
+    world.generic(name: "{name}", bounds: move bounds)
+}
+
+// The signature of a struct or variant called `n`, or of the variant of the enum `of`. A variant of the wanted type wins
+// over others.
+pub fn constructor(p: program, c: mut context.cx, of: option[string], n: str, want: option[kinds.ty_id], at: span) -> constructed needs { alloc } {
+    var named = ""
+    var has_of = false
+    if of is some(o) {
+        append(mut named, o)
+        has_of = true
+    }
+    let here = "{program.module_of(p, c.part)}"
+    let own = not has_of and makes(c, program.joined(here, n))
+    var wanted: option[kinds.ty_id] = none
+    if want is some(w) {
+        if not own or not goes_first(p, mut c, n, w) { wanted = some(w) }
+    }
+    var found: option[matches.variant] = none
+    var open_want = false
+    if wanted is some(w) {
+        open_want = fit.holds_never(c, w)
+        match matches.variant_of(mut c, w, named, has_of, n, at) {
+            vo_bad => { return ct_bad(lookup.nothing(mut c, at)) },
+            vo_hit(hit) => { found = some(copy hit) },
+            vo_none => { },
+        }
+    }
+    // Of a type with open parts only this much is known: which one it is.
+    if found is some(hit) {
+        if open_want and not has_of and own_type(c, hit.owner) {
+            append(mut named, hit.owner)
+            has_of = true
+        }
+        if wanted is some(w) {
+            if not open_want {
+                var ret = w
+                if context.is_a(c, w, "one_of") {
+                    for one in context.args(c, w) { if context.is_a(c, one, hit.owner) { ret = one } }
+                }
+                let params = unnamed_params(hit.carried)
+                return ct_some(made(sig: plain_sig(n, move params, ret, []), make: make.mk_variant(hit.index)))
+            }
+        }
+    }
+    if not has_of {
+        if n == "some" or n == "none" or n == "ok" or n == "err" { return builtin_variant(mut c, n) }
+    }
+    if not has_of {
+        let whole = world.whole(p, c.w, n, c.part)
+        if whole is some(full) {
+            match structure(p, mut c, full, n, at) {
+                ct_none => { },
+                ct_some(s) => { return ct_some(copy s) },
+                ct_bad(bad) => { return ct_bad(bad) },
+            }
+        }
+    }
+    if own { return ct_none }
+    // Where nothing asks for one of the library's own, it takes no short name from the program.
+    var owners: vec[string] = []
+    var listed: vec[string] = []
+    with every = lookup(c.w.variants, n) { listed = copy every } else { }
+    for o in listed {
+        let kept = if has_of { o == named } else { near(p, c, o) }
+        if kept { push(mut owners, copy o) }
+    }
+    // The library may gain a type at any time, and what the program means by its own name stays.
+    var mine: vec[string] = []
+    for o in owners { if own_type(c, o) { push(mut mine, copy o) } }
+    if len(mine) > 0 { _ = replace(mut owners, move mine) }
+    if len(owners) == 0 { return ct_none }
+    if len(owners) > 1 { return ct_bad(context.bad(mut c, "E0107", at)) }
+    owned_variant(mut c, owners[0], n)
+}
+
+fn builtin_variant(c: mut context.cx, n: str) -> constructed needs { alloc } {
+    let t = kinds.param(mut c.w.kinds, "t")
+    var generics: vec[world.generic] = []
+    push(mut generics, any_generic("t"))
+    var ret = t
+    var index = 1
+    var params: vec[world.param] = []
+    if n == "some" or n == "none" {
+        ret = context.of(mut c, "option", t)
+        if n == "some" { push(mut params, world.param(name: "", mode: m_move, ty: t)) } else { index = 0 }
+    } else {
+        let e = kinds.param(mut c.w.kinds, "e")
+        push(mut generics, any_generic("e"))
+        ret = context.named(mut c, "result", [t, e])
+        push(mut params, world.param(name: "", mode: m_move, ty: if n == "ok" { t } else { e }))
+        index = if n == "ok" { 0 } else { 1 }
+    }
+    ct_some(made(sig: plain_sig(n, move params, ret, move generics), make: make.mk_variant(index)))
+}
+
+// The type itself, with its parameters for arguments, and those parameters with no bounds but `any`.
+fn itself(c: mut context.cx, name: str, generics: mut vec[world.generic]) -> kinds.ty_id needs { alloc } {
+    var declared: vec[world.generic] = []
+    with info = lookup(c.w.types, name) { _ = replace(mut declared, world.copied(info.generics)) } else { }
+    var args: vec[kinds.ty_id] = []
+    for g in declared {
+        push(mut args, kinds.param(mut c.w.kinds, g.name))
+        let is_int = kinds.holds(g.bounds, "int")
+        if is_int { push(mut generics, world.generic(name: copy g.name, bounds: copy g.bounds)) } else { push(mut generics, any_generic(g.name)) }
+    }
+    context.named(mut c, name, move args)
+}
+
+fn structure(p: program, c: mut context.cx, full: str, n: str, at: span) -> constructed needs { alloc } {
+    var fields: vec[world.field_ty] = []
+    var found = false
+    var opaque = false
+    with info = lookup(c.w.types, full) {
+        if info.shape is st_struct(every) {
+            found = true
+            for f in every { push(mut fields, world.field_ty(name: copy f.name, ty: f.ty)) }
+            opaque = len(every) == 0 and (info.kind == d_extern or info.kind == d_linear_extern)
+        }
+    } else { }
+    if not found { return ct_none }
+    if opaque { return ct_bad(context.bad(mut c, "E0801", at)) }
+    if infer.is_sealed(full) { return ct_bad(context.bad(mut c, "E0117", at)) }
+    if world.private(p, mut c.w, full, c.part, at) { return ct_bad(lookup.nothing(mut c, at)) }
+    for f in fields {
+        if infer.is_hidden_field(p, c, full, f.name) { return ct_bad(context.bad(mut c, "E0127", at)) }
+    }
+    var generics: vec[world.generic] = []
+    let ret = itself(mut c, full, mut generics)
+    var params: vec[world.param] = []
+    for f in fields { push(mut params, world.param(name: copy f.name, mode: m_move, ty: f.ty)) }
+    ct_some(made(sig: plain_sig(n, move params, ret, move generics), make: make.mk_struct))
+}
+
+fn owned_variant(c: mut context.cx, owner: str, n: str) -> constructed needs { alloc } {
+    var carried: vec[kinds.ty_id] = []
+    var index = 0
+    with info = lookup(c.w.types, owner) {
+        if info.shape is st_enum(variants) {
+            for i, v in variants {
+                if v.name == n {
+                    index = i
+                    _ = replace(mut carried, copy v.carried)
+                }
+            }
+        }
+    } else { }
+    var generics: vec[world.generic] = []
+    let ret = itself(mut c, owner, mut generics)
+    let params = unnamed_params(carried)
+    ct_some(made(sig: plain_sig(n, move params, ret, move generics), make: make.mk_variant(index)))
+}
+
+// Whether `n`, which this file defines, stands where the variant `n` of an enum from elsewhere would fit.
+fn goes_first(p: program, c: mut context.cx, n: str, want: kinds.ty_id) -> bool needs { alloc } {
+    let here = "{program.module_of(p, c.part)}"
+    let every = matches.variants_of(mut c, want)
+    var seen = false
+    for v in every {
+        if v.name == n {
+            seen = true
+            let home = world.home(c.w, v.owner)
+            if home is some(h) { if h == here { return false } }
+        }
+    }
+    seen
+}
+
+// A variant without values, or none when nothing is called `n`.
+pub fn plain_variant(p: program, c: mut context.cx, of: option[string], n: str, want: option[kinds.ty_id], at: span) -> option[hir.ex_id] needs { alloc } {
+    match constructor(p, mut c, of, n, want, at) {
+        ct_bad(bad) => some(bad),
+        ct_none => none,
+        ct_some(found) => {
+            if len(found.sig.params) > 0 { return some(context.bad(mut c, "E0105", at)) }
+            let marks = context.marks(handled: false, wait: w_no, front: at)
+            let nothing: vec[tree.arg] = []
+            let types: vec[kinds.ty_id] = []
+            some(through.through(p, mut c, move found, move types, nothing, want, at, marks))
+        },
+    }
+}

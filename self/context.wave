@@ -1,0 +1,288 @@
+// What the check of a body knows at each point: the variables in reach, what the function around may do, and the tree
+// made so far. Only codes and places of mistakes are kept, since those are what is compared.
+import convert
+import facts
+import hir
+import kinds
+import span
+import tables
+import tree
+import world
+
+// What a `return` here does.
+pub type returns = enum {
+    r_value(kinds.ty_id),
+    // Nothing around the closure decides the type. The first `return` does, or else the end.
+    r_undecided(option[kinds.ty_id]),
+    // A deferred statement runs while the function is leaving already.
+    r_deferred,
+    // A clause or a constant ends in its value.
+    r_clause,
+    // An item of a `par for` ends alone.
+    r_item(tree.across),
+}
+
+// Whether `failing` and `needed` of a frame say what may be done, or what was done.
+pub type gathering = copy enum { g_nothing, g_test, g_failures, g_everything } derives eq
+
+// What a function or closure may do, and what it has done so far.
+pub type frame = struct {
+    pub ret: returns,
+    pub lends: option[world.lent],
+    pub failing: vec[kinds.ty_id],
+    pub needed: vec[string],
+    pub gathers: gathering,
+    // One entry for each open loop: whether a `break` leaves it.
+    pub loops: vec[bool],
+    // What each `yield` gives, in an `access fn` or an `iter fn`.
+    pub yields: option[kinds.ty_id],
+    pub locked: bool,
+}
+
+pub type binding = struct { pub name: string, pub local: i64 }
+
+// What is written in front of a call: `try` or `catch`, an `await`, and where they start.
+pub type marks = copy struct { pub handled: bool, pub wait: hir.waiting, pub front: span }
+
+// The call that a `with` or a `for` is about to open, and the kind of function it opens.
+pub type opening = copy struct { pub at: span, pub kind: tree.fn_kind }
+
+// The types that are asked for everywhere.
+pub type usual = copy struct {
+    pub never: kinds.ty_id,
+    pub unit: kinds.ty_id,
+    pub boolean: kinds.ty_id,
+    pub int: kinds.ty_id,
+    pub float: kinds.ty_id,
+    pub text: kinds.ty_id,
+    pub byte: kinds.ty_id,
+}
+
+pub type cx = struct {
+    pub w: world,
+    // The part that the definition is written in.
+    pub part: i64,
+    pub body: hir.body,
+    pub generics: vec[world.generic],
+    // The parameters and methods whose failures the function passes on.
+    pub fails_like: vec[string],
+    // Set while the value of a constant is checked, where `some` and a struct may hold texts.
+    pub constant: bool,
+    // Where that value stands, which alone may be a file of the package.
+    pub whole_value: option[span],
+    pub scopes: vec[vec[binding]],
+    pub frames: vec[frame],
+    // Whether the loop checked last can be left by `break`.
+    pub left_loop: bool,
+    pub opened: option[opening],
+    // Whether a function is being checked, and not a test or a constant.
+    pub in_function: bool,
+    // Why this definition is not checked here, or nothing.
+    pub todo: string,
+    pub usual: usual,
+}
+
+pub fn new(w: move world) -> cx needs { alloc } {
+    var made = move w
+    let ids = usual(
+        never: kinds.never(mut made.kinds),
+        unit: kinds.plain(mut made.kinds, "unit"),
+        boolean: kinds.plain(mut made.kinds, "bool"),
+        int: kinds.plain(mut made.kinds, "i64"),
+        float: kinds.plain(mut made.kinds, "f64"),
+        text: kinds.plain(mut made.kinds, "string"),
+        byte: kinds.plain(mut made.kinds, "u8"),
+    )
+    cx(w: move made, part: 0, body: hir.new(), generics: [], fails_like: [], constant: false, whole_value: none, scopes: [], frames: [], left_loop: false, opened: none, in_function: false, todo: "", usual: ids)
+}
+
+// `else` may stand behind a call only, so an option that is held goes through this.
+pub fn opt[t](x: option[t]) -> option[t] needs { alloc } { copy x }
+
+pub fn open(c: mut cx, generics: slice[world.generic], made: move frame) needs { alloc } {
+    _ = replace(mut c.body, hir.new())
+    _ = replace(mut c.generics, world.copied(generics))
+    _ = replace(mut c.fails_like, [])
+    c.constant = false
+    c.whole_value = none
+    _ = replace(mut c.scopes, [[]])
+    _ = replace(mut c.frames, [move made])
+    c.left_loop = false
+    c.opened = none
+    c.in_function = false
+}
+
+pub fn a_frame(ret: move returns, needed: move vec[string]) -> frame needs { alloc } {
+    frame(ret: move ret, lends: none, failing: [], needed: move needed, gathers: g_nothing, loops: [], yields: none, locked: false)
+}
+
+pub fn say(c: mut cx, code: str, at: span) needs { alloc } { world.say(mut c.w, code, c.part, at) }
+
+pub fn add(c: mut cx, at: span, ty: kinds.ty_id, kind: move hir.ex_kind) -> hir.ex_id needs { alloc } {
+    hir.add(mut c.body, at, ty, move kind)
+}
+
+// Reports, and gives back an expression that fits everywhere, so one mistake is one message.
+pub fn bad(c: mut cx, code: str, at: span) -> hir.ex_id needs { alloc } {
+    say(mut c, code, at)
+    add(mut c, at, c.usual.never, x_bad)
+}
+
+// The definition needs something that is not checked here yet.
+pub fn unbuilt(c: mut cx, why: str, at: span) -> hir.ex_id needs { alloc } {
+    missing(mut c, why)
+    add(mut c, at, c.usual.never, x_bad)
+}
+
+pub fn missing(c: mut cx, why: str) needs { alloc } {
+    if len(c.todo) == 0 { append(mut c.todo, why) }
+}
+
+pub fn ty_of(c: cx, e: hir.ex_id) -> kinds.ty_id { c.body.exprs[e].ty }
+
+pub fn at_of(c: cx, e: hir.ex_id) -> span { c.body.exprs[e].at }
+
+pub fn is_never(c: cx, e: hir.ex_id) -> bool { c.body.exprs[e].ty == c.usual.never }
+
+// Whether it is the named type `name`, whatever its arguments.
+pub fn is_a(c: cx, t: kinds.ty_id, name: str) -> bool { kinds.is_named(c.w.kinds, t, name) }
+
+pub fn named(c: mut cx, name: str, args: move vec[kinds.ty_id]) -> kinds.ty_id needs { alloc } {
+    kinds.named(mut c.w.kinds, name, move args)
+}
+
+pub fn of(c: mut cx, name: str, inner: kinds.ty_id) -> kinds.ty_id needs { alloc } {
+    kinds.named(mut c.w.kinds, name, [inner])
+}
+
+// The name of a named type, or nothing.
+pub fn head(c: cx, t: kinds.ty_id) -> string needs { alloc } {
+    if c.w.kinds.types[t] is y_named(n, _) { copy n } else { "" }
+}
+
+pub fn args(c: cx, t: kinds.ty_id) -> vec[kinds.ty_id] needs { alloc } {
+    if c.w.kinds.types[t] is y_named(_, every) { copy every } else { [] }
+}
+
+// A box is read through.
+pub fn peel(c: cx, t: kinds.ty_id) -> kinds.ty_id {
+    var now = t
+    while true {
+        var inner = now
+        if c.w.kinds.types[now] is y_named(n, every) {
+            if n == "box" and len(every) > 0 { inner = every[0] }
+        }
+        if inner == now { break }
+        now = inner
+    }
+    now
+}
+
+pub fn class(c: cx, t: kinds.ty_id) -> tables.class needs { alloc } { facts.class(c.w, t) }
+
+pub fn class_in(c: mut cx, t: kinds.ty_id) -> tables.class needs { alloc } { facts.class_in(mut c.w, t, c.generics) }
+
+pub fn top(c: cx) -> i64 { len(c.frames) - 1 }
+
+pub fn find(c: cx, name: str) -> option[i64] {
+    var i = len(c.scopes)
+    while i > 0 {
+        i = i - 1
+        var k = len(c.scopes[i])
+        while k > 0 {
+            k = k - 1
+            if c.scopes[i][k].name == name { return some(c.scopes[i][k].local) }
+        }
+    }
+    none
+}
+
+pub fn push_scope(c: mut cx) needs { alloc } { push(mut c.scopes, []) }
+
+pub fn pop_scope(c: mut cx) { _ = pop(mut c.scopes) }
+
+pub fn bind(c: mut cx, name: str, local: i64) needs { alloc } {
+    let last = len(c.scopes) - 1
+    push(mut c.scopes[last], binding(name: "{name}", local: local))
+}
+
+// A variable that no scope names.
+pub fn hidden(c: mut cx, name: str, at: span, ty: kinds.ty_id, origin: hir.origin) -> i64 needs { alloc } {
+    push(mut c.body.locals, hir.local(name: "{name}", at: at, ty: ty, origin: origin))
+    len(c.body.locals) - 1
+}
+
+pub fn declare(c: mut cx, name: str, at: span, ty: kinds.ty_id, origin: hir.origin) -> i64 needs { alloc } {
+    if name != "_" {
+        if find(c, name) is some(_) { say(mut c, "E0118", at) }
+    }
+    let i = hidden(mut c, name, at, ty, origin)
+    bind(mut c, name, i)
+    i
+}
+
+// What a `lock` block may need. Whatever is not here is refused as well.
+fn may_be_held(effect: str) -> bool {
+    match effect {
+        "alloc" | "par" | "io.clock" | "io.rand" | "io.env" | "io.fs.read" | "io.fs.write" | "io.net.connect" |
+            "io.net.listen" | "io.proc" | "ffi" => true,
+        _ => false,
+    }
+}
+
+pub fn need(c: mut cx, effect: str, at: span) needs { alloc } {
+    let last = top(c)
+    if c.frames[last].locked and not may_be_held(effect) { say(mut c, "E0716", at) }
+    for have in c.frames[last].needed { if convert.covers(have, effect) { return } }
+    push(mut c.frames[last].needed, "{effect}")
+    // Pushed above, so each missing effect is reported once for each function.
+    if c.frames[last].gathers != g_everything { say(mut c, "E0502", at) }
+}
+
+pub fn may_fail(c: mut cx, ty: kinds.ty_id, at: span) needs { alloc } {
+    let last = top(c)
+    if ty == c.usual.never { return }
+    for had in c.frames[last].failing { if had == ty { return } }
+    let deferred = if c.frames[last].ret is r_deferred { true } else { false }
+    // `defer` reports what its statement fails with.
+    if c.frames[last].gathers != g_nothing or deferred {
+        push(mut c.frames[last].failing, ty)
+        if class_in(mut c, ty) >= k_linear { say(mut c, "E0401", at) }
+        return
+    }
+    say(mut c, "E0122", at)
+}
+
+// Whether a failure ends a `test` here, and nothing but the test.
+pub fn ends_test(c: cx) -> bool {
+    let last = top(c)
+    let deferred = if c.frames[last].ret is r_deferred { true } else { false }
+    c.frames[last].gathers == g_test and not deferred
+}
+
+// What a `test` does with the failure in a local: it ends there and tells it, or the name of its type if it has no
+// `show`.
+pub fn test_ends(c: mut cx, error: i64, at: span) -> hir.block_id needs { alloc } {
+    let ty = c.body.locals[error].ty
+    let shows = facts.meets(mut c.w, ty, "show", c.generics)
+    var why = 0
+    let never = c.usual.never
+    let text = c.usual.text
+    if shows {
+        let words = add(mut c, at, text, x_str("this failed with "))
+        let value = add(mut c, at, ty, x_local(error))
+        why = 1
+        let joined = add(mut c, at, text, x_join([words, value]))
+        return ends_with_word(mut c, joined, at)
+    }
+    let shown = kinds.shown(c.w.kinds, ty)
+    let words = add(mut c, at, text, x_str("this failed with `{shown}`"))
+    ends_with_word(mut c, words, at)
+}
+
+fn ends_with_word(c: mut cx, why: hir.ex_id, at: span) -> hir.block_id needs { alloc } {
+    let never = c.usual.never
+    let leaves = add(mut c, at, never, x_return(none))
+    let stmts: vec[hir.st] = [hir.st(at: at, kind: st_failed(why))]
+    add(mut c.body.blocks, hir.block(at: at, end: at, stmts: move stmts, value: some(leaves), ty: never))
+}

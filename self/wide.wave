@@ -42,6 +42,14 @@ fn value_of(c: u8) -> u64 {
 
 pub fn is_zero(n: wide) -> bool { n == zero() }
 
+pub fn of_u64(n: u64) -> wide { wide(parts: [n & 0xffff_ffff, n >> 32, 0, 0]) }
+
+// The number, if it fits in 64 bits.
+pub fn narrow(n: wide) -> option[u64] {
+    if n.parts[2] != 0 or n.parts[3] != 0 { return none }
+    some(n.parts[1] << 32 | n.parts[0])
+}
+
 pub fn decimal(n: wide) -> string needs { alloc }
     example decimal(zero()) == "0"
     example decimal(unwrap_or(read("ffff_ffff_ffff_ffff_f", 16), zero())) == "295147905179352825855"

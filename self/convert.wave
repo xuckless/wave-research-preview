@@ -88,16 +88,8 @@ pub fn path(p: program, w: mut world, r: reading, written: str, args: slice[tree
                 append(mut of, names.shown(tree_of.names, s))
             }
             let inside_at = tree_of.types[args[0]].at
-            for x in tables.derived { if x == of { say(mut w, "E0125", r.part, inside_at) } }
-            var found = copy of
-            if len(inner) == 0 {
-                let looked = world.interface_at(p, mut w, of, r.part, inside_at)
-                if looked is some(full) { found = copy full }
-            } else {
-                unnamed(mut w, of, r.part, inside_at)
-            }
-            let named = kinds.plain(mut w.kinds, found)
-            return kinds.named(mut w.kinds, "dyn", [named])
+            let bare = len(inner) == 0
+            return behind_dyn(p, mut w, r, of, inside_at, bare)
         }
     }
     if written == "cptr" and len(args) == 1 {
@@ -109,10 +101,27 @@ pub fn path(p: program, w: mut world, r: reading, written: str, args: slice[tree
     if len(given) == 0 {
         for g in r.generics { if g.name == written { return kinds.param(mut w.kinds, written) } }
     }
-    named_type(p, mut w, r, written, move given, args, at)
+    var places = vec.with_room[span](len(args))
+    for a in args { push(mut places, tree_of.types[a].at) }
+    named_type(p, mut w, r, written, move given, places, at)
 }
 
-fn named_type(p: program, w: mut world, r: reading, written: str, given: move vec[kinds.ty_id], args: slice[tree.type_id], at: span) -> kinds.ty_id needs { alloc } {
+// `dyn[of]`, where `of` stands at `at`, without brackets of its own if it is `bare`.
+pub fn behind_dyn(p: program, w: mut world, r: reading, of: str, at: span, bare: bool) -> kinds.ty_id needs { alloc } {
+    for x in tables.derived { if x == of { say(mut w, "E0125", r.part, at) } }
+    var found = "{of}"
+    if bare {
+        let looked = world.interface_at(p, mut w, of, r.part, at)
+        if looked is some(full) { found = copy full }
+    } else {
+        unnamed(mut w, of, r.part, at)
+    }
+    let named = kinds.plain(mut w.kinds, found)
+    kinds.named(mut w.kinds, "dyn", [named])
+}
+
+// A name with its arguments read, and where each of them stands.
+pub fn named_type(p: program, w: mut world, r: reading, written: str, given: move vec[kinds.ty_id], places: slice[span], at: span) -> kinds.ty_id needs { alloc } {
     let looked = world.whole(p, w, written, r.part)
     var name = ""
     if looked is some(full) { name = copy full }
@@ -133,7 +142,7 @@ fn named_type(p: program, w: mut world, r: reading, written: str, given: move ve
         let size = facts.takes_size(w, name, i)
         if w.kinds.types[a] is y_never { continue }
         if facts.is_size(w, a, r.generics) != size {
-            say(mut w, "E0103", r.part, program.tree_of(p, r.part).types[args[i]].at)
+            say(mut w, "E0103", r.part, places[i])
             return kinds.never(mut w.kinds)
         }
     }

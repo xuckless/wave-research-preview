@@ -1,0 +1,449 @@
+// Expressions: literals, names, fields and indexing. Operators are in `operators.wave`, what has blocks in `forms.wave`.
+import calls
+import constructors
+import context
+import convert
+import facts
+import fit
+import forms
+import hir
+import kinds
+import literals
+import matches
+import names
+import operators
+import program
+import span
+import tables
+import tree
+import wide
+import world
+
+pub fn is_whole(c: context.cx, t: kinds.ty_id) -> bool { facts.is_whole(c.w, t) }
+
+pub fn written_type(p: program, c: mut context.cx, t: tree.type_id) -> kinds.ty_id needs { alloc } {
+    let r = convert.reading(part: c.part, generics: world.copied(c.generics))
+    convert.ty(p, mut c.w, r, t)
+}
+
+pub fn written(p: program, c: context.cx, e: tree.expr_id) -> tree.expr from p { p.parts[c.part].tree.exprs[e] }
+
+pub fn spelled_name(p: program, c: context.cx, sym: names.symbol) -> string needs { alloc } {
+    "{names.shown(p.parts[c.part].tree.names, sym)}"
+}
+
+pub fn expr(p: program, c: mut context.cx, e: tree.expr_id, want: option[kinds.ty_id]) -> hir.ex_id needs { alloc } {
+    let made = expression(p, mut c, e, want)
+    // Names keep types, so they could double with each statement. That ends here.
+    if too_large(c, context.ty_of(c, made)) { return context.bad(mut c, "E0104", p.parts[c.part].tree.exprs[e].at) }
+    made
+}
+
+// Whether a type is made of more others than one may be.
+fn too_large(c: context.cx, t: kinds.ty_id) -> bool needs { alloc } {
+    var todo: vec[kinds.ty_id] = [t]
+    var count = 0
+    while len(todo) > 0 {
+        let next = pop(mut todo)
+        count = count + 1
+        if count > 256 { return true }
+        match c.w.kinds.types[next] {
+            y_named(_, every) => append(mut todo, every),
+            y_fn(f) => {
+                for x in f.params { push(mut todo, x.ty) }
+                push(mut todo, f.ret)
+                append(mut todo, f.failing)
+            },
+            y_param(_) | y_int(_) | y_never => { },
+        }
+    }
+    false
+}
+
+fn expression(p: program, c: mut context.cx, id: tree.expr_id, want: option[kinds.ty_id]) -> hir.ex_id needs { alloc } {
+    let e = p.parts[c.part].tree.exprs[id]
+    let at = e.at
+    match e.kind {
+        e_int(n) => {
+            var ty = c.usual.int
+            if want is some(w) { if is_whole(c, w) { ty = w } }
+            literals.integer(mut c, false, n, ty, at)
+        },
+        e_char(code) => {
+            var ty = if code < 128 { c.usual.byte } else { context.named(mut c, "u32", []) }
+            if want is some(w) { if is_whole(c, w) { ty = w } }
+            literals.integer(mut c, false, wide.of_u64(u64(code)), ty, at)
+        },
+        e_float(bits) => {
+            var ty = c.usual.float
+            if want is some(w) { if facts.is_float(c.w, w) { ty = w } }
+            literals.fraction(p, mut c, bits, ty, at)
+        },
+        e_bool(x) => {
+            let boolean = c.usual.boolean
+            context.add(mut c, at, boolean, x_bool(x))
+        },
+        e_str(parts) => literals.string_of(p, mut c, parts, at),
+        e_hole => context.bad(mut c, "E0190", at),
+        e_name(sym) => {
+            let n = spelled_name(p, c, sym)
+            name(p, mut c, n, want, at)
+        },
+        e_field(base, field) => member_or_field(p, mut c, id, base, field, want, at),
+        e_index(base, items) => index(p, mut c, base, items, at),
+        e_call(callee, args) => calls.call(p, mut c, callee, args, want, at, context.marks(handled: false, wait: w_no, front: at)),
+        e_unary(op, inner) => operators.unary(p, mut c, op, id, inner, want, at),
+        e_binary(op, a, b) => operators.binary(p, mut c, op, a, b, want, at),
+        e_between(a, first, x, second, b) => operators.between(p, mut c, a, first, x, second, b, at),
+        e_catch(inner, error, body) => forms.caught(p, mut c, inner, error, body, want, at),
+        e_else(inner, body) => forms.otherwise(p, mut c, inner, body, want, at),
+        e_block(b) => forms.block(p, mut c, b, want, at),
+        e_if(cond, then, other) => forms.when(p, mut c, cond, then, other, want, at),
+        e_with(binds, value, body, other) => forms.with_block(p, mut c, binds, value, body, other, want, at),
+        e_match(mode, value, arms) => matches.matching(p, mut c, mode, value, arms, want, at),
+        e_closure(_, _, _) => context.unbuilt(mut c, "closure", at),
+        e_array(items) => forms.array_of(p, mut c, items, want, at),
+        e_quant(every, bind, range, body) => forms.quant(p, mut c, every, bind, range, body, at),
+        e_nursery(_, _, _, _) => context.unbuilt(mut c, "nursery", at),
+    }
+}
+
+fn name(p: program, c: mut context.cx, n: str, want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
+    if context.find(c, n) is some(i) {
+        let ty = c.body.locals[i].ty
+        if context.is_a(c, ty, "nursery") { return context.unbuilt(mut c, "nursery", at) }
+        return context.add(mut c, at, ty, x_local(i))
+    }
+    let module = program.module_of(p, c.part)
+    let whole = program.joined(module, n)
+    if constant(mut c, whole, at) is some(e) { return e }
+    if n == "none" {
+        if want is some(w) { if context.is_a(c, w, "maybe") { return context.add(mut c, at, w, x_no_ref) } }
+    }
+    if constructors.plain_variant(p, mut c, none, n, want, at) is some(e) { return e }
+    if contains(c.w.fns, world.key(module, n)) { return context.unbuilt(mut c, "function value", at) }
+    context.bad(mut c, "E0101", at)
+}
+
+fn constant(c: mut context.cx, name: str, at: span) -> option[hir.ex_id] needs { alloc } {
+    var found: option[kinds.ty_id] = none
+    with ty = lookup(c.w.consts, name) { found = some(copy ty) } else { }
+    if found is some(ty) { return some(context.add(mut c, at, ty, x_const("{name}"))) }
+    none
+}
+
+// The module that is called `m` here, where no variable is.
+pub fn module_named(p: program, c: context.cx, m: str) -> option[string] needs { alloc } {
+    if context.find(c, m) is some(_) { return none }
+    for have in c.w.modules { if have == m { return some("{m}") } }
+    var found: option[string] = none
+    with full = lookup(p.parts[c.part].names, m) { found = some(copy full) } else { }
+    found
+}
+
+pub fn has_module(p: program, module: str) -> bool {
+    for part in p.parts { if part.module == module { return true } }
+    false
+}
+
+// The full name of a type that `e` may be, which can have a module in front.
+pub fn type_named(p: program, c: context.cx, e: tree.expr_id) -> option[string] needs { alloc } {
+    match p.parts[c.part].tree.exprs[e].kind {
+        e_name(sym) => {
+            let n = spelled_name(p, c, sym)
+            world.whole(p, c.w, n, c.part)
+        },
+        e_field(module, own) => {
+            if p.parts[c.part].tree.exprs[module].kind is e_name(sym) {
+                let m = spelled_name(p, c, sym)
+                if context.find(c, m) is none {
+                    let dotted = program.joined(m, program.text(p, c.part, own))
+                    let full = world.whole(p, c.w, dotted, c.part)
+                    if full is some(found) { if contains(c.w.types, found) { return some(copy found) } }
+                }
+            }
+            none
+        },
+        _ => none,
+    }
+}
+
+// Whether this is a field that only its own module sees.
+pub fn is_hidden_field(p: program, c: context.cx, name: str, field: str) -> bool needs { alloc } {
+    var home = ""
+    var found = false
+    let at_home = world.home(c.w, name)
+    if at_home is some(h) {
+        found = true
+        append(mut home, h)
+    }
+    if not found or home == program.module_of(p, c.part) { return false }
+    var hidden = false
+    with info = lookup(c.w.types, name) { hidden = kinds.holds(info.private, field) } else { }
+    hidden
+}
+
+pub type named_variant = enum {
+    // The name is no enum.
+    nm_no,
+    nm_yes,
+    nm_bad(hir.ex_id),
+}
+
+// Whether `of.n` is the variant `n` of the enum `of`. Only a type can stand in front of it in a pattern.
+pub fn enum_named(p: program, c: mut context.cx, of: str, n: str, at: span, pattern: bool) -> named_variant needs { alloc } {
+    var has = false
+    var is_enum = false
+    with info = lookup(c.w.types, of) {
+        if info.shape is st_enum(variants) {
+            is_enum = true
+            for v in variants { if v.name == n { has = true } }
+        }
+    } else { }
+    if not is_enum { return nm_no }
+    let written = spelled(p, c, of)
+    var module = false
+    if module_named(p, c, written) is some(m) {
+        let full = program.joined(m, n)
+        module = not has or contains(c.w.fns, world.key(m, n)) or (has_module(p, m) and contains(c.w.consts, full))
+    }
+    var generic = false
+    for g in c.generics { if g.name == written { generic = true } }
+    let variable = if context.find(c, written) is some(_) { not pattern } else { false }
+    if generic or variable or (module and not pattern) {
+        if has { return nm_bad(context.bad(mut c, "E0107", at)) }
+        return nm_no
+    }
+    if has {
+        if world.private(p, mut c.w, of, c.part, at) {
+            let never = c.usual.never
+            return nm_bad(context.add(mut c, at, never, x_bad))
+        }
+        return nm_yes
+    }
+    nm_bad(context.bad(mut c, "E0101", at))
+}
+
+// How a type is written here, as far as a variable, a type parameter or a module could have that name.
+fn spelled(p: program, c: context.cx, name: str) -> string needs { alloc } {
+    let home = world.home(c.w, name)
+    if home is some(h) {
+        let own = program.own(name)
+        if h == program.module_of(p, c.part) { return "{own}" }
+        // Another file imports the first one by its name, which is not known here. Nothing else has a dot in it.
+        if len(h) == 0 { return "root.{own}" }
+        let short = program.short(h)
+        if program.leads(short, own) { return "{own}" }
+        return "{short}.{own}"
+    }
+    "{name}"
+}
+
+fn member_or_field(p: program, c: mut context.cx, whole: tree.expr_id, base: tree.expr_id, field: tree.name, want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
+    let wanted = "{program.text(p, c.part, field)}"
+    let of_type = type_named(p, c, base)
+    if of_type is some(of) {
+        match enum_named(p, mut c, of, wanted, at, false) {
+            nm_bad(bad) => { return bad },
+            nm_yes => {
+                if constructors.plain_variant(p, mut c, some(copy of), wanted, want, at) is some(e) { return e }
+                return context.unbuilt(mut c, "variant", at)
+            },
+            nm_no => { },
+        }
+    }
+    // Next to its module a type looks like something that the module has.
+    let itself = type_named(p, c, whole)
+    if itself is some(of) {
+        var is_enum = false
+        with info = lookup(c.w.types, of) { if info.shape is st_enum(_) { is_enum = true } } else { }
+        if is_enum { return context.bad(mut c, "E0101", at) }
+    }
+    if p.parts[c.part].tree.exprs[base].kind is e_name(sym) {
+        let m = spelled_name(p, c, sym)
+        if module_named(p, c, m) is some(module) {
+            if has_module(p, module) or not contains(c.w.fns, world.key(m, wanted)) { return member(p, mut c, module, wanted, field.at, at) }
+        }
+    }
+    let of = expr(p, mut c, base, none)
+    let ty = context.peel(c, context.ty_of(c, of))
+    let fields = facts.fields(mut c.w, ty)
+    var name = ""
+    if c.w.kinds.types[ty] is y_named(n, _) { name = copy n }
+    var is_struct = false
+    with info = lookup(c.w.types, name) { if info.shape is st_struct(_) { is_struct = true } } else { }
+    if not is_struct or (len(fields) == 0 and is_sealed(name)) {
+        if context.ty_of(c, of) == c.usual.never {
+            let never = c.usual.never
+            return context.add(mut c, at, never, x_bad)
+        }
+        return context.bad(mut c, "E0117", field.at)
+    }
+    for i, f in fields {
+        if f.name == wanted {
+            if is_hidden_field(p, c, name, wanted) { return context.bad(mut c, "E0127", field.at) }
+            return context.add(mut c, at, f.ty, x_field(of, i))
+        }
+    }
+    context.bad(mut c, "E0117", field.at)
+}
+
+// `limit` or `twice` in `b.limit` and `b.twice`, where `b` is a module of the program.
+fn member(p: program, c: mut context.cx, module: str, name: str, name_at: span, at: span) -> hir.ex_id needs { alloc } {
+    let full = program.joined(module, name)
+    if world.private(p, mut c.w, full, c.part, name_at) {
+        let never = c.usual.never
+        return context.add(mut c, name_at, never, x_bad)
+    }
+    if constant(mut c, full, at) is some(e) { return e }
+    if contains(c.w.fns, world.key(module, name)) { return context.unbuilt(mut c, "function value", at) }
+    context.bad(mut c, "E0101", name_at)
+}
+
+fn index(p: program, c: mut context.cx, base: tree.expr_id, items: slice[tree.bracket], at: span) -> hir.ex_id needs { alloc } {
+    let of = expr(p, mut c, base, none)
+    let ty = context.peel(c, context.ty_of(c, of))
+    var from = false
+    var named = false
+    var written: option[tree.expr_id] = none
+    if len(items) == 1 {
+        match items[0] {
+            b_expr(e) => { written = some(e) },
+            b_from(e) => {
+                written = some(e)
+                from = true
+            },
+            b_type(_) => { },
+        }
+    }
+    if c.w.kinds.types[ty] is y_named(_, _) { named = true }
+    var key_expr = base
+    var has_key = false
+    if written is some(e) {
+        key_expr = e
+        has_key = true
+    }
+    if not has_key or not named {
+        if context.ty_of(c, of) == c.usual.never {
+            let never = c.usual.never
+            return context.add(mut c, at, never, x_bad)
+        }
+        return context.bad(mut c, "E0114", at)
+    }
+    let name = context.head(c, ty)
+    let given = context.args(c, ty)
+    let int = c.usual.int
+    var key_ty = int
+    var elem = c.usual.never
+    var slice: option[kinds.ty_id] = none
+    match name {
+        "vec" | "slice" | "array" | "buf" => {
+            elem = given[0]
+            slice = some(context.of(mut c, "slice", given[0]))
+        },
+        // Its elements need not lie side by side.
+        "ringbuf" | "slice.gap" => { elem = given[0] },
+        "string" | "str" => {
+            elem = c.usual.byte
+            slice = some(context.named(mut c, "str", []))
+        },
+        "store" => {
+            key_ty = given[0]
+            elem = given[1]
+        },
+        "pool" => {
+            key_ty = context.of(mut c, "handle", given[0])
+            elem = given[0]
+        },
+        _ => { return context.bad(mut c, "E0114", at) },
+    }
+    let key_at = p.parts[c.part].tree.exprs[key_expr].at
+    var ranged = false
+    var low = key_expr
+    var high: option[tree.expr_id] = none
+    if from {
+        ranged = true
+    } else if p.parts[c.part].tree.exprs[key_expr].kind is e_binary(op, a, b) {
+        if op == op_range {
+            ranged = true
+            low = a
+            high = some(b)
+        }
+    }
+    var sliceable = false
+    if slice is some(_) { sliceable = true }
+    if from and not sliceable { return context.bad(mut c, "E0114", at) }
+    if ranged {
+        if slice is some(sliced) {
+            let start = fit.expr_as(p, mut c, low, key_ty)
+            let stop = high_end(p, mut c, high, key_ty, key_at)
+            let range_ty = context.of(mut c, "range", key_ty)
+            let range = context.add(mut c, key_at, range_ty, x_range(start, stop))
+            return context.add(mut c, at, sliced, x_index(of, range))
+        }
+    }
+    let made = fit.expr_as(p, mut c, key_expr, key_ty)
+    context.add(mut c, at, elem, x_index(of, made))
+}
+
+pub fn is_sealed(name: str) -> bool {
+    for x in tables.sealed { if x == name { return true } }
+    false
+}
+
+fn high_end(p: program, c: mut context.cx, high: option[tree.expr_id], key_ty: kinds.ty_id, at: span) -> hir.ex_id needs { alloc } {
+    if high is some(b) { return fit.expr_as(p, mut c, b, key_ty) }
+    context.add(mut c, at, key_ty, x_end)
+}
+
+pub fn present(c: mut context.cx, e: hir.ex_id) needs { alloc } {
+    if context.is_a(c, context.ty_of(c, e), "maybe") { context.say(mut c, "E0114", context.at_of(c, e)) }
+}
+
+// A function that one of several branches gives does what any of them may do, and is held and called like the strictest.
+pub fn chosen(c: mut context.cx, e: hir.ex_id) needs { alloc } {
+    let ty = context.ty_of(c, e)
+    let is_fn = if c.w.kinds.types[ty] is y_fn(_) { true } else { false }
+    if is_fn { context.missing(mut c, "function value") }
+}
+
+// Whether this calls an `access fn` or an `iter fn`.
+pub fn opens(c: context.cx, e: hir.ex_id) -> bool needs { alloc } {
+    match c.body.exprs[e].kind {
+        x_call(made) => if made.callee is to_fn(m, n) {
+            var found = false
+            with id = lookup(c.w.fns, world.key(m, n)) {
+                let kind = c.w.sigs[id].kind
+                found = kind == fn_access or kind == fn_iter
+            } else { }
+            found
+        } else { false },
+        x_try(x) => opens(c, x),
+        x_catch_block(x, _, _) => opens(c, x),
+        _ => false,
+    }
+}
+
+// The value that a `with` or a `for` opens. Only there may a call to an `access fn` or an `iter fn` stand.
+pub fn opening(p: program, c: mut context.cx, id: tree.expr_id, kind: tree.fn_kind) -> hir.ex_id needs { alloc } {
+    var call = id
+    match p.parts[c.part].tree.exprs[id].kind {
+        e_unary(op, x) => { if op == u_try { call = x } },
+        e_catch(x, _, _) => { call = x },
+        e_else(x, _) => { call = x },
+        _ => { },
+    }
+    let found = calls.awaited(p, c, call)
+    let outer = c.opened
+    c.opened = some(context.opening(at: p.parts[c.part].tree.exprs[found.call].at, kind: kind))
+    let made = expr(p, mut c, id, none)
+    c.opened = outer
+    if opens(c, made) {
+        let opened_kind = copy c.body.exprs[made].kind
+        if opened_kind is x_catch_block(_, _, b) {
+            let at = c.body.blocks[b].at
+            if c.body.blocks[b].ty != c.usual.never { context.say(mut c, "E0308", at) }
+        }
+    }
+    made
+}

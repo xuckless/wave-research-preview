@@ -1,0 +1,92 @@
+// The loops over what a list, a range or an `iter fn` gives.
+import context
+import infer
+import fit
+import hir
+import kinds
+import program
+import span
+import bodies
+import tree
+
+pub fn body(p: program, c: mut context.cx, id: tree.block_id) -> hir.block_id needs { alloc } {
+    let last = context.top(c)
+    push(mut c.frames[last].loops, false)
+    let unit = c.usual.unit
+    let made = bodies.block(p, mut c, id, some(unit))
+    c.left_loop = pop(mut c.frames[last].loops)
+    made
+}
+
+pub fn for_stmt(p: program, c: mut context.cx, at: span, across: tree.across, binds: slice[tree.bind], seq: tree.expr_id, run: tree.block_id) -> hir.st_kind needs { alloc } {
+    match across {
+        a_turn => { },
+        a_await => { return unbuilt_loop(mut c, "channel", at) },
+        a_par | a_await_par => { return unbuilt_loop(mut c, "par for", at) },
+    }
+    var names: vec[found] = []
+    let over = sequence(p, mut c, binds, seq, mut names)
+    let moved = if c.body.exprs[over].kind is x_move(_) { true } else { false }
+    if moved and len(binds) == 1 { return unbuilt_loop(mut c, "for in move", at) }
+    context.push_scope(mut c)
+    var made: vec[i64] = []
+    for n in names {
+        push(mut made, context.declare(mut c, program.text(p, c.part, n.name), n.name.at, n.ty, n.origin))
+    }
+    let done = body(p, mut c, run)
+    context.pop_scope(mut c)
+    hir.st_kind.st_for(move made, over, done)
+}
+
+fn unbuilt_loop(c: mut context.cx, why: str, at: span) -> hir.st_kind needs { alloc } {
+    let made = context.unbuilt(mut c, why, at)
+    hir.st_kind.st_do(made)
+}
+
+type found = struct { name: tree.name, ty: kinds.ty_id, origin: hir.origin }
+
+// What a loop goes over, and the name, type and origin of each part of an item.
+fn sequence(p: program, c: mut context.cx, binds: slice[tree.bind], seq: tree.expr_id, items: mut vec[found]) -> hir.ex_id needs { alloc } {
+    let over = infer.opening(p, mut c, seq, tree.fn_kind.fn_iter)
+    let ty = context.ty_of(c, over)
+    let peeled = context.peel(c, ty)
+    let name = context.head(c, peeled)
+    let given = context.args(c, peeled)
+    var types: vec[kinds.ty_id] = []
+    match name {
+        "range" | "vec" | "slice" | "array" | "buf" | "items" => { if len(given) > 0 { push(mut types, given[0]) } },
+        "map" => append(mut types, given),
+        "channel.receiver" => context.missing(mut c, "channel"),
+        _ => { },
+    }
+    // What a list lends has a place. The items of a range are numbers already, an `iter fn` counts nothing, and what a
+    // list gives away leaves it.
+    let moved = if c.body.exprs[over].kind is x_move(_) { true } else { false }
+    let listed = match name {
+        "vec" | "slice" | "array" | "buf" | "items" => true,
+        _ => false,
+    }
+    let counted = not infer.opens(c, over) and not moved and listed
+    let places = if counted and len(binds) == 2 { 1 } else { 0 }
+    let own = len(binds) - places
+    if len(types) != own and ty != c.usual.never { context.say(mut c, "E0114", context.at_of(c, over)) }
+    if places == 1 { if binds[0].mutable { context.say(mut c, "E0205", binds[0].name.at) } }
+    if moved {
+        if name != "vec" { context.say(mut c, "E0213", context.at_of(c, over)) }
+    } else {
+        var mutable = false
+        for b in binds { if b.mutable { mutable = true } }
+        if mutable { fit.writable(mut c, over) }
+    }
+    let range = context.is_a(c, ty, "range")
+    if places == 1 {
+        push(mut items, found(name: binds[0].name, ty: c.usual.int, origin: hir.origin.o_owned(binds[0].mutable)))
+    }
+    for i in 0..own {
+        let b = binds[places + i]
+        let item = if i < len(types) { types[i] } else { c.usual.never }
+        let origin = if range { hir.origin.o_owned(false) } else { hir.origin.o_ref(b.mutable) }
+        push(mut items, found(name: b.name, ty: item, origin: origin))
+    }
+    over
+}

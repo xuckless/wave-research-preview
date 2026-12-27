@@ -158,8 +158,13 @@ pub fn shown_all(k: kinds, every: slice[ty_id], between: str) -> string needs { 
 fn show_into(k: kinds, t: ty_id, out: mut string) needs { alloc } {
     match k.types[t] {
         y_named(n, args) => {
-            append(mut out, n)
-            if len(args) > 0 { append(mut out, "[{shown_all(k, args, ", ")}]") }
+            if n == "maybe" and len(args) == 1 {
+                show_into(k, args[0], mut out)
+                append(mut out, "?")
+            } else {
+                append(mut out, n)
+                if len(args) > 0 { append(mut out, "[{shown_all(k, args, ", ")}]") }
+            }
         },
         y_param(n) => append(mut out, n),
         y_int(n) => append(mut out, wide.decimal(n)),
