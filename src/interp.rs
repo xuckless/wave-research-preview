@@ -401,7 +401,15 @@ impl<'a> Interp<'a> {
         let a = self.eval(a)?;
         let b = self.eval(b)?;
         let holds = self.binary(*op, &a, &b, e.at)? == Value::Bool(true);
-        Ok((holds, if holds { String::new() } else { format!(": the sides are {} and {}", self.show(&a), self.show(&b)).replace('\0', "\\0") }))
+        if holds {
+            return Ok((true, String::new()));
+        }
+        let (a, b) = (self.show(&a), self.show(&b));
+        // Two sides that look alike, one with a line end where the other has `\n`, are told with both written out.
+        let flat = |s: &str| s.replace('\n', "\\n");
+        let alike = a != b && flat(&a) == flat(&b);
+        let told = |s: String| if alike { flat(&s.replace('\\', "\\\\")) } else { s };
+        Ok((false, format!(": the sides are {} and {}", told(a), told(b)).replace('\0', "\\0")))
     }
 
     /// The same for an example, which has no effects and so may run again.
