@@ -1,0 +1,12 @@
+// A parameter whose type says what it needs at most may be called in a `lock` block where all of that may.
+fn changed(m: mutex[i64], how: fn(i64) -> i64 needs { alloc }) needs { lock, how } {
+    with mut n = lock(m) { n = how(n) }
+}
+
+fn twice(n: i64) -> i64 needs { alloc } { len("{n}") + 2 * n - len("{n}") }
+
+test "what is given counts, in a lock block too" {
+    let m = mutex.new(21)
+    changed(m, twice)
+    with n = lock(m) { assert n == 42 }
+}

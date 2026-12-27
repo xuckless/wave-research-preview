@@ -43,8 +43,8 @@ pub type st_kind = enum {
     // Only when a failure leaves, where it is true.
     st_defer(bool, st_at),
     st_assert(ex_id),
-    // The names, what is gone over, and the body.
-    st_for(vec[i64], ex_id, block_id),
+    // The names, what is gone over, the body, and the counter that it shares with other loops over the same.
+    st_for(vec[i64], ex_id, block_id, option[ex_id]),
     st_while(ex_id, block_id),
     // `par for`: what is gone over, and what runs for each item.
     st_par(ex_id, ex_id),

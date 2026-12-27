@@ -1,0 +1,88 @@
+// What may be done in a place that allows less than the function around it: a `lock` block, the body of a `par for`, the
+// work of an isolate.
+import context
+import convert
+import doing
+import lookup
+
+// One row of each: what is allowed, and what is refused. A row speaks of all that it covers, and the first that does
+// decides, so the allowed are asked first.
+pub type place = copy enum { in_lock, in_items, in_waiting_items, in_work, in_waiting_work } derives eq
+
+// One row for each effect that a place says something of. A row speaks of all that it covers, and the first of its place
+// that does decides, so those that are allowed stand first. A text is no type argument, so the row is generic in it.
+type row[t] = struct { of: place, need: t, may: bool }
+
+const rows: array[row[str], 46] = [
+    row(of: in_lock, need: "alloc", may: true),
+    row(of: in_lock, need: "par", may: true),
+    row(of: in_lock, need: "io.clock", may: true),
+    row(of: in_lock, need: "io.rand", may: true),
+    row(of: in_lock, need: "io.env", may: true),
+    row(of: in_lock, need: "io.fs.read", may: true),
+    row(of: in_lock, need: "io.fs.write", may: true),
+    row(of: in_lock, need: "io.net.connect", may: true),
+    row(of: in_lock, need: "io.net.listen", may: true),
+    row(of: in_lock, need: "io.proc", may: true),
+    row(of: in_lock, need: "ffi", may: true),
+    row(of: in_lock, need: "io", may: false),
+    row(of: in_lock, need: "suspend", may: false),
+    row(of: in_lock, need: "lock", may: false),
+    row(of: in_items, need: "alloc", may: true),
+    row(of: in_items, need: "par", may: true),
+    row(of: in_items, need: "lock", may: true),
+    row(of: in_items, need: "io.clock", may: true),
+    row(of: in_items, need: "io.term", may: true),
+    row(of: in_items, need: "io", may: false),
+    row(of: in_items, need: "suspend", may: false),
+    row(of: in_items, need: "ffi", may: false),
+    row(of: in_waiting_items, need: "suspend", may: true),
+    row(of: in_waiting_items, need: "io", may: true),
+    row(of: in_waiting_items, need: "alloc", may: true),
+    row(of: in_waiting_items, need: "par", may: true),
+    row(of: in_waiting_items, need: "lock", may: true),
+    row(of: in_waiting_items, need: "io.clock", may: true),
+    row(of: in_waiting_items, need: "io.term", may: true),
+    row(of: in_waiting_items, need: "ffi", may: false),
+    row(of: in_work, need: "alloc", may: true),
+    row(of: in_work, need: "io.clock", may: true),
+    row(of: in_work, need: "io.term", may: true),
+    row(of: in_work, need: "suspend", may: true),
+    row(of: in_work, need: "lock", may: false),
+    row(of: in_work, need: "io", may: false),
+    row(of: in_work, need: "par", may: false),
+    row(of: in_work, need: "ffi", may: false),
+    row(of: in_waiting_work, need: "io", may: true),
+    row(of: in_waiting_work, need: "par", may: true),
+    row(of: in_waiting_work, need: "alloc", may: true),
+    row(of: in_waiting_work, need: "io.clock", may: true),
+    row(of: in_waiting_work, need: "io.term", may: true),
+    row(of: in_waiting_work, need: "suspend", may: true),
+    row(of: in_waiting_work, need: "lock", may: false),
+    row(of: in_waiting_work, need: "ffi", may: false),
+]
+
+pub fn unfit(c: context.cx, where: place, need: str) -> bool needs { alloc } {
+    for x in rows { if x.of == where and convert.covers(x.need, need) { return not x.may } }
+    // A parameter does what its type does, and a method that a bound names at most what its interface says.
+    if doing.limit(c, need) is some(under) {
+        for x in under { if unfit(c, where, x) { return true } }
+        return false
+    }
+    let parts = collect(split(convert.waited(need), "."))
+    if len(parts) == 2 {
+        for g in c.generics {
+            if g.name != parts[0] { continue }
+            for face in g.bounds {
+                let sig = lookup.method_of(c, face, parts[1]) else { continue }
+                for x in sig.needed {
+                    var given = false
+                    for p in sig.params { if p.name == convert.waited(x) { given = true } }
+                    if not given and unfit(c, where, x) { return true }
+                }
+                return false
+            }
+        }
+    }
+    true
+}

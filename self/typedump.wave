@@ -258,7 +258,7 @@ fn st(p: mut printer, k: kinds, b: hir.body, depth: i64, s: hir.st) needs { allo
             line(mut p, depth, "failed {at}")
             ex(mut p, k, b, depth + 1, e)
         },
-        st_for(binds, seq, body) => {
+        st_for(binds, seq, body, _) => {
             line(mut p, depth, "for {numbers(binds)} {at}")
             ex(mut p, k, b, depth + 1, seq)
             block(mut p, k, b, depth + 1, body)

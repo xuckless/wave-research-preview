@@ -12,6 +12,7 @@ import kinds
 import literals
 import matches
 import names
+import nurseries
 import operators
 import program
 import sizes
@@ -85,14 +86,14 @@ fn expression(p: program, c: mut context.cx, id: tree.expr_id, want: option[kind
         e_closure(captures, params, body) => closures.closure(p, mut c, captures, params, body, want, at),
         e_array(items) => forms.array_of(p, mut c, items, want, at),
         e_quant(every, bind, range, body) => forms.quant(p, mut c, every, bind, range, body, at),
-        e_nursery(_, _, _, _) => context.unbuilt(mut c, "nursery", at),
+        e_nursery(name, size, limit, body) => nurseries.opened(p, mut c, name, size, limit, body, want, at, context.marks(handled: false, wait: hir.waiting.w_no, front: at)),
     }
 }
 
 fn name(p: program, c: mut context.cx, n: str, want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
     if context.find(c, n) is some(i) {
         let ty = c.body.locals[i].ty
-        if context.is_a(c, ty, "nursery") { return context.unbuilt(mut c, "nursery", at) }
+        if context.is_a(c, ty, "nursery") { return nurseries.no_value(mut c, at) }
         var moved = false
         if c.moved_in is some(gone) {
             for x in gone { if x == i { moved = true } }

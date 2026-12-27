@@ -12,6 +12,7 @@ import kinds
 import lookup
 import names
 import namespaces
+import nurseries
 import operators
 import program
 import span
@@ -40,7 +41,7 @@ pub fn marked(p: program, c: mut context.cx, id: tree.expr_id, want: option[kind
     let e = p.parts[c.part].tree.exprs[id]
     match e.kind {
         e_call(callee, args) => some(call(p, mut c, callee, args, want, e.at, marks)),
-        e_nursery(_, _, _, _) => some(context.unbuilt(mut c, "nursery", e.at)),
+        e_nursery(name, size, limit, body) => some(nurseries.opened(p, mut c, name, size, limit, body, want, e.at, marks)),
         _ => none,
     }
 }
@@ -303,7 +304,7 @@ fn bare(
         }
     }
     let own = lookup.has_fn(c, here, n) and not nursery_first
-    if n == "spawn" and not own { return context.unbuilt(mut c, "nursery", at) }
+    if n == "spawn" and not own { return nurseries.spawn(p, mut c, args, at, marks) }
     if n == "lock" {
         if context.find(c, n) is none { if not lookup.has_fn(c, here, n) { return context.bad(mut c, "E0308", at) } }
     }

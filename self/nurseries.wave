@@ -1,0 +1,140 @@
+// Nurseries, the tasks started in them, and what may not leave one.
+import bodies
+import closures
+import context
+import fit
+import hir
+import infer
+import kinds
+import program
+import span
+import tables
+import tree
+import wide
+
+// `size` is what stands in brackets: how many tasks there is room for.
+pub fn opened(
+    p: program,
+    c: mut context.cx,
+    name: tree.name,
+    size: option[wide],
+    time: option[tree.expr_id],
+    body: tree.block_id,
+    want: option[kinds.ty_id],
+    at: span,
+    marks: context.marks,
+) -> hir.ex_id needs { alloc } {
+    var limit: option[hir.ex_id] = none
+    if time is some(d) {
+        let duration = kinds.plain(mut c.w.kinds, "clock.duration")
+        let made = fit.expr_as(p, mut c, d, duration)
+        context.need(mut c, "io.clock", context.at_of(c, made))
+        limit = some(made)
+    }
+    var grows = true
+    if size is some(n) {
+        grows = false
+        if wide.is_zero(n) { context.say(mut c, "E0106", at) }
+    }
+    context.push_scope(mut c)
+    let ty = kinds.plain(mut c.w.kinds, "nursery")
+    let local = context.declare(mut c, program.text(p, c.part, name), name.at, ty, hir.origin.o_ref(false))
+    push(mut c.nurseries, context.open_nursery(local: local, grows: grows, failing: []))
+    // What fails in the block is the nursery's to hand on.
+    let last = context.top(c)
+    let declared = replace(mut c.frames[last].failing, [])
+    let gathers = c.frames[last].gathers
+    if gathers == g_nothing or gathers == g_test { c.frames[last].gathers = g_failures }
+    let run = bodies.block(p, mut c, body, want)
+    c.frames[last].gathers = gathers
+    var failing = replace(mut c.frames[last].failing, move declared)
+    context.pop_scope(mut c)
+    var tasks: vec[kinds.ty_id] = []
+    let done = pop(mut c.nurseries)
+    append(mut tasks, copy done.failing)
+    if limit is some(_) { push(mut tasks, kinds.plain(mut c.w.kinds, "timed_out")) }
+    for t in tasks {
+        var there = false
+        for had in failing { if had == t { there = true } }
+        if not there { push(mut failing, t) }
+    }
+    context.need(mut c, "suspend", at)
+    match marks.wait {
+        w_no => context.say(mut c, "E0701", at),
+        w_inside => { },
+        w_boxed => context.say(mut c, "E0702", at),
+    }
+    if not marks.handled and len(failing) > 0 { context.say(mut c, "E0119", at) }
+    let gives = c.body.blocks[run].ty
+    let made = context.add(mut c, at, gives, x_nursery(local, limit, run, move failing))
+    kept(mut c, made)
+    made
+}
+
+// What must be used up does not leave a nursery, since it would be lost if a task failed while the nursery waits.
+pub fn kept(c: mut context.cx, e: hir.ex_id) needs { alloc } {
+    let ty = context.ty_of(c, e)
+    if context.class_in(mut c, ty) == k_linear { context.say(mut c, "E0706", context.at_of(c, e)) }
+}
+
+// The name of a nursery stands in one place.
+pub fn no_value(c: mut context.cx, at: span) -> hir.ex_id needs { alloc } { context.bad(mut c, "E0705", at) }
+
+pub fn spawn(p: program, c: mut context.cx, args: slice[tree.arg], at: span, marks: context.marks) -> hir.ex_id needs { alloc } {
+    var named: option[i64] = none
+    var named_at = at
+    if len(args) > 0 {
+        let first = p.parts[c.part].tree.exprs[args[0].value]
+        if first.kind is e_name(sym) {
+            let n = infer.spelled_name(p, c, sym)
+            if context.find(c, n) is some(i) {
+                if context.is_a(c, c.body.locals[i].ty, "nursery") {
+                    named = some(i)
+                    named_at = first.at
+                }
+            }
+        }
+    }
+    let local = named else { return context.bad(mut c, "E0705", at) }
+    var found: option[i64] = none
+    for i, n in c.nurseries { if n.local == local { found = some(i) } }
+    let open = found else { return no_value(mut c, named_at) }
+    var closure = false
+    if len(args) == 2 {
+        var labelled = false
+        if args[1].label is some(_) { labelled = true }
+        if not labelled and not args[1].mutable {
+            if p.parts[c.part].tree.exprs[args[1].value].kind is e_closure(_, params, _) {
+                closure = true
+                if len(params) > 0 { context.say(mut c, "E0105", p.parts[c.part].tree.exprs[args[1].value].at) }
+            }
+        }
+    }
+    if not closure { return context.bad(mut c, "E0105", at) }
+    let unit = c.usual.unit
+    // Its own `fails` and `needs` are taken over below.
+    let wanted = kinds.intern(mut c.w.kinds, y_fn(kinds.fn_ty(pointer: false, mode: m_move, params: [], ret: unit, failing: [], open: true, needed: [])))
+    let task = infer.expr(p, mut c, args[1].value, some(wanted))
+    var given: vec[hir.ex_id] = [task]
+    closures.room_for_each(mut c, given)
+    let ty = context.ty_of(c, task)
+    if copy c.w.kinds.types[ty] is y_fn(f) {
+        // The task runs later, when nothing is held.
+        let last = context.top(c)
+        let locked = c.frames[last].locked
+        c.frames[last].locked = false
+        for n in f.needed { context.need(mut c, n, at) }
+        c.frames[last].locked = locked
+        for t in f.failing {
+            var there = false
+            for had in c.nurseries[open].failing { if had == t { there = true } }
+            if not there { push(mut c.nurseries[open].failing, t) }
+        }
+    }
+    match marks.wait {
+        w_no => { if c.nurseries[open].grows { context.need(mut c, "alloc", at) } else { context.say(mut c, "E0701", at) } },
+        w_inside => { if c.nurseries[open].grows { context.say(mut c, "E0702", at) } else { context.need(mut c, "suspend", at) } },
+        w_boxed => context.say(mut c, "E0702", at),
+    }
+    context.add(mut c, at, unit, x_spawn(local, task, marks.wait, 1))
+}

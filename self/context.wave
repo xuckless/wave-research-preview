@@ -3,6 +3,7 @@
 import convert
 import doing
 import facts
+import fits
 import hir
 import kinds
 import span
@@ -62,6 +63,9 @@ pub type usual = copy struct {
 // The value goes by these names, and it took these along, or they were taken along by what it took.
 pub type holds = struct { pub names: vec[i64], pub inside: vec[i64] }
 
+// A nursery whose tasks may be started here: its name, whether it grows, and what its tasks fail with.
+pub type open_nursery = struct { pub local: i64, pub grows: bool, pub failing: vec[kinds.ty_id] }
+
 pub type cx = struct {
     pub w: world,
     // The part that the definition is written in.
@@ -90,6 +94,8 @@ pub type cx = struct {
     pub whole_value: option[span],
     pub scopes: vec[vec[binding]],
     pub frames: vec[frame],
+    // The nurseries around this point, but none from outside a closure or a deferred statement.
+    pub nurseries: vec[open_nursery],
     // Whether the loop checked last can be left by `break`.
     pub left_loop: bool,
     pub opened: option[opening],
@@ -111,7 +117,7 @@ pub fn new(w: move world) -> cx needs { alloc } {
         text: kinds.plain(mut made.kinds, "string"),
         byte: kinds.plain(mut made.kinds, "u8"),
     )
-    cx(w: move made, part: 0, body: hir.new(), generics: [], fails_like: [], constant: false, params: 0, named: [], compared: [], moved_in: none, in_audit: false, declares_c: false, held: map.new(), whole_value: none, scopes: [], frames: [], left_loop: false, opened: none, in_function: false, todo: "", usual: ids)
+    cx(w: move made, part: 0, body: hir.new(), generics: [], fails_like: [], constant: false, params: 0, named: [], compared: [], moved_in: none, in_audit: false, declares_c: false, held: map.new(), whole_value: none, scopes: [], frames: [], nurseries: [], left_loop: false, opened: none, in_function: false, todo: "", usual: ids)
 }
 
 pub fn open(c: mut cx, generics: slice[world.generic], made: move frame) needs { alloc } {
@@ -128,6 +134,7 @@ pub fn open(c: mut cx, generics: slice[world.generic], made: move frame) needs {
     _ = replace(mut c.held, map.new())
     _ = replace(mut c.scopes, [[]])
     _ = replace(mut c.frames, [move made])
+    _ = replace(mut c.nurseries, [])
     c.left_loop = false
     c.opened = none
     c.in_function = false
@@ -242,15 +249,6 @@ pub fn declare(c: mut cx, name: str, at: span, ty: kinds.ty_id, origin: hir.orig
     i
 }
 
-// What a `lock` block may need. Whatever is not here is refused as well.
-fn may_be_held(effect: str) -> bool {
-    match effect {
-        "alloc" | "par" | "io.clock" | "io.rand" | "io.env" | "io.fs.read" | "io.fs.write" | "io.net.connect" |
-            "io.net.listen" | "io.proc" | "ffi" => true,
-        _ => false,
-    }
-}
-
 pub fn need(c: mut cx, effect: str, at: span) needs { alloc } {
     // No `needs` can speak of a function whose type leaves open what it needs.
     if effect == doing.OPEN {
@@ -260,7 +258,7 @@ pub fn need(c: mut cx, effect: str, at: span) needs { alloc } {
     let last = top(c)
     // Whether the package of the file answers for its C decides what is said here, which is for step 3.
     if effect == "ffi" and c.declares_c and c.frames[last].gathers != g_everything { missing(mut c, "c") }
-    if c.frames[last].locked and not may_be_held(effect) { say(mut c, "E0716", at) }
+    if c.frames[last].locked and fits.unfit(c, fits.place.in_lock, effect) { say(mut c, "E0716", at) }
     for have in c.frames[last].needed { if convert.covers(have, effect) { return } }
     push(mut c.frames[last].needed, "{effect}")
     // Pushed above, so each missing effect is reported once for each function.

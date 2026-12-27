@@ -28,7 +28,7 @@ pub fn closure(p: program, c: mut context.cx, captures: slice[tree.capture], par
         let found = context.find(c, name)
         if found is some(i) {
             if context.is_a(c, c.body.locals[i].ty, "nursery") {
-                context.missing(mut c, "nursery")
+                context.say(mut c, "E0705", x.name.at)
             } else {
                 push(mut listed, hir.captured(mode: x.mode, local: i))
             }
@@ -62,9 +62,11 @@ pub fn closure(p: program, c: mut context.cx, captures: slice[tree.capture], par
     }
     // What is moved in belongs to the closure, under the same name.
     for x in listed { if x.mode == m_move { push(mut locals, take_along(mut c, x.local)) } }
+    let nurseries_outside = replace(mut c.nurseries, [])
     let before = len(c.w.found)
     let written = p.parts[c.part].tree.blocks[body]
     let made = bodies.closure_body(p, mut c, body)
+    _ = replace(mut c.nurseries, move nurseries_outside)
     var given = c.body.blocks[made].ty
     let top = context.top(c)
     if c.frames[top].ret is r_value(t) { given = t }
@@ -99,20 +101,28 @@ pub fn closure(p: program, c: mut context.cx, captures: slice[tree.capture], par
     let ty = kinds.intern(mut c.w.kinds, y_fn(kinds.fn_ty(
         pointer: false, mode: mode, params: move taken, ret: given, failing: copy frame.failing, open: false, needed: copy frame.needed,
     )))
-    // What it names of what is around it, after what it changes there.
-    var outside: vec[i64] = []
-    for x in listed { if x.mode == m_mut { push(mut outside, x.local) } }
-    for k in named_before..len(c.named) {
-        if c.body.exprs[c.named[k]].kind is x_local(i) { push(mut outside, i) }
-    }
-    var around: vec[i64] = []
-    for i in outside {
-        var had = false
-        for x in around { if x == i { had = true } }
-        if i < first and not had { push(mut around, i) }
-    }
+    var changed_there: vec[i64] = []
+    for x in listed { if x.mode == m_mut { push(mut changed_there, x.local) } }
+    let around = outside(c, changed_there, named_before, first)
     let end = len(c.body.locals)
     context.add(mut c, at, ty, x_closure(hir.closure(captures: move listed, params: move locals, first: first, end: end, body: made, outside: move around)))
+}
+
+// The locals around a closure whose own start at `first`: those that it changes or that the tree refers to by itself, and
+// those that it names from `since` on in `c.named`, each once.
+pub fn outside(c: context.cx, refers: slice[i64], since: i64, first: i64) -> vec[i64] needs { alloc } {
+    var every: vec[i64] = []
+    for i in refers { push(mut every, i) }
+    for k in since..len(c.named) {
+        if c.body.exprs[c.named[k]].kind is x_local(i) { push(mut every, i) }
+    }
+    var out: vec[i64] = []
+    for i in every {
+        var had = false
+        for x in out { if x == i { had = true } }
+        if i < first and not had { push(mut out, i) }
+    }
+    out
 }
 
 // The local `i` as one of the closure that takes it by `move`.

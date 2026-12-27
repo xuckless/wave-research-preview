@@ -1,0 +1,189 @@
+// `par for`: a loop whose items run on several cores. Its body is a function of the item that takes nothing along.
+import bodies
+import closures
+import context
+import facts
+import fits
+import hir
+import infer
+import kinds
+import loops
+import program
+import span
+import tree
+
+// What the tasks of a loop that waits share, which lies outside them: the next item, what is gone over, and the nursery.
+type shared = struct { next: i64, over: vec[i64], name: i64 }
+
+// How many items of an `await par for` one thread has under way.
+const HANDS: i64 = 4
+
+pub fn par_loop(
+    p: program,
+    c: mut context.cx,
+    across: tree.across,
+    binds: slice[tree.bind],
+    seq: tree.expr_id,
+    run: tree.block_id,
+    at: span,
+) -> hir.st_kind needs { alloc } {
+    context.need(mut c, "par", at)
+    var names: vec[loops.found] = []
+    let over = loops.sequence(p, mut c, across, binds, seq, mut names)
+    all_at_once(p, mut c, over)
+    let waits = across == a_await_par
+    var mutable = false
+    for b in binds { if b.mutable { mutable = true } }
+    var held: option[shared] = none
+    if waits { held = some(share(mut c, over, mutable, at)) }
+    var mine = context.a_frame(context.returns.r_item(across), [])
+    mine.gathers = g_everything
+    push(mut c.frames, move mine)
+    context.push_scope(mut c)
+    let around = replace(mut c.nurseries, [])
+    let first = len(c.body.locals)
+    let named_before = len(c.named)
+    var params: vec[i64] = []
+    for n in names { push(mut params, context.declare(mut c, program.text(p, c.part, n.name), n.name.at, n.ty, n.origin)) }
+    let unit = c.usual.unit
+    let done = bodies.block(p, mut c, run, some(unit))
+    _ = replace(mut c.nurseries, move around)
+    context.pop_scope(mut c)
+    of_c(mut c, named_before, first)
+    let frame = pop(mut c.frames)
+    let where = if waits { fits.place.in_waiting_items } else { fits.place.in_items }
+    for n in frame.needed {
+        if fits.unfit(c, where, n) { context.say(mut c, "E0712", at) }
+        context.need(mut c, n, at)
+    }
+    for t in frame.failing { context.may_fail(mut c, t, at) }
+    if move held is some(s) {
+        context.need(mut c, "suspend", at)
+        context.need(mut c, "alloc", at)
+        let next = s.next
+        let listed = copy s.over
+        let task = hands(mut c, move s, over, move params, first, named_before, done, copy frame.failing, copy frame.needed, at)
+        return hir.st_kind.st_await_par(over, move listed, next, task)
+    }
+    var taken: vec[kinds.moded] = []
+    for i in params {
+        let origin = c.body.locals[i].origin
+        let mode = if origin is o_ref(true) { tree.mode.m_mut } else { tree.mode.m_read }
+        push(mut taken, kinds.moded(mode: mode, ty: c.body.locals[i].ty))
+    }
+    let ty = kinds.intern(mut c.w.kinds, y_fn(kinds.fn_ty(
+        pointer: false, mode: m_read, params: move taken, ret: unit, failing: copy frame.failing, open: false, needed: copy frame.needed,
+    )))
+    let outside = closures.outside(c, [], named_before, first)
+    let end = len(c.body.locals)
+    let item = context.add(mut c, at, ty, x_closure(hir.closure(captures: [], params: move params, first: first, end: end, body: done, outside: move outside)))
+    hir.st_kind.st_par(over, item)
+}
+
+// What gives one item after the other has no items for several cores.
+fn all_at_once(p: program, c: mut context.cx, over: hir.ex_id) needs { alloc } {
+    var pieces = false
+    if c.body.exprs[over].kind is x_call(made) {
+        if made.callee is to_fn(m, n) { pieces = m == "slice" and n == "chunks" }
+    }
+    let ty = context.peel(c, context.ty_of(c, over))
+    if (infer.opens(c, over) or context.is_a(c, ty, "items")) and not pieces { context.say(mut c, "E0711", context.at_of(c, over)) }
+}
+
+fn share(c: mut context.cx, over: hir.ex_id, mutable: bool, at: span) -> shared needs { alloc } {
+    let int = c.usual.int
+    let counter = context.of(mut c, "atomic", int)
+    let next = context.hidden(mut c, "shared", at, counter, hir.origin.o_owned(false))
+    var listed: vec[i64] = []
+    var ends: option[hir.ex_id] = none
+    if c.body.exprs[over].kind is x_range(low, _) { ends = some(low) }
+    if ends is some(low) {
+        let ty = context.ty_of(c, low)
+        for _ in 0..2 { push(mut listed, context.hidden(mut c, "shared", at, ty, hir.origin.o_owned(false))) }
+    } else {
+        let ty = context.peel(c, context.ty_of(c, over))
+        push(mut listed, context.hidden(mut c, "shared", at, ty, hir.origin.o_ref(mutable)))
+    }
+    let ty = kinds.plain(mut c.w.kinds, "nursery")
+    let name = context.hidden(mut c, "shared", at, ty, hir.origin.o_ref(false))
+    shared(next: next, over: move listed, name: name)
+}
+
+// Several items may read what lies outside. C that may run on several threads wants an object of its own on each, and what
+// only reads it here may let C change it.
+fn of_c(c: mut context.cx, since: i64, first: i64) needs { alloc } {
+    var found: vec[i64] = []
+    for k in since..len(c.named) {
+        let e = c.named[k]
+        var read = -1
+        if c.body.exprs[e].kind is x_local(x) { read = x }
+        if read >= 0 {
+            let i = read
+            if i >= first { continue }
+            var had = false
+            for x in found { if x == i { had = true } }
+            let ty = context.peel(c, c.body.locals[i].ty)
+            if not had and kinds.holds(facts.inside(c.w, ty), "cptr") {
+                push(mut found, i)
+                context.say(mut c, "E0710", context.at_of(c, e))
+            }
+        }
+    }
+}
+
+// The nursery that runs an `await par for`.
+fn hands(
+    c: mut context.cx,
+    s: move shared,
+    over: hir.ex_id,
+    binds: move vec[i64],
+    first: i64,
+    named_before: i64,
+    done: hir.block_id,
+    failing: move vec[kinds.ty_id],
+    needed: move vec[string],
+    at: span,
+) -> hir.ex_id needs { alloc } {
+    let from = context.at_of(c, over)
+    let end = c.body.blocks[done].end
+    let unit = c.usual.unit
+    let int = c.usual.int
+    var range: option[hir.ex_id] = none
+    if c.body.exprs[over].kind is x_range(low, _) { range = some(low) }
+    var seq = over
+    var taken: vec[hir.captured] = []
+    var refers: vec[i64] = []
+    if range is some(low) {
+        let ty = context.ty_of(c, low)
+        let a = context.add(mut c, from, ty, x_local(s.over[0]))
+        let b = context.add(mut c, from, ty, x_local(s.over[1]))
+        let whole = context.ty_of(c, over)
+        seq = context.add(mut c, from, whole, x_range(a, b))
+        append(mut refers, s.over)
+    } else {
+        let ty = context.peel(c, context.ty_of(c, over))
+        seq = context.add(mut c, from, ty, x_local(s.over[0]))
+        push(mut taken, hir.captured(mode: m_mut, local: s.over[0]))
+        push(mut refers, s.over[0])
+    }
+    let counter = context.of(mut c, "atomic", int)
+    let turns = context.add(mut c, from, counter, x_local(s.next))
+    push(mut refers, s.next)
+    let stmts: vec[hir.st] = [hir.st(at: at, kind: st_for(move binds, seq, done, some(turns)))]
+    let looped = add(mut c.body.blocks, hir.block(at: at, end: end, stmts: move stmts, value: none, ty: unit))
+    let ty = kinds.intern(mut c.w.kinds, y_fn(kinds.fn_ty(
+        pointer: false, mode: m_move, params: [], ret: unit, failing: copy failing, open: false, needed: move needed,
+    )))
+    let outside = closures.outside(c, refers, named_before, first)
+    let last = len(c.body.locals)
+    let task = context.add(mut c, at, ty, x_closure(hir.closure(captures: move taken, params: [], first: first, end: last, body: looped, outside: move outside)))
+    // Items run at the same time, so a function that waits is called again while another call of it does.
+    var given: vec[hir.ex_id] = [task]
+    closures.room_for_each(mut c, given)
+    let spawn = context.add(mut c, at, unit, x_spawn(s.name, task, w_no, HANDS))
+    let spawning: vec[hir.st] = [hir.st(at: at, kind: st_do(spawn))]
+    let body = add(mut c.body.blocks, hir.block(at: at, end: end, stmts: move spawning, value: none, ty: unit))
+    let certain = len(failing) == 0
+    let made = context.add(mut c, at, unit, x_nursery(s.name, none, body, move failing))
+    if certain { made } else { context.add(mut c, at, unit, x_try(made)) }
+}

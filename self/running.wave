@@ -76,7 +76,7 @@ fn stmt(prog: slice[check.done], cd: eval.code, k: kinds, s: mut eval.run, b: hi
                 if not try round(prog, cd, k, mut s, b, body) { break }
             }
         },
-        st_for(binds, seq, body) => {
+        st_for(binds, seq, body, _) => {
             let over = try eval.ex(prog, cd, k, mut s, b, seq)
             match over {
                 v_range(signed, from, to) => {

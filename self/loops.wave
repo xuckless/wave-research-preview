@@ -1,5 +1,7 @@
 // The loops over what a list, a range or an `iter fn` gives.
 import context
+import cores
+import wide
 import infer
 import fit
 import hir
@@ -21,13 +23,16 @@ pub fn body(p: program, c: mut context.cx, id: tree.block_id) -> hir.block_id ne
 pub fn for_stmt(p: program, c: mut context.cx, at: span, across: tree.across, binds: slice[tree.bind], seq: tree.expr_id, run: tree.block_id) -> hir.st_kind needs { alloc } {
     match across {
         a_turn => { },
-        a_await => { return unbuilt_loop(mut c, "channel", at) },
-        a_par | a_await_par => { return unbuilt_loop(mut c, "par for", at) },
+        a_await => {
+            let over = infer.expr(p, mut c, seq, none)
+            return hir.st_kind.st_do(each_of(p, mut c, over, binds[0], run, at))
+        },
+        a_par | a_await_par => { return cores.par_loop(p, mut c, across, binds, seq, run, at) },
     }
     var names: vec[found] = []
-    let over = sequence(p, mut c, binds, seq, mut names)
+    let over = sequence(p, mut c, a_turn, binds, seq, mut names)
     let moved = if c.body.exprs[over].kind is x_move(_) { true } else { false }
-    if moved and len(binds) == 1 { return unbuilt_loop(mut c, "for in move", at) }
+    if moved and len(binds) == 1 { return hir.st_kind.st_do(taken_from(p, mut c, over, binds[0], run, at)) }
     context.push_scope(mut c)
     var made: vec[i64] = []
     for n in names {
@@ -35,18 +40,139 @@ pub fn for_stmt(p: program, c: mut context.cx, at: span, across: tree.across, bi
     }
     let done = body(p, mut c, run)
     context.pop_scope(mut c)
-    hir.st_kind.st_for(move made, over, done)
+    hir.st_kind.st_for(move made, over, done, none)
 }
 
-fn unbuilt_loop(c: mut context.cx, why: str, at: span) -> hir.st_kind needs { alloc } {
-    let made = context.unbuilt(mut c, why, at)
-    hir.st_kind.st_do(made)
+pub type found = struct { pub name: tree.name, pub ty: kinds.ty_id, pub origin: hir.origin }
+
+// A block of one statement, or of two, which gives nothing.
+fn block_of(c: mut context.cx, at: span, end: span, kinds_of: move vec[hir.st_kind]) -> hir.block_id needs { alloc } {
+    var stmts: vec[hir.st] = []
+    for k in kinds_of { push(mut stmts, hir.st(at: at, kind: copy k)) }
+    let unit = c.usual.unit
+    add(mut c.body.blocks, hir.block(at: at, end: end, stmts: move stmts, value: none, ty: unit))
 }
 
-type found = struct { name: tree.name, ty: kinds.ty_id, origin: hir.origin }
+fn whole(c: mut context.cx, at: span, b: hir.block_id) -> hir.ex_id needs { alloc } {
+    let unit = c.usual.unit
+    context.add(mut c, at, unit, x_block(b))
+}
+
+// A `while true` over a `match` of what `recv` gives, inside a `match` that holds `rx` for the loop. So all that is true
+// of those is true of `for await x in rx`.
+fn each_of(p: program, c: mut context.cx, rx: hir.ex_id, bind: tree.bind, run: tree.block_id, at: span) -> hir.ex_id needs { alloc } {
+    let ty = context.peel(c, context.ty_of(c, rx))
+    let start = context.at_of(c, rx)
+    let never = c.usual.never
+    var item = never
+    if context.is_a(c, ty, "channel.receiver") {
+        item = context.args(c, ty)[0]
+    } else if ty != never {
+        context.say(mut c, "E0114", start)
+    }
+    context.need(mut c, "suspend", at)
+    let fresh = fit.fresh(c, rx)
+    if fresh and context.class_in(mut c, ty) == k_linear { context.say(mut c, "E0402", start) }
+    var mode = tree.mode.m_read
+    var origin = hir.origin.o_ref(false)
+    if fresh {
+        mode = tree.mode.m_move
+        origin = hir.origin.o_owned(false)
+    }
+    let from = context.hidden(mut c, "shared", start, ty, origin)
+    context.push_scope(mut c)
+    // As in any pattern, a name for what is in a `box` means the thing itself.
+    let inner = context.peel(c, item)
+    let x = context.declare(mut c, program.text(p, c.part, bind.name), bind.name.at, inner, hir.origin.o_owned(false))
+    let done = body(p, mut c, run)
+    context.pop_scope(mut c)
+    let end = c.body.blocks[done].end
+    let option_ty = context.of(mut c, "option", item)
+    let held = context.add(mut c, start, ty, x_local(from))
+    let recv = context.add(mut c, start, option_ty, x_call(hir.call(
+        callee: hir.callee.to_fn("channel", "recv"), types: [item], args: [hir.arg(mode: m_read, value: held)], failing: [],
+        wait: w_inside, heap: false,
+    )))
+    let taken = whole(mut c, at, done)
+    let left = context.add(mut c, at, never, x_break)
+    let some_of: vec[hir.pat] = [pt_bind(x)]
+    let arms: vec[hir.arm] = [
+        hir.arm(patterns: [hir.pat.pt_variant("option", 1, move some_of)], body: taken),
+        hir.arm(patterns: [hir.pat.pt_variant("option", 0, [])], body: left),
+    ]
+    let unit = c.usual.unit
+    let next = context.add(mut c, at, unit, x_match(m_move, recv, move arms))
+    let boolean = c.usual.boolean
+    let always = context.add(mut c, start, boolean, x_bool(true))
+    let one = block_of(mut c, at, end, [hir.st_kind.st_do(next)])
+    let turns = block_of(mut c, at, end, [hir.st_kind.st_while(always, one)])
+    let looped = whole(mut c, at, turns)
+    let kept: vec[hir.arm] = [hir.arm(patterns: [hir.pat.pt_bind(from)], body: looped)]
+    context.add(mut c, at, unit, x_match(mode, rx, move kept))
+}
+
+// `for x in move v`: a `match` that takes `v` over, with a loop that takes out its items. What the loop leaves in there
+// ends with it, like any other variable. They come off the end, so `turn` puts the last in front before.
+fn taken_from(p: program, c: mut context.cx, listed: hir.ex_id, bind: tree.bind, run: tree.block_id, at: span) -> hir.ex_id needs { alloc } {
+    let ty = context.peel(c, context.ty_of(c, listed))
+    let never = c.usual.never
+    let is_named = if c.w.kinds.types[ty] is y_named(_, _) { true } else { false }
+    if not is_named { return context.add(mut c, at, never, x_bad) }
+    let given = context.args(c, ty)
+    var item = never
+    if len(given) > 0 { item = given[0] }
+    let start = context.at_of(c, listed)
+    if context.class_in(mut c, item) == k_linear { context.say(mut c, "E0402", start) }
+    let from = context.hidden(mut c, "shared", start, ty, hir.origin.o_owned(true))
+    // Only a variable is moved, and what nobody has is there to be taken.
+    var list = listed
+    if c.body.exprs[listed].kind is x_move(inner) {
+        let local = if c.body.exprs[inner].kind is x_local(_) { true } else { false }
+        if not local { list = inner }
+    }
+    context.push_scope(mut c)
+    let x = context.declare(mut c, program.text(p, c.part, bind.name), bind.name.at, item, hir.origin.o_owned(bind.mutable))
+    let done = body(p, mut c, run)
+    context.pop_scope(mut c)
+    let start_of_list = context.at_of(c, list)
+    let end = c.body.blocks[done].end
+    let int = c.usual.int
+    let unit = c.usual.unit
+    let count = on_list(mut c, start_of_list, "slice", "len", ty, item, from, m_read, int)
+    let zero = context.add(mut c, start_of_list, int, x_int(false, wide.zero()))
+    let boolean = c.usual.boolean
+    let more = context.add(mut c, start_of_list, boolean, x_binary(op_ne, count, zero))
+    let taken = on_list(mut c, start_of_list, "vec", "pop", ty, item, from, m_mut, item)
+    let inside = whole(mut c, at, done)
+    let turn = block_of(mut c, at, end, [hir.st_kind.st_let(x, taken), hir.st_kind.st_do(inside)])
+    let turned = on_list(mut c, start_of_list, "vec", "turn", ty, item, from, m_mut, unit)
+    let steps = block_of(mut c, at, end, [hir.st_kind.st_do(turned), hir.st_kind.st_while(more, turn)])
+    let body_of = whole(mut c, at, steps)
+    let kept: vec[hir.arm] = [hir.arm(patterns: [hir.pat.pt_bind(from)], body: body_of)]
+    context.add(mut c, at, unit, x_match(m_move, list, move kept))
+}
+
+// A call of the library on the list in the local `from`.
+fn on_list(
+    c: mut context.cx,
+    at: span,
+    module: str,
+    name: str,
+    ty: kinds.ty_id,
+    item: kinds.ty_id,
+    from: i64,
+    mode: tree.mode,
+    gives: kinds.ty_id,
+) -> hir.ex_id needs { alloc } {
+    let held = context.add(mut c, at, ty, x_local(from))
+    context.add(mut c, at, gives, x_call(hir.call(
+        callee: hir.callee.to_fn("{module}", "{name}"), types: [item], args: [hir.arg(mode: mode, value: held)], failing: [],
+        wait: w_no, heap: false,
+    )))
+}
 
 // What a loop goes over, and the name, type and origin of each part of an item.
-fn sequence(p: program, c: mut context.cx, binds: slice[tree.bind], seq: tree.expr_id, items: mut vec[found]) -> hir.ex_id needs { alloc } {
+pub fn sequence(p: program, c: mut context.cx, across: tree.across, binds: slice[tree.bind], seq: tree.expr_id, items: mut vec[found]) -> hir.ex_id needs { alloc } {
     let over = infer.opening(p, mut c, seq, tree.fn_kind.fn_iter)
     let ty = context.ty_of(c, over)
     let peeled = context.peel(c, ty)
@@ -56,7 +182,12 @@ fn sequence(p: program, c: mut context.cx, binds: slice[tree.bind], seq: tree.ex
     match name {
         "range" | "vec" | "slice" | "array" | "buf" | "items" => { if len(given) > 0 { push(mut types, given[0]) } },
         "map" => append(mut types, given),
-        "channel.receiver" => context.missing(mut c, "channel"),
+        "channel.receiver" => {
+            if across == a_turn {
+                context.say(mut c, "E0701", binds[0].name.at)
+                if len(given) > 0 { push(mut types, given[0]) }
+            }
+        },
         _ => { },
     }
     // What a list lends has a place. The items of a range are numbers already, an `iter fn` counts nothing, and what a
@@ -72,7 +203,8 @@ fn sequence(p: program, c: mut context.cx, binds: slice[tree.bind], seq: tree.ex
     if len(types) != own and ty != c.usual.never { context.say(mut c, "E0114", context.at_of(c, over)) }
     if places == 1 { if binds[0].mutable { context.say(mut c, "E0205", binds[0].name.at) } }
     if moved {
-        if name != "vec" { context.say(mut c, "E0213", context.at_of(c, over)) }
+        // A `par for` lends each item and gives none away.
+        if across != a_turn or name != "vec" { context.say(mut c, "E0213", context.at_of(c, over)) }
     } else {
         var mutable = false
         for b in binds { if b.mutable { mutable = true } }

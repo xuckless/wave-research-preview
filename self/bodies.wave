@@ -8,6 +8,7 @@ import fit
 import hir
 import kinds
 import loops
+import nurseries
 import operators
 import program
 import span
@@ -184,10 +185,7 @@ pub fn stmt(p: program, c: mut context.cx, id: tree.stmt_id) -> hir.st needs { a
             if not context.is_a(c, ty, "unit") and ty != c.usual.never { unused(mut c, made) }
             hir.st_kind.st_do(made)
         },
-        s_yield(_, _) => {
-            context.missing(mut c, "yield")
-            leave(mut c, at, hir.ex_kind.x_bad)
-        },
+        s_yield(mutable, value) => yield_stmt(p, mut c, at, mutable, value),
     }
     hir.st(at: at, kind: move kind)
 }
@@ -318,7 +316,9 @@ fn deferred(p: program, c: mut context.cx, on_error: bool, inner: tree.stmt_id) 
     }
     // What it may fail with is hidden while it is checked, so a `try` inside is refused.
     let failures = replace(mut c.frames[last].failing, [])
+    let around = replace(mut c.nurseries, [])
     let made = stmt(p, mut c, inner)
+    _ = replace(mut c.nurseries, move around)
     c.frames[last].yields = yields
     _ = replace(mut c.frames[last].loops, move open_loops)
     _ = replace(mut c.frames[last].ret, move ret)
@@ -370,6 +370,7 @@ fn return_stmt(p: program, c: mut context.cx, at: span, value: option[tree.expr_
             if not fit.fit(mut c, got, wanted, context.at_of(c, made)) { c.body.exprs[made].ty = c.usual.never }
             doing.only(mut c, made, wanted)
             if lends is some(l) { if l.mutable { fit.lent_mut(mut c, made) } } else { fit.own(mut c, made, true) }
+            if len(c.nurseries) > 0 { nurseries.kept(mut c, made) }
             fit.leaves_by_arms(mut c, made)
             out = some(made)
         } else {
@@ -380,6 +381,36 @@ fn return_stmt(p: program, c: mut context.cx, at: span, value: option[tree.expr_
         }
     }
     leave(mut c, at, hir.ex_kind.x_return(out))
+}
+
+fn yield_stmt(p: program, c: mut context.cx, at: span, mutable: bool, value: tree.expr_id) -> hir.st_kind needs { alloc } {
+    let last = context.top(c)
+    let lends = c.frames[last].lends
+    let yields = c.frames[last].yields
+    let ty = yields else { return refused(mut c, "E0124", at) }
+    // The block of the caller would run inside the nursery, or with the mutex held.
+    if len(c.nurseries) > 0 { context.say(mut c, "E0124", at) }
+    if c.frames[last].locked { context.say(mut c, "E0716", at) }
+    var wants = false
+    if lends is some(l) { wants = l.mutable and not l.optional }
+    if mutable != wants { context.say(mut c, "E0210", at) }
+    var lent = false
+    if lends is some(_) { lent = true }
+    if not lent and context.class(c, ty) != k_view { return hir.st_kind.st_yield(fit.owned_as(p, mut c, value, ty)) }
+    let place = fit.expr_as(p, mut c, value, ty)
+    doing.only(mut c, place, ty)
+    let there = match c.body.exprs[place].kind {
+        x_some_ref(_) | x_bad => true,
+        _ => false,
+    }
+    if context.is_a(c, ty, "maybe") and not there and not context.is_never(c, place) {
+        context.say(mut c, "E0114", context.at_of(c, place))
+    }
+    if not wants { return hir.st_kind.st_yield(place) }
+    fit.writable(mut c, place)
+    let place_at = context.at_of(c, place)
+    let of = context.ty_of(c, place)
+    hir.st_kind.st_yield(context.add(mut c, place_at, of, x_mut_ref(place)))
 }
 
 // What a closure gives from here on, where its first `return` was the first to say.

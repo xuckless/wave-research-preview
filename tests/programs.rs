@@ -1468,13 +1468,8 @@ fn same_names(root: &Path, program: &Path, files: &[&Path]) {
 /// and so does a row whose reason comes up nowhere: what is built takes its row away and cannot come back.
 const UNBUILT: &[(&str, &[&str])] = &[
     ("embed", &["self/"]),
-    ("yield", &[]),
     ("c", &["self/"]),
-    ("nursery", &["self/"]),
-    ("par for", &["self/"]),
     ("isolate", &[]),
-    ("channel", &["self/"]),
-    ("for in move", &["self/"]),
     ("const number", &["self/"]),
     ("const call", &["self/"]),
     ("const library", &["self/"]),

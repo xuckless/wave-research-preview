@@ -99,7 +99,7 @@ pub fn has(every: slice[kinds.ty_id], one: kinds.ty_id) -> bool {
 }
 
 // What a parameter that `need` names may do at most, if its type says so.
-fn limit(c: context.cx, need: str) -> option[vec[string]] needs { alloc } {
+pub fn limit(c: context.cx, need: str) -> option[vec[string]] needs { alloc } {
     let name = convert.waited(need)
     for i, local in c.body.locals {
         if i >= c.params { break }

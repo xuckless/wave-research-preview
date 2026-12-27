@@ -366,8 +366,13 @@ fn in_stmt(k: kinds, b: hir.body, s: hir.st, out: mut vec[use]) needs { alloc } 
             in_ex(k, b, v, mut out)
         },
         st_defer(_, inner) => { for one in inner.kind { in_stmt(k, b, hir.st(at: inner.at, kind: copy one), mut out) } },
-        st_for(_, seq, run) | st_while(seq, run) => {
+        st_for(_, seq, run, turns) => {
             in_ex(k, b, seq, mut out)
+            if turns is some(t) { in_ex(k, b, t, mut out) }
+            in_block(k, b, run, mut out)
+        },
+        st_while(cond, run) => {
+            in_ex(k, b, cond, mut out)
             in_block(k, b, run, mut out)
         },
         st_par(seq, item) => {
