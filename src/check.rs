@@ -2335,6 +2335,10 @@ impl Cx<'_> {
                 let hint = want.and_then(|w| if let Ty::Named(n, a) = w { (n == "box").then(|| a[0].clone()) } else { None });
                 let mut e = self.expr(inner, hint.as_ref());
                 self.own(&mut e, false);
+                // Nothing drops a reference, so what the box holds would never be freed.
+                if self.w.class(&e.ty) == Class::View {
+                    self.say("E0201", e.at, format!("`{}` is a reference, and a `box` owns what is in it", e.ty)).hint("give the box a value of its own, such as a `copy`");
+                }
                 self.need("alloc", at, "`box`");
                 ex(Ty::of("box", e.ty.clone()), ExKind::Box(Box::new(e)))
             }
