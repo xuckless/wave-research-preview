@@ -54,6 +54,20 @@ pub fn code_at(s: str, at: i64) -> u32 needs {}
     code
 }
 
+// How many bytes at the end begin a character that is not all there.
+pub fn unfinished(v: slice[u8]) -> i64 needs {}
+    ensures result >= 0 and result <= len(v)
+    example unfinished([97, 0xe2, 0x82]) == 2
+    example unfinished([0xe2, 0x82, 0xac]) == 0
+{
+    for back in 1..min(len(v), 3) + 1 {
+        let c = v[len(v) - back]
+        if c >= 0xc0 { return if back < (if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }) { back } else { 0 } }
+        if c < 0x80 { return 0 }
+    }
+    0
+}
+
 // How many bytes from the start on are whole characters. It is `len(v)` if all of `v` is UTF-8.
 pub fn valid_length(v: slice[u8]) -> i64 needs {}
     ensures 0 <= result and result <= len(v)

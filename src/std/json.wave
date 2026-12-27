@@ -144,7 +144,7 @@ fn forget(r: mut reader) needs { alloc } {
 }
 
 fn take_in(r: mut reader, part: slice[u8]) needs { alloc } {
-    let end = len(part) - half_a_character(part)
+    let end = len(part) - utf8.unfinished(part)
     with s = string.view(part[0..end]) {
         append(mut r.src, s)
         append(mut r.cut, part[end..len(part)])
@@ -153,20 +153,6 @@ fn take_in(r: mut reader, part: slice[u8]) needs { alloc } {
         with s = string.view(part[0..utf8.valid_length(part)]) { append(mut r.src, s) } else { }
         r.rest = no_text
     }
-}
-
-// How many bytes at the end begin a character that is not all there.
-fn half_a_character(v: slice[u8]) -> i64 needs {}
-    ensures result >= 0 and result <= len(v)
-    example half_a_character([97, 0xe2, 0x82]) == 2
-    example half_a_character([0xe2, 0x82, 0xac]) == 0
-{
-    for back in 1..min(len(v), 3) + 1 {
-        let c = v[len(v) - back]
-        if c >= 0xc0 { return if back < (if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }) { back } else { 0 } }
-        if c < 0x80 { return 0 }
-    }
-    0
 }
 
 pub fn next(r: mut reader) -> piece fails json_err needs { alloc }

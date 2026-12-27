@@ -1358,7 +1358,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `template`, `lines`, `http` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `xml`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `template`, `lines`, `http` |
 | `os` | `fs`, `folders`, `dates`, `log`, `flags`, `mime`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
@@ -1970,7 +1970,7 @@ It is called with `try await relay(mut c.incoming, mut c.outgoing, rx, tx)`, whi
 
 No seed makes an operation fail. If one did, a test could not say what must come out. The other end can close at any point of a test, which shows how a program takes that.
 
-**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `template`, `lines`, `mime` and `http` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
+**Modules written in Wave.** `heap`, `deque`, `lists`, `parallel`, `bits`, `binary`, `bytes`, `utf8`, `text`, `numbers`, `whole`, `set`, `bitset`, `sorted_map`, `checksums`, `sample`, `encodings`, `json`, `csv`, `xml`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `template`, `lines`, `mime` and `http` are ordinary files that come inside `wave`. What would be a file of the program is one of the library, and that is all:
 
 ```lang
 import heap
@@ -2004,7 +2004,7 @@ pub fn main() needs { alloc, io.term } {
 | `bits` | Of a `u64`: `ones`, `leading_zeros`, `trailing_zeros`, `rotate`, `reverse_bytes`; of a `u32`: `rotate_32` | One instruction where the chip has one |
 | `binary` | Numbers as bytes, `little` or `big` first: `u16_at`, `u32_at` and `u64_at` in a `slice[u8]`, `set_u16`, `set_u32` and `set_u64` over what is there, `put_u16`, `put_u32` and `put_u64` at the end of a list; the same for fractions with `f32_at`, `f64_at`, `set_f32`, `set_f64`, `put_f32` and `put_f64`; `varint_at` and `put_varint` for as many bytes as a number needs (LEB128), with `to_zigzag` and `from_zigzag` for those below zero. A place outside traps; a `varint` that is cut short or has more than 64 bits is a failure | The same for every number; as fast as the shifts written out |
 | `bytes` | In a `slice[u8]`: `find_byte`, `find_any` for the first of a few bytes, `find_last_byte`, `trimmed`; `pieces` between one byte and the next and `fields` between spaces give parts to loop over | Grows with what is looked at, for the first two sixteen bytes at a time |
-| `utf8` | `chars` goes through a `str` one character at a time, `count_chars`, `code_at` a place, and the `length_of` a character in bytes; of bytes that should be text, `valid_length` says how many are, and `repaired` puts `\u{fffd}` for what is not | Grows with the length |
+| `utf8` | `chars` goes through a `str` one character at a time, `count_chars`, `code_at` a place, and the `length_of` a character in bytes; of bytes that should be text, `valid_length` says how many are, `unfinished` how many at the end begin a character that the next part goes on with, and `repaired` puts `\u{fffd}` for what is not | Grows with the length |
 | `text` | `before` and `after` a mark, `before_last`, `after_last`, `find_last`, `count_of`, `without_start`, `without_end`, `trim_start` and `trim_end` for a set of characters, `same_letters` compares without the size of `a` to `z`, `pad_start`, `pad_end`, `is_unseen` for signs that nobody would see as what they are, `quoted` as in a program with escapes for those, and `unquoted` | Grows with the length. `find_last` grows with the length of both texts multiplied, at worst |
 | `numbers` | `parse_in` and `in_base` for bases from 2 to 36, `fixed` for so many digits behind the point | `fixed` is exact, so it grows with the size of the exponent |
 | `whole` | `gcd`, `checked_power`, and `root` for the whole part of a square root, which `math.sqrt` alone gets wrong for large numbers | Grows with the number of digits; `root` is one square root and two divisions |
@@ -2027,6 +2027,7 @@ pub fn main() needs { alloc, io.term } {
 | `log` | A `logger` by `new(least, form)`, and `with_fields`; `say`, which writes a line, `line`, which gives it, and `is_on`; the fields `field`, `number`, `fraction` and `truth`, see Logs below | A line looks through the names in it for each of its fields. What a level costs that is off stands there too |
 | `lines` | A `reader` for lines out of parts, with a longest line that is always said: `new_reader`, `give`, `next`, then `text`, `raw` or `raw_with_end`, and `number`; `rest` and `skip` for what is not made of lines, see Lines below | Grows with the length, however it is cut. A reader keeps up to about twice the longest line, and the last part |
 | `csv` | Rows of a table out of parts: a `reader` by `new_reader(most, separator)`, `give` and `next`, then `count`, `field`, `fields` and `line`; `put` writes a row, and `is_separator` says what may stand between fields, see Tables as text below | Grows with the length. 30 MB took 75 ms, where Python's `csv`, written in C, took 340 |
+| `xml` | XML with its name spaces: `parse` for all at once, a `reader` with limits and `give`, `next`, `current` and `said` for parts; `child`, `attribute_of` and `text_of` in what was read; a `writer` with `open`, `write_text` and `close`, see XML below | Grows with the length. A reader keeps one tag and one text, and the names of what is open |
 | `template` | Texts with places in them, for pages, mail and settings: `read` takes all sources at once and finds what is wrong, `fill` puts the values of a `json` into one of them; in HTML each is made safe by where it stands, see Templates below | `read` grows with the length of the sources with their layouts, `fill` with what comes out |
 | `mime` | What a file is: `of_path` by its ending, `read_type`, `parameter_of` and `write_type` for a `Content-Type`; forms with files by a `reader` with limits and `give`, `next`, `current` and `data`, and by a `writer` with `add`, `add_file` or `begin_file` and `write`, and `finish`; `safe_name` for the name of a file from elsewhere, see Mime below | Grows with the length. A reader keeps the part it was given, and at most the head of one entry |
 | `http` | HTTP/1.1: `serve` for a server, `get` and `ask` for a client, see HTTP below. Under them as bytes: a `reader` by `new_reader(side, limits)`, `give` and `next`, then its `head`, `part` and `stays`; a `writer` by `new_writer()`, `put_reply` or `put_request`, `put_body` and `put_end`, see Messages of HTTP below | Grows with the length. A head of 401 bytes took 0.6 µs, and 2 with Go's `ReadRequest`, which makes a map and a URL of it (a trial on a busy Mac) |
@@ -2164,6 +2165,28 @@ fn hello(name: str) -> string fails template_err needs { alloc } {
 - **`about:invalid`** stands in a page where a value was no address that a page may lead to, such as `javascript:…`. The page is whole, and the link leads nowhere. Whoever wants to notice it checks the address where it comes in, with `url.read`.
 - **In a script** `template` follows the code only as far as is needed to tell where an expression stands. Where a `/` could begin a pattern or divide, behind `${` in backticks, and behind a name with other signs than those of ASCII, it does not know, and refuses each place from there on. A value on its own is always understood: `const values = {{values}};`.
 - **Whoever writes a template is trusted** with the page, though not with the program. A template from a stranger can put any script into a page. What a value may do is choose: with `/files/{{name}}` it can be `..`, and with `https://{{host}}/` any host.
+
+**XML.** `xml` reads and writes XML 1.0 in UTF-8, with name spaces.
+
+```lang
+fn titles(feed: str) -> vec[string] fails xml_err needs { alloc } {
+    let e = try xml.parse(feed, xml.USUAL)
+    var found: vec[string] = []
+    for p in e.parts {
+        match p {
+            element(item) => with title = xml.child(item, "title") { push(mut found, xml.text_of(title)) } else { },
+            text(_) => { },
+        }
+    }
+    found
+}
+```
+
+- **An `element`** has a `name`, `attributes` and `parts`, each of which is an `element` or a `text`. A `name` is the address of its name space, `space`, or nothing, and the `local` name. The prefix is not told, since each document may choose its own. `child(e, "title")` is the first with this name in the space of `e`, `child_in` in any other, and `attribute_of` and `attribute_in` do the same for attributes, which without a prefix are in no space.
+- **In parts:** `xml.new_reader(xml.USUAL)`, then `give` and `next` as for `tar`: `more`, `opens` and `closes` with the element as `current`, `words` with the text as `said`, and `over`, with which alone the document is known to be whole. A text comes whole, also where a remark or `<![CDATA[…]]>` is in the middle of it. After a failure `next` fails in the same way again.
+- **Limits** are `deepest` for elements in each other, `tag` for the bytes of one, `text` for those between two tags, and `all_together` for all that is given out. `USUAL` has 1,000, 64 KB, 64 MB and 256 MB.
+- **What is not read.** What a document says about its own form, a DTD, is refused, and with it every `&name;` but the five that XML has itself. So nothing in a document can grow or be fetched. The line `<!DOCTYPE …>` with the address of a DTD is passed over, as are remarks and `<?…?>`. An encoding other than UTF-8 is refused with its place.
+- **Writing:** `new_writer(layout)`, `open` with a name and attributes, `write_text`, `close`, and `take` for what was written so far; `write_element` and `written` for an element with all in it. Name spaces are declared where they are needed. `use_prefix` chooses a prefix for one, for a reader that looks for it. `indented` puts elements on lines of their own where no text is beside them. What cannot be in XML, such as most signs below the blank or a name with a blank in it, is a failure.
 
 **Folders and what is in them.** `folders` is written with `fs`, and holds the same in a `test`.
 
@@ -2477,6 +2500,7 @@ fn converse(c: mut net.conn) fails net_err | http_err needs { suspend, alloc } {
 | `encoding/csv` | `csv` | Lines that begin with a sign for a remark, and quotes that are taken as they come |
 | `net/http` | `http` | Bodies in parts, and connections that are used again. Cookies, files and routes by a pattern come after it |
 | `html/template`, `text/template` | `template` | Calling functions, variables, and values inside of a text or a `style` element of a page. |
+| `encoding/xml` | `xml` | Reading into the types of a program, see Open; remarks and instructions; and documents that are not right |
 | `mime`, `mime/multipart` | `mime` | The types that a system knows besides, other lines in the head of a part, all of a form at once with its files on the disk, and everything for mail |
 | `encoding/json` | `json` | Reading into the types of a program, see Open |
 | `compress/flate`, `compress/gzip`, `compress/zlib` | `deflate` | A faster level, and a dictionary. The name and the time in the head of a gzip are passed over, and none are written |

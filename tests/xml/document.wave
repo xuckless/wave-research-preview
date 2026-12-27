@@ -1,0 +1,68 @@
+// Reads the documents that `documents.py` made. Each line is one case as JSON: the bytes as hex, how many are given at once, and
+// the limits. Says what was found, and what is written of it again in both layouts.
+import encodings
+import fs
+import json
+import term
+import xml
+
+fn name_of(n: xml.name) -> json needs { alloc } { list([text(copy n.space), text(copy n.local)]) }
+
+fn found(data: slice[u8], size: i64, limits: xml.limits) -> json fails xml_err needs { alloc } {
+    var r = xml.new_reader(limits)
+    var out: vec[json] = []
+    var at = 0
+    while true {
+        match try xml.next(mut r) {
+            more => {
+                let to = min(at + size, len(data))
+                xml.give(mut r, data[at..to])
+                at = to
+            },
+            opens => {
+                let e = xml.current(r)
+                var one: vec[json] = [name_of(e.name)]
+                for a in e.attributes { push(mut one, list([name_of(a.name), text(copy a.value)])) }
+                push(mut out, list(move one))
+            },
+            words => push(mut out, text(copy xml.said(r))),
+            closes => push(mut out, name_of(xml.current(r).name)),
+            over => break,
+        }
+    }
+    list(move out)
+}
+
+fn tried(v: json) -> json fails json_err | xml_err | encodings.encoding_err needs { alloc } {
+    let data = try encodings.from_hex(try json.text_at(v, "data"))
+    let limits = xml.limits(deepest: try json.i64_at(v, "limits[0]"), tag: try json.i64_at(v, "limits[1]"), text: try json.i64_at(v, "limits[2]"), all_together: try json.i64_at(v, "limits[3]"))
+    var out: vec[json] = [try found(data, try json.i64_at(v, "size"), limits)]
+    with s = string.view(data) {
+        let e = try xml.parse(s, limits)
+        for layout in [xml.layout.compact, xml.layout.indented] { push(mut out, text(try xml.written(e, layout))) }
+        assert try xml.parse(try xml.written(e, compact), limits) == e
+    } else { }
+    list(move out)
+}
+
+fn try_all(path: str) fails fs_err | json_err needs { suspend, io.fs.read, io.term, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    let cases = try await fs.read_all(mut f)
+    for line in split(cases, "\n") {
+        if line == "" { continue }
+        let said: json = match catch tried(try json.parse(line)) {
+            ok(v) => move v,
+            err(e) => text("{e}"),
+        }
+        term.print(try json.written(said, compact))
+    }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+    await try_all(args[1]) catch e {
+        term.print("{e}")
+        return 1
+    }
+    0
+}

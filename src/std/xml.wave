@@ -1,0 +1,943 @@
+// XML, all of it at once or in parts:
+//
+//     let feed = try xml.parse(text, xml.USUAL)
+//     with title = xml.child(feed, "title") { term.print(xml.text_of(title)) } else { }
+//
+// Nothing is fetched and nothing is replaced but the five signs and characters by their number. What a document says about its own
+// form (a DTD) is refused, so none can grow while it is read. Names come with the name space that they belong to.
+import bytes
+import set
+import text
+import utf8
+
+// `space` is the address of a name space, or nothing. Which prefix stood for it is not told.
+pub type name = struct { pub space: string, pub local: string } derives eq, hash, show
+
+pub type attribute = struct { pub name: name, pub value: string } derives eq, show
+
+pub type element = struct { pub name: name, pub attributes: vec[attribute], pub parts: vec[part] } derives eq, show
+
+pub type part = enum { element(element), text(string) } derives eq, show
+
+// The most that is taken: elements in each other, bytes in one tag, bytes of text between two tags, and bytes of all names, values
+// and texts that are given out. The last also counts the address of a name space again for each name.
+pub type limits = struct { pub deepest: i64, pub tag: i64, pub text: i64, pub all_together: i64 } derives eq, show
+
+pub const USUAL: limits = limits(deepest: 1000, tag: 1 << 16, text: 1 << 26, all_together: 1 << 28)
+
+pub type spot = struct { pub line: i64, pub column: i64 } derives eq, show
+
+pub type xml_err = enum { misread(spot, string), too_much(spot, string), unwritable(string) } derives eq
+
+impl show for xml_err {
+    fn show(x: xml_err, out: mut string) needs { alloc } {
+        match x {
+            misread(at, why) | too_much(at, why) => append(mut out, "line {at.line}, column {at.column}: {why}"),
+            unwritable(why) => append(mut out, why),
+        }
+    }
+}
+
+// Those of the prefixes `xml` and `xmlns`, which nobody declares.
+const OF_XML: string = "http://www.w3.org/XML/1998/namespace"
+const OF_XMLNS: string = "http://www.w3.org/2000/xmlns/"
+
+// ---- Reading in parts
+
+// What `next` found. After `more` it wants another part, `opens` and `closes` are about `current`, `words` about `said`, and after
+// `over` there is nothing left. An element with nothing in it closes as others do.
+pub type step = copy enum { more, opens, closes, words, over } derives eq, show
+
+type region = copy enum { start, elements, comment, data, instruction } derives eq
+
+type opened = struct { raw: string, name: name, bound: i64 }
+type binding = struct { prefix: string, space: string }
+
+pub type reader = struct {
+    limits: limits,
+    // What was given and is still needed, each end of a line as `\n`. The beginning of a character at its end waits in `cut`.
+    src: string,
+    cut: vec[u8],
+    at: i64,
+    // Where `src` begins.
+    line: i64,
+    column: i64,
+    after_return: bool,
+    ended: bool,
+    // Why nothing is taken behind `src`.
+    broken: string,
+    region: region,
+    nest: vec[opened],
+    has_root: bool,
+    has_doctype: bool,
+    // How far an unfinished tag was looked through, and the quote that is open there.
+    seen: i64,
+    quote: u8,
+    words: string,
+    is_said: bool,
+    current: element,
+    closes_at_once: bool,
+    // The name spaces that are open, the innermost last, and where in them each prefix stands.
+    bound: vec[binding],
+    places: map[string, vec[i64]],
+    given: i64,
+    failure: option[xml_err],
+}
+    invariant at >= 0 and at <= len(src) and line >= 1 and column >= 1
+
+pub fn new_reader(limits: limits) -> reader needs { alloc } {
+    reader(
+        limits: copy limits, src: "", cut: [], at: 0, line: 1, column: 1, after_return: false, ended: false, broken: "", region: start, nest: [],
+        has_root: false, has_doctype: false, seen: 0, quote: 0, words: "", is_said: false, current: nothing(), closes_at_once: false,
+        bound: [], places: map.new[string, vec[i64]](), given: 0, failure: none,
+    )
+}
+
+fn nothing() -> element needs { alloc } { element(name: name(space: "", local: ""), attributes: [], parts: []) }
+
+// The next part, cut anywhere. An empty one says that there are no more, which is what a `read` gives at the end.
+pub fn give(r: mut reader, part: slice[u8]) needs { alloc }
+    changes r
+{
+    if r.ended or r.broken != "" { return }
+    if len(part) == 0 {
+        r.ended = true
+        if len(r.cut) > 0 { r.broken = "this is not UTF-8" }
+        return
+    }
+    let here = place_of(r, r.at)
+    r.line = here.line
+    r.column = here.column
+    let left = copy r.src[r.at..len(r.src)]
+    r.at = 0
+    r.src = move left
+    var whole = replace(mut r.cut, [])
+    append(mut whole, part)
+    let end = len(whole) - utf8.unfinished(whole)
+    let valid = utf8.valid_length(whole[0..end])
+    take_in(mut r, whole[0..valid])
+    if valid < end and r.broken == "" { r.broken = "this is not UTF-8" }
+    r.cut = copy whole[end..len(whole)]
+}
+
+// Valid text, up to a sign that XML does not have.
+fn take_in(r: mut reader, v: slice[u8]) needs { alloc } {
+    var from = 0
+    for i in 0..len(v) {
+        let b = v[i]
+        if b >= ' ' and b != 0xef {
+            r.after_return = false
+            continue
+        }
+        if b == '\t' or b == '\n' and not r.after_return { continue }
+        if b == 0xef and not (v[i + 1] == 0xbf and v[i + 2] >= 0xbe) { continue }
+        with s = string.view(v[from..i]) { append(mut r.src, s) } else { }
+        from = i + 1
+        r.after_return = b == '\r'
+        if b == '\r' {
+            append(mut r.src, "\n")
+        } else if b != '\n' {
+            r.broken = "this sign cannot be in XML"
+            return
+        }
+    }
+    with s = string.view(v[from..len(v)]) { append(mut r.src, s) } else { }
+}
+
+fn place_of(r: reader, at: i64) -> spot needs {} {
+    let before = r.src[0..at]
+    match text.find_last(before, "\n") {
+        some(i) => spot(line: r.line + text.count_of(before, "\n"), column: utf8.count_chars(before[i + 1..at]) + 1),
+        none => spot(line: r.line, column: r.column + utf8.count_chars(before)),
+    }
+}
+
+// The element that was opened or closed last, with its attributes when it was opened. What is in it comes from `next`.
+pub fn current(r: reader) -> element from r needs {} { r.current }
+
+// The text between two tags, always whole: with what stands for a sign replaced, and across remarks and `<![CDATA[…]]>`.
+pub fn said(r: reader) -> str from r needs {} { r.words }
+
+// After a failure it fails in the same way again.
+pub fn next(r: mut reader) -> step fails xml_err needs { alloc }
+    changes r
+{
+    match r.failure { some(why) => { fail copy why }, none => { } }
+    match catch go_on(mut r) {
+        ok(found) => found,
+        err(why) => {
+            r.failure = some(copy why)
+            fail move why
+        },
+    }
+}
+
+type flaw = enum { wrong_at(i64, string) }
+
+fn misread_at(r: reader, at: i64, why: str) -> xml_err needs { alloc } { misread(place_of(r, min(max(at, 0), len(r.src))), copy why) }
+
+// What to say where `src` ends in the middle of something.
+fn wait(r: reader) -> step fails xml_err needs { alloc } {
+    if r.broken != "" { fail misread_at(r, len(r.src), r.broken) }
+    if r.ended { fail misread_at(r, len(r.src), "it ends too early") }
+    more
+}
+
+fn go_on(r: mut reader) -> step fails xml_err needs { alloc } {
+    if r.is_said {
+        r.words = ""
+        r.is_said = false
+    }
+    if r.closes_at_once {
+        r.closes_at_once = false
+        return close_one(mut r)
+    }
+    while true {
+        let is_done = match r.region {
+            start => try read_start(mut r),
+            elements => if try read_words(mut r) { match try read_markup(mut r) { some(found) => { return found }, none => true } } else {
+                if r.ended and r.broken == "" and r.has_root and len(r.nest) == 0 and r.at == len(r.src) { return over }
+                false
+            },
+            comment => try pass_comment(mut r),
+            data => try pass_data(mut r),
+            instruction => pass_instruction(mut r),
+        }
+        if not is_done { return try wait(r) }
+    }
+}
+
+// Whether what is left could still become `what`, or is it.
+fn may_begin(r: reader, what: str) -> bool needs {} {
+    let n = min(len(what), len(r.src) - r.at)
+    bytes(r.src)[r.at..r.at + n] == bytes(what)[0..n]
+}
+
+fn begins(r: reader, what: str) -> bool needs {} { len(r.src) - r.at >= len(what) and may_begin(r, what) }
+
+fn read_start(r: mut reader) -> bool fails xml_err needs { alloc } {
+    let is_first = r.line == 1 and r.column == 1 and r.at == 0
+    if is_first and begins(r, "\u{feff}") { r.at = 3 }
+    let is_whole = r.ended or r.broken != ""
+    if may_begin(r, "<?xml") and len(r.src) - r.at < 6 and not is_whole { return false }
+    if begins(r, "<?xml") and len(r.src) - r.at > 5 and is_blank(r.src[r.at + 5]) {
+        let end = match find(r.src[r.at..len(r.src)], "?>") {
+            some(k) => r.at + k,
+            none => {
+                if len(r.src) - r.at > r.limits.tag { fail too_much(place_of(r, r.at), "this has more than {r.limits.tag} bytes") }
+                return false
+            },
+        }
+        let from = r.at + 2
+        read_declaration(r.src[from..end]) catch why { match why { wrong_at(k, what) => { fail misread_at(r, from + k, what) } } }
+        r.at = end + 2
+    }
+    r.region = elements
+    true
+}
+
+// `xml version="1.0" encoding="UTF-8" standalone="yes"`, of which the version has to be there.
+fn read_declaration(s: str) fails flaw needs { alloc } {
+    let t = try read_tag(s)
+    let order = ["version", "encoding", "standalone"]
+    var next = 0
+    for a in t.attributes {
+        while next < 3 and order[next] != a.name { next += 1 }
+        if next == 3 { fail wrong_at(a.at, "this is not in the first line of XML, or not in this place") }
+        let is_known = match next {
+            0 => starts_with(a.value, "1.") and len(a.value) > 2 and all_digits(a.value[2..len(a.value)]),
+            1 => text.same_letters(a.value, "utf-8") or text.same_letters(a.value, "us-ascii"),
+            _ => a.value == "yes" or a.value == "no",
+        }
+        if not is_known { fail wrong_at(a.at, if next == 1 { "only UTF-8 is read here, so put it into that first" } else { "this value is not known" }) }
+        next += 1
+    }
+    if t.is_empty or len(t.attributes) == 0 or t.attributes[0].name != "version" { fail wrong_at(0, "the version has to be here") }
+}
+
+fn all_digits(s: str) -> bool needs {} {
+    for b in bytes(s) { if b < '0' or b > '9' { return false } }
+    true
+}
+
+fn is_blank(b: u8) -> bool needs {} { b == ' ' or b == '\n' or b == '\t' or b == '\r' }
+
+const OUTSIDE: string = "nothing but remarks can stand outside of the one element"
+
+fn add_words(r: mut reader, s: str) fails xml_err needs { alloc } {
+    if len(r.nest) == 0 {
+        for i in 0..len(s) { if not is_blank(s[i]) { fail misread_at(r, r.at + i, OUTSIDE) } }
+        return
+    }
+    if len(r.words) + len(s) > r.limits.text { fail too_much(place_of(r, r.at), "this text has more than {r.limits.text} bytes") }
+    append(mut r.words, s)
+}
+
+// Up to a `<`. Says no if that did not come yet.
+fn read_words(r: mut reader) -> bool fails xml_err needs { alloc } {
+    while true {
+        let from = r.at
+        let to = match bytes.find_any(bytes(r.src)[from..len(r.src)], bytes("<&]")) { some(k) => from + k, none => len(r.src) }
+        if to > from {
+            let s = copy r.src[from..to]
+            try add_words(mut r, s)
+            r.at = to
+        }
+        if to == len(r.src) { return false }
+        if r.src[to] == '<' { return true }
+        if r.src[to] == ']' {
+            if begins(r, "]]>") { fail misread_at(r, to, "`]]>` ends what did not begin; as signs it is `]]&gt;`") }
+            if may_begin(r, "]]>") and not r.ended { return false }
+            try add_words(mut r, "]")
+            r.at += 1
+            continue
+        }
+        let end = match bytes.find_byte(bytes(r.src)[to..min(to + LONGEST, len(r.src))], ';') {
+            some(k) => to + k,
+            none => {
+                if len(r.src) - to < LONGEST and not r.ended { return false }
+                fail misread_at(r, to, NO_SIGN)
+            },
+        }
+        let sign = sign_of(r.src[to + 1..end]) catch why { match why { wrong_at(_, what) => { fail misread_at(r, to, what) } } }
+        if len(r.nest) == 0 { fail misread_at(r, to, OUTSIDE) }
+        try add_words(mut r, sign)
+        r.at = end + 1
+    }
+}
+
+// The most bytes from a `&` to its `;`.
+const LONGEST: i64 = 32
+const NO_SIGN: string = "a `&` begins `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;` or the number of a character, and nothing else is known here"
+
+// What stands between a `&` and a `;`.
+fn sign_of(s: str) -> string fails flaw needs { alloc } {
+    match s {
+        "amp" => { return "&" },
+        "lt" => { return "<" },
+        "gt" => { return ">" },
+        "quot" => { return "\"" },
+        "apos" => { return "'" },
+        _ => { },
+    }
+    if not starts_with(s, "#") { fail wrong_at(0, NO_SIGN) }
+    let is_hex = starts_with(s, "#x")
+    let digits = s[if is_hex { 2 } else { 1 }..len(s)]
+    let base = if is_hex { 16 } else { 10 }
+    var code = 0
+    for b in bytes(digits) {
+        let digit = if b >= '0' and b <= '9' { i64(b - '0') } else if b >= 'a' and b <= 'f' { i64(b - 'a') + 10 } else if b >= 'A' and b <= 'F' { i64(b - 'A') + 10 } else { 99 }
+        if digit >= base { fail wrong_at(0, NO_SIGN) }
+        code = min(code * base + digit, 0x110000)
+    }
+    let is_sign = code == '\t' or code == '\n' or code == '\r' or code >= 32 and code <= 0xd7ff or code >= 0xe000 and code <= 0xfffd or code >= 0x10000 and code <= 0x10ffff
+    if digits == "" or not is_sign { fail wrong_at(0, "no character of XML has this number") }
+    unwrap_or(string.from_code(u32(code)), "")
+}
+
+// What begins with a `<`. Says no if it is not all there, and nothing if it is a part of what is around it.
+fn read_markup(r: mut reader) -> option[step] fails xml_err needs { alloc } {
+    for m in MARKS {
+        if begins(r, m.begin) {
+            if m.region == data and len(r.nest) == 0 { fail misread_at(r, r.at, "text can only be in an element") }
+            if m.region == instruction and not try begin_instruction(mut r) { return some(try wait(r)) }
+            if m.region != instruction { r.at += len(m.begin) }
+            r.region = m.region
+            return none
+        }
+        if may_begin(r, m.begin) and not r.ended { return some(try wait(r)) }
+    }
+    let is_doctype = begins(r, DOCTYPE)
+    if may_begin(r, DOCTYPE) and not is_doctype { return some(try wait(r)) }
+    if len(r.words) > 0 {
+        try count(mut r, len(r.words))
+        r.is_said = true
+        return some(words)
+    }
+    if not find_end(mut r) {
+        if r.seen > r.limits.tag { fail too_much(place_of(r, r.at), "this tag has more than {r.limits.tag} bytes") }
+        return some(try wait(r))
+    }
+    let from = r.at + 1
+    let end = r.at + r.seen
+    if end - from > r.limits.tag { fail too_much(place_of(r, r.at), "this tag has more than {r.limits.tag} bytes") }
+    r.seen = 0
+    if is_doctype {
+        if r.has_root or r.has_doctype { fail misread_at(r, r.at, "this can stand only once, in front of the first element") }
+        read_doctype(r.src[from..end]) catch why { match why { wrong_at(k, what) => { fail misread_at(r, from + k, what) } } }
+        r.has_doctype = true
+        r.at = end + 1
+        return none
+    }
+    if r.src[from] == '/' {
+        let raw = copy r.src[from + 1..end]
+        let size = name_length(raw)
+        if size == 0 or not is_blank_text(raw[size..len(raw)]) { fail misread_at(r, r.at, "this is no end tag") }
+        if len(r.nest) == 0 { fail misread_at(r, r.at, "nothing is open that this could end") }
+        if r.nest[len(r.nest) - 1].raw != raw[0..size] { fail misread_at(r, r.at, "`{r.nest[len(r.nest) - 1].raw}` has to end first") }
+        r.at = end + 1
+        return some(close_one(mut r))
+    }
+    if r.has_root and len(r.nest) == 0 { fail misread_at(r, r.at, "there can be only one element that is in no other") }
+    if len(r.nest) >= r.limits.deepest { fail too_much(place_of(r, r.at), "more than {r.limits.deepest} elements in each other") }
+    let t = read_tag(r.src[from..end]) catch why { match why { wrong_at(k, what) => { fail misread_at(r, from + k, what) } } }
+    try open_one(mut r, t, from)
+    r.closes_at_once = t.is_empty
+    r.at = end + 1
+    some(opens)
+}
+
+type mark = struct { begin: string, region: region }
+const MARKS: array[mark, 3] = [mark(begin: "<!--", region: comment), mark(begin: "<![CDATA[", region: data), mark(begin: "<?", region: instruction)]
+const DOCTYPE: string = "<!DOCTYPE"
+
+// Goes on to the `>` that ends a tag, which is `seen` behind `at` then.
+fn find_end(r: mut reader) -> bool needs {} {
+    var i = r.at + max(r.seen, 1)
+    while i < len(r.src) {
+        let b = r.src[i]
+        if r.quote != 0 {
+            if b == r.quote { r.quote = 0 }
+        } else if b == '"' or b == '\'' {
+            r.quote = b
+        } else if b == '>' {
+            r.seen = i - r.at
+            return true
+        }
+        i += 1
+    }
+    r.seen = i - r.at
+    false
+}
+
+fn count(r: mut reader, size: i64) fails xml_err needs { alloc } {
+    r.given += size
+    if r.given > r.limits.all_together { fail too_much(place_of(r, r.at), "more than {r.limits.all_together} bytes in all names, values and texts") }
+}
+
+fn is_blank_text(s: str) -> bool needs {} {
+    for b in bytes(s) { if not is_blank(b) { return false } }
+    true
+}
+
+// The first name in `<?name …?>`. Says no if its end is not there yet.
+fn begin_instruction(r: mut reader) -> bool fails xml_err needs { alloc } {
+    let from = r.at + 2
+    let size = name_length(r.src[from..len(r.src)])
+    let to = from + size
+    if size > r.limits.tag { fail too_much(place_of(r, r.at), "this has more than {r.limits.tag} bytes") }
+    // The `?` may be the first half of the end.
+    if to + 1 >= len(r.src) and not r.ended { return false }
+    if size == 0 or contains(r.src[from..to], ":") { fail misread_at(r, r.at, "a name has to follow `<?`") }
+    if text.same_letters(r.src[from..to], "xml") { fail misread_at(r, r.at, "this can stand only at the very beginning, and `xml` is written in small letters") }
+    if to < len(r.src) and not is_blank(r.src[to]) and not starts_with(r.src[to..len(r.src)], "?>") { fail misread_at(r, to, "a blank or `?>` has to be here") }
+    r.at = to
+    true
+}
+
+fn pass_instruction(r: mut reader) -> bool needs {} {
+    match find(r.src[r.at..len(r.src)], "?>") {
+        some(k) => {
+            r.at += k + 2
+            r.region = elements
+            true
+        },
+        none => {
+            r.at = if ends_with(r.src[r.at..len(r.src)], "?") { len(r.src) - 1 } else { len(r.src) }
+            false
+        },
+    }
+}
+
+fn pass_comment(r: mut reader) -> bool fails xml_err needs { alloc } {
+    match find(r.src[r.at..len(r.src)], "--") {
+        some(k) => {
+            r.at += k
+            if len(r.src) - r.at == 2 { return false }
+            if r.src[r.at + 2] != '>' { fail misread_at(r, r.at, "`--` cannot be in a remark") }
+            r.at += 3
+            r.region = elements
+            true
+        },
+        none => {
+            r.at = if ends_with(r.src[r.at..len(r.src)], "-") { len(r.src) - 1 } else { len(r.src) }
+            false
+        },
+    }
+}
+
+fn pass_data(r: mut reader) -> bool fails xml_err needs { alloc } {
+    let end = find(r.src[r.at..len(r.src)], "]]>")
+    var to = match end { some(k) => r.at + k, none => len(r.src) }
+    // Up to two of these may begin the end.
+    if end == none { while to > r.at and len(r.src) - to < 2 and r.src[to - 1] == ']' { to -= 1 } }
+    let s = copy r.src[r.at..to]
+    try add_words(mut r, s)
+    r.at = to
+    if end == none { return false }
+    r.at += 3
+    r.region = elements
+    true
+}
+
+// ---- Tags
+
+// As it is written, with the values as they are meant. `at` is where in the tag a name begins.
+type raw_attribute = struct { at: i64, name: string, value: string }
+type raw_tag = struct { name: string, attributes: vec[raw_attribute], is_empty: bool }
+
+// What is between `<` and `>`.
+fn read_tag(s: str) -> raw_tag fails flaw needs { alloc } {
+    let size = name_length(s)
+    if size == 0 { fail wrong_at(0, "the name of an element has to follow `<`; as a sign it is `&lt;`") }
+    var t = raw_tag(name: copy s[0..size], attributes: [], is_empty: false)
+    var i = size
+    while true {
+        let from = i
+        while i < len(s) and is_blank(s[i]) { i += 1 }
+        if i == len(s) { break }
+        if s[i] == '/' {
+            if i + 1 < len(s) { fail wrong_at(i, "`>` has to follow `/`") }
+            t.is_empty = true
+            break
+        }
+        let n = name_length(s[floor(s, i)..len(s)])
+        if n == 0 or i == from { fail wrong_at(i, "a blank and the name of an attribute have to be here, or the end of the tag") }
+        let at = i
+        i += n
+        while i < len(s) and is_blank(s[i]) { i += 1 }
+        if i == len(s) or s[i] != '=' { fail wrong_at(i, "`=` and a value in quotes have to be here") }
+        i += 1
+        while i < len(s) and is_blank(s[i]) { i += 1 }
+        if i == len(s) or s[i] != '"' and s[i] != '\'' { fail wrong_at(i, "a value has to stand in quotes") }
+        let end = match bytes.find_byte(bytes(s)[i + 1..len(s)], s[i]) { some(k) => i + 1 + k, none => { fail wrong_at(i, "this quote has no end") } }
+        push(mut t.attributes, raw_attribute(at: at, name: copy s[at..at + n], value: try value_of(s, i + 1, end)))
+        i = end + 1
+    }
+    t
+}
+
+fn floor(s: str, at: i64) -> i64 needs {}
+    requires at >= 0 and at <= len(s)
+{
+    var i = at
+    while i > 0 and i < len(s) and s[i] & 0xc0 == 0x80 { i -= 1 }
+    i
+}
+
+fn value_of(s: str, from: i64, to: i64) -> string fails flaw needs { alloc }
+    requires from >= 0 and from <= to and to <= len(s)
+{
+    var out: vec[u8] = []
+    var i = from
+    while i < to {
+        let b = s[i]
+        if b == '<' { fail wrong_at(i, "a `<` in a value is `&lt;`") }
+        if b != '&' {
+            push(mut out, if is_blank(b) { ' ' } else { b })
+            i += 1
+            continue
+        }
+        let end = match bytes.find_byte(bytes(s)[i..to], ';') { some(k) => i + k, none => { fail wrong_at(i, NO_SIGN) } }
+        let sign = sign_of(s[i + 1..end]) catch why { match why { wrong_at(_, what) => { fail wrong_at(i, copy what) } } }
+        append(mut out, bytes(sign))
+        i = end + 1
+    }
+    unwrap_or(string.from_bytes(out), "")
+}
+
+// How many bytes at the beginning are a name, also with `:` in it.
+fn name_length(s: str) -> i64 needs {}
+    example name_length("a:b-c d") == 5 and name_length("é·=") == 4 and name_length("-a") == 0 and name_length("·") == 0
+{
+    var i = 0
+    while i < len(s) {
+        let b = s[i]
+        if b < 0x80 {
+            let is_first = b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b == '_' or b == ':'
+            if not is_first and (i == 0 or not (b >= '0' and b <= '9' or b == '-' or b == '.')) { break }
+            i += 1
+        } else {
+            let c = utf8.code_at(s, i)
+            if not is_among(FIRST, c) and (i == 0 or not is_among(LATER, c)) { break }
+            i += utf8.length_of(c)
+        }
+    }
+    i
+}
+
+type span = copy struct { low: u32, high: u32 }
+
+// What a name may begin with outside of ASCII, and what may only follow.
+const FIRST: array[span, 12] = [
+    span(low: 0xc0, high: 0xd6), span(low: 0xd8, high: 0xf6), span(low: 0xf8, high: 0x2ff), span(low: 0x370, high: 0x37d), span(low: 0x37f, high: 0x1fff), span(low: 0x200c, high: 0x200d),
+    span(low: 0x2070, high: 0x218f), span(low: 0x2c00, high: 0x2fef), span(low: 0x3001, high: 0xd7ff), span(low: 0xf900, high: 0xfdcf), span(low: 0xfdf0, high: 0xfffd), span(low: 0x10000, high: 0xeffff),
+]
+const LATER: array[span, 3] = [span(low: 0xb7, high: 0xb7), span(low: 0x300, high: 0x36f), span(low: 0x203f, high: 0x2040)]
+
+fn is_among(spans: slice[span], c: u32) -> bool needs {} {
+    for s in spans { if c >= s.low and c <= s.high { return true } }
+    false
+}
+
+fn is_public(b: u8) -> bool needs {} {
+    b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or is_some(bytes.find_byte(bytes("-'()+,./:=?;!*#@$_% \n"), b))
+}
+
+// `<!DOCTYPE html>` or with the address of a DTD, which is passed over.
+fn read_doctype(s: str) fails flaw needs { alloc } {
+    var i = len(DOCTYPE) - 1
+    if i >= len(s) or not is_blank(s[i]) { fail wrong_at(0, "a blank and a name have to follow `<!DOCTYPE`") }
+    while i < len(s) and is_blank(s[i]) { i += 1 }
+    let size = name_length(s[i..len(s)])
+    if size == 0 { fail wrong_at(i, "a name has to be here") }
+    i += size
+    let behind = i
+    while i < len(s) and is_blank(s[i]) { i += 1 }
+    var quotes = 0
+    if starts_with(s[floor(s, i)..len(s)], "SYSTEM") { quotes = 1 } else if starts_with(s[floor(s, i)..len(s)], "PUBLIC") { quotes = 2 }
+    if quotes > 0 {
+        if i == behind { fail wrong_at(i, "a blank has to be here") }
+        i += 6
+    }
+    for n in 0..quotes {
+        if i == len(s) or not is_blank(s[i]) { fail wrong_at(i, "a blank and an address in quotes have to be here") }
+        while i < len(s) and is_blank(s[i]) { i += 1 }
+        if i == len(s) or s[i] != '"' and s[i] != '\'' { fail wrong_at(i, "an address in quotes has to be here") }
+        let end = match bytes.find_byte(bytes(s)[i + 1..len(s)], s[i]) { some(k) => i + k + 1, none => { fail wrong_at(i, "this quote has no end") } }
+        if quotes == 2 and n == 0 { for k in i + 1..end { if not is_public(s[k]) { fail wrong_at(k, "this sign cannot be in a public name") } } }
+        i = end + 1
+    }
+    while i < len(s) and is_blank(s[i]) { i += 1 }
+    if i < len(s) { fail wrong_at(i, "what a document says about its own form (a DTD) is not read") }
+}
+
+// ---- Name spaces
+
+// Opens what the tag says, which begins at `from`.
+fn open_one(r: mut reader, t: raw_tag, from: i64) fails xml_err needs { alloc } {
+    let bound = len(r.bound)
+    var seen = set.new[string]()
+    for a in t.attributes {
+        if not set.add(mut seen, copy a.name) { fail misread_at(r, from + a.at, "`{a.name}` is here twice") }
+        let prefix = if a.name == "xmlns" { "" } else if starts_with(a.name, "xmlns:") { copy a.name[6..len(a.name)] } else { continue }
+        // Neither of these can be another one, and no other prefix can be one of these.
+        let is_own = prefix == "xml" and a.value == OF_XML
+        if prefix == "xmlns" or a.value == OF_XMLNS or (prefix == "xml" or a.value == OF_XML) and not is_own { fail misread_at(r, from + a.at, "the name spaces `xml` and `xmlns` are fixed") }
+        if a.name != "xmlns" and (prefix == "" or a.value == "" or contains(prefix, ":") or name_length(prefix) == 0) { fail misread_at(r, from + a.at, "a prefix needs a name and the address of a name space") }
+        push(mut r.bound, binding(prefix: copy prefix, space: copy a.value))
+        with mut places = entry(mut r.places, prefix, []) { push(mut places, len(r.bound) - 1) }
+    }
+    let own = try resolved(r, t.name, true, from)
+    var attributes: vec[attribute] = []
+    var known = set.new[name]()
+    var size = len(own.space) + len(own.local)
+    for a in t.attributes {
+        if a.name == "xmlns" or starts_with(a.name, "xmlns:") { continue }
+        let n = try resolved(r, a.name, false, from + a.at)
+        size += len(n.space) + len(n.local) + len(a.value)
+        // Two prefixes may stand for the same name space.
+        if n.space != "" and not set.add(mut known, copy n) { fail misread_at(r, from + a.at, "`{n.local}` of this name space is here twice") }
+        if r.given + size > r.limits.all_together { break }
+        push(mut attributes, attribute(name: move n, value: copy a.value))
+    }
+    try count(mut r, size)
+    push(mut r.nest, opened(raw: copy t.name, name: copy own, bound: bound))
+    r.current = element(name: move own, attributes: move attributes, parts: [])
+    r.has_root = true
+}
+
+// Attributes without a prefix are in no name space.
+fn resolved(r: reader, raw: str, is_element: bool, at: i64) -> name fails xml_err needs { alloc } {
+    let colon = match bytes.find_byte(bytes(raw), ':') { some(k) => k, none => -1 }
+    let local = copy raw[colon + 1..len(raw)]
+    if colon == 0 or contains(local, ":") or name_length(local) == 0 { fail misread_at(r, at, "`{raw}` is no name with a prefix") }
+    if colon < 0 and not is_element { return name(space: "", local: move local) }
+    let prefix = copy raw[0..max(colon, 0)]
+    if prefix == "xml" { return name(space: copy OF_XML, local: move local) }
+    with places = lookup(r.places, prefix) {
+        name(space: copy r.bound[places[len(places) - 1]].space, local: move local)
+    } else {
+        if colon > 0 { fail misread_at(r, at, "nothing says which name space `{prefix}` is") }
+        name(space: "", local: move local)
+    }
+}
+
+fn close_one(r: mut reader) -> step needs { alloc } {
+    let opened(_, name, bound) = pop(mut r.nest)
+    while len(r.bound) > bound {
+        let b = pop(mut r.bound)
+        var is_last = false
+        with mut places = entry(mut r.places, b.prefix, []) {
+            _ = pop(mut places)
+            is_last = len(places) == 0
+        }
+        if is_last { _ = remove(mut r.places, b.prefix) }
+    }
+    r.current = element(name: move name, attributes: [], parts: [])
+    closes
+}
+
+// ---- All at once
+
+// The one element that a document has, with all that is in it. Remarks and instructions are left out.
+pub fn parse(document: str, limits: limits) -> element fails xml_err needs { alloc } {
+    var r = new_reader(limits)
+    give(mut r, bytes(document))
+    give(mut r, [])
+    var open: vec[element] = []
+    while true {
+        match try next(mut r) {
+            opens => push(mut open, replace(mut r.current, nothing())),
+            words => {
+                let last = len(open) - 1
+                push(mut open[last].parts, text(replace(mut r.words, "")))
+            },
+            closes => {
+                let e = pop(mut open)
+                if len(open) == 0 {
+                    // What follows it may still be wrong.
+                    while try next(mut r) != over { }
+                    return e
+                }
+                let last = len(open) - 1
+                push(mut open[last].parts, element(move e))
+            },
+            more | over => break,
+        }
+    }
+    fail misread_at(r, r.at, "it ends too early")
+}
+
+// The first element in `e` that is called so and is in the same name space as `e`.
+pub fn child(e: element, local: str) -> element? from e needs {} { child_in(e, e.name.space, local) }
+
+pub fn child_in(e: element, space: str, local: str) -> element? from e needs {} {
+    for p in e.parts {
+        match p {
+            element(c) => if c.name.local == local and c.name.space == space { return some(c) },
+            text(_) => { },
+        }
+    }
+    none
+}
+
+// The value of the attribute that is called so and is in no name space, as most are.
+pub fn attribute_of(e: element, local: str) -> str? from e needs {} { attribute_in(e, "", local) }
+
+pub fn attribute_in(e: element, space: str, local: str) -> str? from e needs {} {
+    for a in e.attributes { if a.name.local == local and a.name.space == space { return some(a.value) } }
+    none
+}
+
+// All text in `e`, also that of the elements in it.
+pub fn text_of(e: element) -> string needs { alloc } {
+    var out = ""
+    add_text(e, mut out)
+    out
+}
+
+fn add_text(e: element, out: mut string) needs { alloc } {
+    for p in e.parts {
+        match p {
+            element(c) => add_text(c, mut out),
+            text(s) => append(mut out, s),
+        }
+    }
+}
+
+// ---- Writing
+
+// As it is, or each element on a line of its own. The lines are only put into elements that have no text beside others.
+pub type layout = copy enum { compact, indented } derives eq, show
+
+// What an element has in it so far. While it is `empty` its tag has no `>` yet.
+type holds = copy enum { empty, some_text, only_elements } derives eq
+type unclosed = struct { raw: string, bound: i64, space: string, holds: holds }
+
+pub type writer = struct {
+    layout: layout,
+    out: string,
+    nest: vec[unclosed],
+    has_root: bool,
+    // Each prefix with its name space, and the places in that list which are declared around here.
+    prefixes: vec[binding],
+    bound: vec[i64],
+}
+
+// Begins with the line that says that this is XML in UTF-8.
+pub fn new_writer(layout: layout) -> writer needs { alloc } {
+    writer(layout: layout, out: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n", nest: [], has_root: false, prefixes: [], bound: [])
+}
+
+// What was written so far, and lets go of it. For what is too long to be kept.
+pub fn take(w: mut writer) -> string needs {}
+    changes w.out
+{
+    replace(mut w.out, "")
+}
+
+fn check_name(s: str) fails xml_err needs { alloc } {
+    if s == "" or name_length(s) != len(s) or contains(s, ":") { fail unwritable("{text.quoted(s)} is no name in XML") }
+}
+
+// From here on names of this space have the prefix, for those who read it and look for that. Without it the innermost element
+// declares its name space for all in it, and attributes get `n1`, `n2` and so on.
+pub fn use_prefix(w: mut writer, prefix: str, space: str) fails xml_err needs { alloc }
+    changes w
+{
+    try check_name(prefix)
+    if prefix == "xml" or prefix == "xmlns" or space == "" or space == OF_XML or space == OF_XMLNS { fail unwritable("{text.quoted(prefix)} cannot be the prefix of {text.quoted(space)}") }
+    for b in w.prefixes { if b.prefix == prefix or b.space == space { fail unwritable("{text.quoted(b.prefix)} is already the prefix of {text.quoted(b.space)}") } }
+    push(mut w.prefixes, binding(prefix: copy prefix, space: copy space))
+}
+
+fn prefix_of(w: writer, space: str) -> i64 needs {} {
+    for i in 0..len(w.prefixes) { if w.prefixes[i].space == space { return i } }
+    -1
+}
+
+fn is_taken(w: writer, prefix: str) -> bool needs {} {
+    for b in w.prefixes { if b.prefix == prefix { return true } }
+    false
+}
+
+// Begins an element. All until its `close` is in it.
+pub fn open(w: mut writer, name: name, attributes: slice[attribute]) fails xml_err needs { alloc }
+    changes w
+{
+    if w.has_root and len(w.nest) == 0 { fail unwritable("there can be only one element that is in no other") }
+    let bound = len(w.bound)
+    let around = if len(w.nest) == 0 { "" } else { copy w.nest[len(w.nest) - 1].space }
+    var more = ""
+    try check_name(name.local)
+    if name.space == OF_XML or name.space == OF_XMLNS { fail unwritable("no element is in {text.quoted(name.space)}") }
+    let own = prefix_of(w, name.space)
+    // What is declared for all in it, where they have no prefix.
+    let space = if own >= 0 { copy around } else { copy name.space }
+    if own >= 0 { try declare(mut w, own, mut more) } else if space != around { try add_attribute(mut more, "xmlns", space) }
+    var written = ""
+    for i in 0..len(attributes) {
+        let a = attributes[i]
+        try check_name(a.name.local)
+        if a.name.space == "" and a.name.local == "xmlns" or a.name.space == OF_XMLNS { fail unwritable("name spaces are declared by themselves, see `use_prefix`") }
+        for b in attributes[0..i] { if b.name == a.name { fail unwritable("{text.quoted(a.name.local)} is there twice") } }
+        if a.name.space == "" {
+            try add_attribute(mut written, a.name.local, a.value)
+        } else if a.name.space == OF_XML {
+            try add_attribute(mut written, "xml:{a.name.local}", a.value)
+        } else {
+            if prefix_of(w, a.name.space) < 0 {
+                var n = 1
+                while is_taken(w, "n{n}") { n += 1 }
+                try use_prefix(mut w, "n{n}", a.name.space)
+            }
+            let k = prefix_of(w, a.name.space)
+            try declare(mut w, k, mut more)
+            try add_attribute(mut written, "{w.prefixes[k].prefix}:{a.name.local}", a.value)
+        }
+    }
+    let raw = if own >= 0 { "{w.prefixes[own].prefix}:{name.local}" } else { copy name.local }
+    before_part(mut w, only_elements)
+    append(mut w.out, "<{raw}{written}{more}")
+    push(mut w.nest, unclosed(raw: move raw, bound: bound, space: move space, holds: empty))
+    w.has_root = true
+}
+
+fn declare(w: mut writer, k: i64, out: mut string) fails xml_err needs { alloc } {
+    for b in w.bound { if b == k { return } }
+    push(mut w.bound, k)
+    try add_attribute(mut out, "xmlns:{w.prefixes[k].prefix}", w.prefixes[k].space)
+}
+
+fn add_attribute(out: mut string, name: str, value: str) fails xml_err needs { alloc } {
+    append(mut out, " {name}=\"")
+    try escape(value, true, mut out)
+    append(mut out, "\"")
+}
+
+// Ends the tag of what is around, and the line if there is one for each element.
+fn before_part(w: mut writer, what: holds) needs { alloc } {
+    if len(w.nest) == 0 { return }
+    let last = len(w.nest) - 1
+    if w.nest[last].holds == empty { append(mut w.out, ">") }
+    if w.nest[last].holds != some_text { w.nest[last].holds = what }
+    if w.nest[last].holds == only_elements { break_line(mut w, len(w.nest)) }
+}
+
+fn break_line(w: mut writer, depth: i64) needs { alloc } {
+    if w.layout == compact { return }
+    append(mut w.out, "\n")
+    for _ in 0..depth { append(mut w.out, "  ") }
+}
+
+pub fn write_text(w: mut writer, s: str) fails xml_err needs { alloc }
+    requires len(w.nest) > 0
+    changes w
+{
+    if s == "" { return }
+    var out = ""
+    try escape(s, false, mut out)
+    before_part(mut w, some_text)
+    append(mut w.out, out)
+}
+
+// Ends the element that was opened last and is still open.
+pub fn close(w: mut writer) needs { alloc }
+    requires len(w.nest) > 0
+    changes w
+{
+    let unclosed(raw, bound, _, holds) = pop(mut w.nest)
+    match holds {
+        empty => append(mut w.out, "/>"),
+        some_text => append(mut w.out, "</{raw}>"),
+        only_elements => {
+            break_line(mut w, len(w.nest))
+            append(mut w.out, "</{raw}>")
+        },
+    }
+    while len(w.bound) > max(bound, 0) { _ = pop(mut w.bound) }
+    if len(w.nest) == 0 and w.layout == indented { append(mut w.out, "\n") }
+}
+
+// A reader takes some blanks in a value for others, and the end of a line in two signs for one.
+fn escape(s: str, is_value: bool, out: mut string) fails xml_err needs { alloc } {
+    var from = 0
+    for i in 0..len(s) {
+        let b = s[i]
+        if b < ' ' and b != '\t' and b != '\n' and b != '\r' or b == 0xef and s[i + 1] == 0xbf and s[i + 2] >= 0xbe { fail unwritable("{text.quoted(s)} has a sign in it that cannot be in XML") }
+        let sign = match b {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '\r' => "&#13;",
+            '"' => if is_value { "&quot;" } else { continue },
+            '\n' => if is_value { "&#10;" } else { continue },
+            '\t' => if is_value { "&#9;" } else { continue },
+            _ => continue,
+        }
+        append(mut out, s[from..i])
+        append(mut out, sign)
+        from = i + 1
+    }
+    append(mut out, s[from..len(s)])
+}
+
+pub fn write_element(w: mut writer, e: element) fails xml_err needs { alloc }
+    changes w
+{
+    try open(mut w, e.name, e.attributes)
+    for p in e.parts {
+        match p {
+            element(c) => try write_element(mut w, c),
+            text(s) => try write_text(mut w, s),
+        }
+    }
+    close(mut w)
+}
+
+pub fn written(e: element, layout: layout) -> string fails xml_err needs { alloc } {
+    var w = new_writer(layout)
+    try write_element(mut w, e)
+    take(mut w)
+}

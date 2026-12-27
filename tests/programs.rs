@@ -2173,6 +2173,13 @@ fn no_value_changes_a_page() {
     assert!(ok, "{text}");
 }
 
+/// Documents by hand and changed at random, read as expat and Go read them, and written again.
+#[test]
+fn xml_says_one_thing_to_all() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/xml/documents.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
 /// Sockets, files and C that waits: programs in both ways, against peers in Python and a driver that answers at random.
 #[test]
 fn sockets_end_in_every_way() {
