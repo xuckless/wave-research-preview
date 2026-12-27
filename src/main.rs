@@ -14,6 +14,7 @@ mod defs;
 mod deps;
 mod diag;
 mod driver;
+mod dump;
 mod edit;
 mod emit;
 mod explain;
@@ -140,6 +141,19 @@ fn command() -> ExitCode {
         }
     };
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    // Neither is in the usage: they are there to compare `self/`, the compiler in Wave, with this one.
+    if let ["dump", "--bench", pass, times, paths @ ..] = &words[..] && let Ok(times) = times.parse() {
+        return told(sources(paths).map(|s| dump::bench(pass, times, &s).to_string()));
+    }
+    if let ["dump", paths @ ..] = &words[..] {
+        return match sources(paths) {
+            Ok(all) => {
+                paths.iter().zip(&all).for_each(|(path, src)| print!("== {path}\n{}", dump::dumped(src)));
+                ExitCode::SUCCESS
+            }
+            Err(why) => told(Err(why)),
+        };
+    }
     if let ["explain", code] = words[..] {
         return explained(code);
     }
@@ -167,6 +181,10 @@ fn command() -> ExitCode {
             with_program(path, args.get(from..).unwrap_or_default(), todo)
         }
     }
+}
+
+fn sources(paths: &[&str]) -> Result<Vec<String>, deps::Not> {
+    paths.iter().map(|p| std::fs::read_to_string(p).map_err(|e| deps::Not::Said(format!("cannot read {p}: {e}")))).collect()
 }
 
 /// Says what a command did, or why it did nothing.

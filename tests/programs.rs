@@ -1184,6 +1184,55 @@ fn nothing_here_fills_the_users_cache() {
     report(wrong);
 }
 
+/// Every file that ends in `.wave`, wherever it lies, but for what is built.
+fn wave_files(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()) {
+        if entry.is_dir() {
+            let name = entry.file_name().unwrap().to_string_lossy();
+            if name != "target" && !name.starts_with('.') {
+                wave_files(&entry, found);
+            }
+        } else if entry.extension().is_some_and(|e| e == "wave") {
+            found.push(entry);
+        }
+    }
+}
+
+/// `self/`, the compiler in Wave, gives the same tokens, tree, layout and mistakes as this one for every file of the
+/// repository, and what its passes promise each other holds on each.
+#[test]
+fn the_compiler_in_wave_agrees_with_this_one() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    wave_files(root, &mut files);
+    let mut files: Vec<&Path> = files.iter().map(|p| p.strip_prefix(root).unwrap()).collect();
+    files.sort();
+    let program = build(&root.join("self/self.wave"), "judged", &[]).unwrap();
+    let said = |mut command: Command| {
+        let (ok, text) = output(command.args(&files).current_dir(root));
+        assert!(ok, "{text}");
+        text
+    };
+    let mut ours = Command::new(env!("CARGO_BIN_EXE_wave"));
+    ours.arg("dump");
+    let mut theirs = sanitized(&program);
+    theirs.arg("dump");
+    let (ours, theirs) = (said(ours), said(theirs));
+    let by_file = |text: &str| text.split("\n== ").map(|s| s.trim_start_matches("== ").trim_end().to_string()).collect::<Vec<_>>();
+    let (ours, theirs) = (by_file(&ours), by_file(&theirs));
+    assert_eq!(ours.len(), files.len());
+    let differs = ours.iter().zip(&theirs).filter(|(a, b)| a != b).map(|(a, b)| {
+        let line = a.lines().zip(b.lines()).position(|(a, b)| a != b).unwrap_or_else(|| a.lines().count().min(b.lines().count()));
+        let name = a.lines().next().unwrap_or("");
+        format!("{name}, line {line}: {:?} here and {:?} there", a.lines().nth(line), b.lines().nth(line))
+    });
+    report(differs.collect());
+    assert_eq!(theirs.len(), files.len());
+    let mut verify = sanitized(&program);
+    verify.arg("verify");
+    said(verify);
+}
+
 /// Compiles with every check Clang has. The program itself fails when it leaves memory behind.
 fn build(path: &Path, purpose: &str, extra: &[&str]) -> Result<PathBuf, String> {
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{purpose}", path.file_stem().unwrap().to_str().unwrap()));
