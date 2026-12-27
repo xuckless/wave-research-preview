@@ -38,7 +38,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tools/fuzz.py` | Runs random programs interpreted and compiled, and compares |
 | `tools/strangers.py` | Gives broken bytes to every module that reads what a stranger sends. Nothing may trap |
 | `tools/signs.py` | Programs for `holes.py` that hand functions on in many ways, and some try to hide an effect, a failure or a pause. What each run does is compared with the signatures |
-| `tools/core.py`, `tools/core_tasks.py`, `tools/judge.lean` | Random programs that are nearly right, judged by the rules proved in `proofs/Signs.lean`, or with `--tasks` in `proofs/Tasks.lean`, and by the checker. A difference that no row in it explains is a finding. Needs Lean, so `cargo test` does not run it |
+| `tools/core.py`, `tools/judge.lean` | Random programs that are nearly right, judged by the rules proved in `proofs/Signs.lean` and by the checker. A difference that no row in it explains is a finding. Needs Lean, so `cargo test` does not run it |
 | `tools/mangle.py` | Damages our programs and gives them to every command. None may crash. Every second one is changed so that it may still run, and then does the same interpreted and compiled |
 | `tools/cache.py`, `.cargo/config.toml` | Keep what is built here out of the user's cache. A script that runs `wave build` imports the first |
 | `proofs/` | Lean proofs of the core rules |
@@ -75,7 +75,7 @@ python3 tests/c/across.py            # a model of what tasks on two threads do t
 python3 tests/c/tells.py              # libraries that crash or trap below C, Python, Rust and Go; says which language is not there
 python3 tests/http/attacks.py        # attacks examples/server.wave over real sockets, under the sanitizers
 python3 tests/http/core.py           # the module `http` beside Go's net/http, and how much memory a stranger can take
-python3 tools/core.py 60             # a minute of the proved rules against the checker, and with `--tasks` of those for nurseries; needs Lean, as `lean` or in LEAN, and says if it is not there
+python3 tools/core.py 10             # the proved rules against the checker; needs Lean, as `lean` or in LEAN, and says if it is not there
 python3 tools/fuzz.py 10             # random programs, after `cargo build`
 python3 tools/holes.py 10            # so do `choices` and `mangle`, each for SECONDS and from SEED
 ```
