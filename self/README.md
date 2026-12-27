@@ -1,8 +1,9 @@
 # self: a compiler of Wave in Wave
 
 So far it lexes, parses, formats, loads a program of several files, collects its names, types and signatures, and checks
-bodies, with generic calls, methods, closures, function values, contracts and invariants, and computes constants. Tasks,
-then ownership and the flow of effects come next, then the C backend. The compiler in Rust stays the one that people use, and the judge of
+bodies, with generic calls, methods, closures, function values, contracts and invariants, nurseries, channels, `par for`,
+isolates and the files that constants hold, and computes constants. Ownership and the flow of effects come next, then the C
+backend. The compiler in Rust stays the one that people use, and the judge of
 this one.
 
 ## Layout
@@ -35,6 +36,10 @@ Each file imports only files above it, but for `statements`, `expressions` and `
 | `solving.wave`, `requirements.wave` | Type parameters, their bounds, and what a call does through one |
 | `doing.wave`, `closures.wave`, `handed.wave` | What a function that is held or handed on does, and what a call does through it |
 | `clauses.wave` | Contracts and invariants |
+| `nurseries.wave`, `cores.wave`, `isolates.wave` | Nurseries and `spawn`, `par for`, and `isolate.run` |
+| `fits.wave` | What a `lock` block, an item of a `par for` and the work of an isolate may do, as one table |
+| `embedded.wave` | The files that constants hold, read when a program is loaded |
+| `walk.wave` | What lies directly inside each part of the typed tree |
 | `eval.wave`, `places.wave`, `running.wave` | Computes constants by walking the typed tree; one way in, `eval.compute` |
 | `value.wave`, `arithmetic.wave`, `floats.wave` | What a constant can be, and the operators with what traps in them |
 | `sizes.wave`, `growth.wave` | The limits on the size of types and on copies of generic functions, said of a program as a whole |
@@ -74,10 +79,9 @@ that no file needs any more fails it: programs that use dependencies of a packag
 place, or the codes and places of the mistakes. What `self/` does not check yet has a reason, and each reason a row of
 `UNBUILT`, with the folders where it must not come up. `WHOLE` names the folders whose files the Rust compiler refuses
 only when it looks at the program as a whole.
-The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,748 definitions in 2,179 files, 8,136 were
-checked and agreed, and 1,611 were not checked, by the first reason met: C 785, a nursery 362, `par for` 166, `yield`
-163, `isolate` 93, a channel 17, a file that `embed` would read 16, `for in move` 9. The values of 18 more are not
-computed: a number of a C type 12, a call 4, a library function 2.
+The test prints its counts where `--nocapture` is given. On 2026-12-27, 9,348 definitions were checked and agreed, and
+808 were not checked, since they need C. The values of 14 more are not computed: a number of a C type 12, a library
+function 2.
 
 Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`).
 At the end `self/` is built once more, under the sanitizers, and run over `self/self.wave`, which takes in all of `self/`,

@@ -146,12 +146,19 @@ The tree is full of these, and each walk matches them by position. Wanted: `s_fo
 
 ### No walk over a tree
 
+`walk.wave` is that walk written once, 100 lines, for `isolates.wave` and for what comes.
+
 A store cannot be looped over (`E0114`), and nothing visits the parts of a value. "Every part lies in its whole" is checked
 by printing the tree and reading the lines back (`dump.nested`). Each later pass writes the whole `match` again:
 `dump.wave` is 650 lines. Wanted: at least `for x in store`; better, a way to visit all of one type inside a value.
 
 ## Clumsy
 
+- **A table of texts cannot be handed to a function**: `slice[str]` is `E0201`, so the five lists of effects in
+  `fits.wave` are one table of `row[str]`, with the place in each row. Five parameters became one column, about 10 lines
+  more. A generic struct was needed for that, since a struct with a `str` in it is not `copy`.
+- **More words of the language** stood in the way again: `nursery`, `changes`, `within` and `all`, each a name that a
+  compiler wants for that very thing. About 12 names were changed.
 - **A view from a map holds the whole struct**, so nothing can be reported while `with x = lookup(w.items, name)` is open:
   `say(mut w, …)` is `E0312`. What is asked for is copied into a `var` first. And `lookup` cannot stand after `if … is`
   (`E0114`), only after `with`.

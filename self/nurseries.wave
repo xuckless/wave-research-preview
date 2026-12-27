@@ -11,6 +11,9 @@ import span
 import tree
 import wide
 
+// The most that a nursery of a fixed size has room for. Its tasks lie in the frame of one function.
+const PLACES: u64 = 1024
+
 // `size` is what stands in brackets: how many tasks there is room for.
 pub fn opened(
     p: program,
@@ -33,7 +36,9 @@ pub fn opened(
     var grows = true
     if size is some(n) {
         grows = false
-        if wide.is_zero(n) { context.say(mut c, "E0106", at) }
+        var fits = false
+        if wide.narrow(n) is some(small) { fits = small >= 1 and small <= PLACES }
+        if not fits { context.say(mut c, "E0106", at) }
     }
     context.push_scope(mut c)
     let ty = kinds.plain(mut c.w.kinds, "nursery")
