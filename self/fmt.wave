@@ -1,0 +1,255 @@
+// One layout. Where a statement or a list breaks its line stays the author's choice; everything else is decided here.
+//
+// It works on tokens, and takes from the tree only what they cannot tell: which brackets hold a list, and which brace
+// opens a function's body.
+import diag
+import dump
+import parse
+import pieces
+import set
+import token
+import tree
+
+const INDENT: i64 = 4
+const OPEN: array[string, 3] = ["(", "[", "\{"]
+const CLOSE: array[string, 3] = [")", "]", "}"]
+// Each stands on a line of its own.
+const CLAUSES: array[string, 7] = ["audit", "requires", "ensures", "example", "traps", "changes", "invariant"]
+// No space goes in front of these, or behind those.
+const TIGHT_BEFORE: array[string, 6] = [")", "]", ",", ":", ".", ".."]
+const TIGHT_AFTER: array[string, 4] = ["(", "[", ".", ".."]
+// Symbols that end a value: a `-` behind one subtracts.
+const ENDS_VALUE: array[string, 6] = [")", "]", "}", "true", "false", "?"]
+
+type shape = copy enum {
+    // Everything on the line of the bracket.
+    flat,
+    // The contents on lines of their own.
+    broken,
+    // An expression in brackets, which goes on as it would without them.
+    group,
+} derives eq
+
+// What the current line belongs to.
+type line = copy enum { fresh, continued, in_clause } derives eq
+
+type open = copy struct {
+    list: bool,
+    shape: shape,
+    // How far the line of its bracket is indented, and how far its contents.
+    outer: i64,
+    inner: i64,
+    line: line,
+}
+
+// The text in the one layout.
+pub fn format(src: str) -> string fails diag needs { alloc }
+    audit ensures same_meaning(src, result)
+{
+    match parse.parse("{src}") {
+        refused(found) => {
+            var errors = move found
+            fail remove_at(mut errors, 0)
+        },
+        parsed(t, toks) => lay_out(t, toks),
+    }
+}
+
+pub fn lay_out(t: tree, toks: slice[token]) -> string needs { alloc } {
+    let src: str = t.src
+    let closing = pieces.closers(t.lists)
+    let bodies = pieces.bodies(t)
+    let limited = pieces.limits(t)
+    var items = pieces.pieces(src, toks, closing)
+    pieces.drop_unsaid(mut items, src, limited)
+    let shapes = shapes_of(items, src, closing)
+
+    var out = ""
+    var opened = vec.new[open]()
+    push(mut opened, open(list: false, shape: broken, outer: 0, inner: 0, line: fresh))
+    // How far the current line is indented, and whether a sign was just written.
+    var margin = 0
+    var sign = false
+    for i, p in items {
+        let closes = is_any(p, src, CLOSE)
+        let behind_open = i > 0 and is_any(items[i - 1], src, OPEN)
+        let top = len(opened) - 1
+        var frame = opened[top]
+        let body = contains(bodies, p.tok.at.start)
+        let clause = is_any(p, src, CLAUSES) and not (i > 0 and is_any(items[i - 1], src, ["audit"]))
+        let behind_comma = i > 0 and is_any(items[i - 1], src, [","])
+        let separate = not body and (p.starts or behind_open or frame.list and behind_comma)
+
+        let newline = len(p.comments) > 0 or if closes and behind_open or is_any(p, src, [","]) {
+            false
+        } else if closes or behind_open {
+            frame.shape == broken
+        } else if body {
+            frame.line != fresh
+        } else if is_any(p, src, ["else"]) and i > 0 and is_any(items[i - 1], src, ["}"]) {
+            false
+        } else {
+            p.starts or clause or p.newlines > 0
+        }
+        if clause {
+            frame.line = in_clause
+        } else if separate and frame.shape != group {
+            frame.line = fresh
+        } else if newline and not body and not closes and frame.line == fresh {
+            frame.line = continued
+        }
+        opened[top] = frame
+        if closes and not behind_open and frame.list and frame.shape == broken { append(mut out, ",") }
+        let content = frame.inner + if body {
+            0
+        } else if frame.line == in_clause and not clause {
+            2 * INDENT
+        } else if frame.line == in_clause or frame.line == continued {
+            INDENT
+        } else {
+            0
+        }
+        for n, c in p.comments {
+            if c.newlines == 0 and i > 0 {
+                append(mut out, " ")
+            } else {
+                next_line(mut out, c.newlines > 1 and (n > 0 or not behind_open), if closes { frame.inner } else { content })
+            }
+            append(mut out, src[c.start..c.end])
+        }
+        if p.tok.kind == t_end { break }
+        if newline {
+            margin = if closes { frame.outer } else { content }
+            let blank = p.newlines > 1 and not closes and (len(p.comments) > 0 or separate and not behind_open)
+            next_line(mut out, blank, margin)
+        } else if not sign and i > 0 and spaced(items[i - 1], p, src, frame.list) {
+            append(mut out, " ")
+        }
+        append(mut out, text_of(p, src))
+        sign = is_any(p, src, ["~"]) or is_any(p, src, ["-"]) and (p.starts or not (i > 0 and ends_value(items[i - 1], src)))
+        if closes {
+            _ = pop(mut opened)
+        } else if is_any(p, src, OPEN) {
+            let found = shapes[i]
+            let grouped = found.shape == group
+            let inner = if grouped { margin } else { margin + INDENT }
+            let line = if grouped { line.continued } else { line.fresh }
+            push(mut opened, open(list: found.list, shape: found.shape, outer: margin, inner: inner, line: line))
+        }
+    }
+    if len(out) > 0 { append(mut out, "\n") }
+    out
+}
+
+fn next_line(out: mut string, blank: bool, indent: i64) needs { alloc } {
+    if len(out) > 0 { append(mut out, if blank { "\n\n" } else { "\n" }) }
+    for _ in 0..indent { append(mut out, " ") }
+}
+
+type found = copy struct { list: bool, shape: shape }
+
+// An open bracket, whether a line ends directly in it, and whether one ends anywhere in it.
+type unclosed = copy struct { at: i64, direct: bool, inside: bool }
+
+// For each opening bracket, whether it holds a list, and its shape.
+fn shapes_of(items: slice[pieces.piece], src: str, closing: set[i64]) -> vec[found] needs { alloc } {
+    var out = vec.with_room[found](len(items))
+    for _ in items { push(mut out, found(list: false, shape: flat)) }
+    var opened = vec.new[unclosed]()
+    push(mut opened, unclosed(at: 0, direct: false, inside: false))
+    for i, p in items {
+        let ends = p.newlines > 0 or len(p.comments) > 0 or is_any(p, src, CLAUSES)
+        let top = len(opened) - 1
+        if ends {
+            opened[top].direct = true
+            opened[top].inside = true
+        }
+        if is_any(p, src, CLOSE) {
+            let closed = pop(mut opened)
+            if closed.inside { opened[len(opened) - 1].inside = true }
+            let list = contains(closing, p.tok.at.start)
+            let brace = is_any(items[closed.at], src, ["\{"])
+            let shape = if not list and not brace {
+                shape.group
+            } else if if brace { closed.inside } else { closed.direct } {
+                broken
+            } else {
+                flat
+            }
+            out[closed.at] = found(list: list, shape: shape)
+        } else if is_any(p, src, OPEN) {
+            push(mut opened, unclosed(at: i, direct: false, inside: false))
+        }
+    }
+    out
+}
+
+fn ends_value(p: pieces.piece, src: str) -> bool {
+    match p.tok.kind {
+        t_name | t_int | t_float | t_str | t_raw | t_char => true,
+        t_sym => is_any(p, src, ENDS_VALUE),
+        t_newline | t_end => false,
+    }
+}
+
+fn spaced(b: pieces.piece, p: pieces.piece, src: str, list: bool) -> bool {
+    // Keywords that a bracket belongs to, as it does to a name.
+    let opens = is_any(p, src, ["("]) and (is_any(b, src, ["fn", "fnptr"]) or ends_value(b, src))
+        or is_any(p, src, ["["]) and (is_any(b, src, ["fn", "impl", "box", "nursery"]) or ends_value(b, src))
+    // `t?`, but `a + ?`
+    let optional = is_any(p, src, ["?"]) and ends_value(b, src)
+    let empty = list and is_any(b, src, OPEN) and is_any(p, src, CLOSE)
+    not (opens or optional or empty or is_any(p, src, TIGHT_BEFORE) or is_any(b, src, TIGHT_AFTER))
+}
+
+// ---- what formatting promises
+
+// The tree, printed without places, and then the comments in order. Two texts that give the same differ in layout only.
+fn meaning(src: str) -> option[string] needs { alloc } {
+    match parse.parse("{src}") {
+        refused(_) => none,
+        parsed(t, toks) => {
+            var w = dump.new(places_hidden)
+            dump.file(mut w, t)
+            var none_closes = set.new[i64]()
+            for p in pieces.pieces(t.src, toks, none_closes) {
+                for c in p.comments {
+                    append(mut w.out, t.src[c.start..c.end])
+                    append(mut w.out, "\n")
+                }
+            }
+            some(replace(mut w.out, ""))
+        },
+    }
+}
+
+// The layout changes nothing but itself, and only once.
+pub fn same_meaning(before: str, after: str) -> bool needs { alloc } {
+    let was = meaning(before)
+    if was == none or was != meaning(after) { return false }
+    match parse.parse("{after}") {
+        refused(_) => false,
+        parsed(t, toks) => lay_out(t, toks) == after,
+    }
+}
+
+test "one layout, and the same tree" {
+    let messy = r#"import a
+fn f( x:i64 )->i64 needs {}
+{  let v=[1,
+2
+]   // why
+  -x+v[0 ..]  }
+"#
+    let done = r#"import a
+fn f(x: i64) -> i64 {
+    let v = [
+        1,
+        2,
+    ]   // why
+    -x + v[0..]
+}
+"#
+    let out = try format(messy)
+    assert same_meaning(messy, out) and same_meaning(done, try format(done))
+}

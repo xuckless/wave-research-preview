@@ -1,0 +1,125 @@
+// The compiler of Wave in Wave. So far it lexes, parses and formats.
+//
+//   self dump FILE…              the tokens, the tree and the layout of each, as `wave dump` prints them
+//   self fmt FILE                the one layout
+//   self verify FILE…            checks what each pass promises to the next one, which a compiled program leaves out
+//   self bench PASS TIMES FILE…  runs `lex`, `parse` or `fmt` over all files TIMES times, to be measured
+import diag
+import dump
+import files
+import fmt
+import lex
+import parse
+import span
+import term
+
+const USAGE: string = "usage: self dump FILE… | self fmt FILE | self verify FILE… | self bench lex|parse|fmt TIMES FILE…"
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+    let command = if len(args) > 1 { copy args[1] } else { "" }
+    let from = if command == "bench" { 4 } else { 2 }
+    if len(args) <= from {
+        term.print_error(USAGE)
+        return 2
+    }
+    var sources = vec.new[string]()
+    for i in from..len(args) {
+        let src = await files.read_text(args[i]) catch e {
+            term.print_error("cannot read {args[i]}: {e}")
+            return 2
+        }
+        push(mut sources, move src)
+    }
+    match command {
+        "dump" => {
+            for i, src in sources {
+                term.print("== {args[from + i]}")
+                _ = term.write(bytes(dumped(src)))
+            }
+        },
+        "fmt" => {
+            let out = fmt.format(sources[0]) catch d {
+                term.print_error("{args[2]}:{d.at.line}:{d.at.col}: {d.code}: {d.message}")
+                return 1
+            }
+            _ = term.write(bytes(out))
+        },
+        "verify" => {
+            var broken = 0
+            for i, src in sources {
+                if verified(src) is some(what) {
+                    term.print("{args[from + i]}: {what}")
+                    broken += 1
+                }
+            }
+            term.print("{len(sources)} files, {broken} broken promises")
+            if broken > 0 { return 1 }
+        },
+        "bench" => {
+            let times = parse_i64(args[3]) else { 1 }
+            var made = 0
+            for _ in 0..times {
+                for src in sources { made += run_pass(args[2], src) }
+            }
+            term.print("{made}")
+        },
+        _ => {
+            term.print_error(USAGE)
+            return 2
+        },
+    }
+    0
+}
+
+// The same text as `wave dump` prints for a file.
+fn dumped(src: str) -> string needs { alloc } {
+    var w = dump.new(places_shown)
+    var slips = vec.new[diag]()
+    let toks = lex.lex(src, span.whole(src), mut slips) catch d {
+        push(mut slips, move d)
+        for found in slips { dump.mistake(mut w, found) }
+        return replace(mut w.out, "")
+    }
+    dump.tokens(mut w, src, toks)
+    match parse.parse("{src}") {
+        parsed(t, seen) => {
+            dump.mark(mut w, "tree")
+            dump.file(mut w, t)
+            dump.mark(mut w, "fmt")
+            append(mut w.out, fmt.lay_out(t, seen))
+        },
+        refused(found) => { for d in found { dump.mistake(mut w, d) } },
+    }
+    replace(mut w.out, "")
+}
+
+// Which promise of a pass does not hold for this text, if one does not.
+fn verified(src: str) -> option[string] needs { alloc } {
+    let whole = span.whole(src)
+    var slips = vec.new[diag]()
+    let toks = lex.lex(src, whole, mut slips) catch _ { return none }
+    if not lex.in_order(toks, whole) { return some("tokens do not stand in order") }
+    if not lex.covers(src, whole, toks) { return some("tokens do not cover all that is no blank") }
+    let read = parse.parse("{src}")
+    if not parse.sound(read) { return some("a part of the tree does not lie in the whole") }
+    if read is parsed(t, seen) {
+        if not fmt.same_meaning(src, fmt.lay_out(t, seen)) { return some("the layout does not give the same tree again") }
+    }
+    none
+}
+
+// Gives a number that depends on the work, so that none of it is left out.
+fn run_pass(pass: str, src: str) -> i64 needs { alloc } {
+    match pass {
+        "lex" => {
+            var slips = vec.new[diag]()
+            let toks = lex.lex(src, span.whole(src), mut slips) catch _ { return 0 }
+            len(toks)
+        },
+        "parse" => match parse.parse("{src}") {
+            parsed(_, toks) => len(toks),
+            refused(found) => len(found),
+        },
+        _ => len(fmt.format(src) catch _ { return 0 }),
+    }
+}
