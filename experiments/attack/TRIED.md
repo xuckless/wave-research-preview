@@ -73,6 +73,19 @@ Nothing here is proved; "held" means the programs that were written did not get 
   `access fn` or a `defer` are all refused without `alloc` (`E0503`); with it the run is clean. One sender and one
   receiver shared by items: clean. 2026-12-27. Not tried: a `dyn` or a struct that holds something of C in items.
 
+## What the C tells Clang
+
+Read and probed 2026-12-27, nothing found. Not attacked: the quick loops of `quick.rs` beyond what `fuzz.py` draws,
+`__builtin_unreachable` in `tasks.h`, and `restrict` in an exported function that C calls with one pointer twice.
+
+| Said | Because | Tried against it |
+|---|---|---|
+| `restrict` on a `mut` parameter and `mut` slice | No two arguments reach one place (`E0312`) | One array twice, two items of a list, two ranges, beside a reference, under `with` and `lock`: refused |
+| `i >= 0` before an index (`naturals`) | Every write is natural and it is never lent as `mut` | `yield mut` of a local of an `access fn`: refused (`E0304`). Other writes read in the code |
+| `n < end` at the start of a turn (`behind`) | `n` begins at or below the loop and grows by one, at most once a turn | Loops and closures around the `+= 1`, read in the code |
+| `i < limit` in a `while` (`under`) | The condition calls nothing but `len` | Read in the code |
+| `len <= 2^62 / size` | No list is longer | Elements of size zero |
+
 ## Every kind of expression, and where the roots of a view of that kind come from
 
 Since 2026-12-27 the class of the type decides: what is a view refers into all that its parts do. Every build stops
