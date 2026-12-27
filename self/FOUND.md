@@ -42,8 +42,8 @@ in it, so no name can be given to a piece of the source; it is written out at ea
 
 ### 10,000 calls against 1,000 levels
 
-A recursive descent parser with a function for each level of precedence takes about 22 calls for one `(`, and traps at
-450 levels of the 1,000 the language allows. `body.wave` climbs precedence in one function, about 5 calls a level. Every
+Translated as it stands, the Rust parser, with a function for each level of precedence, would take some 20 calls for one
+`(` and could not reach the 1,000 levels that the language allows. `body.wave` climbs precedence in one function, about 5 calls a level. Every
 later pass that walks the tree has the same budget, and nothing says so before it traps on someone's file. The Rust compiler
 takes a stack of 4 GiB. Wanted: a program can say how deep its stack may be.
 
