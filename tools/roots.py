@@ -4,10 +4,10 @@
 Usage: roots.py [SECONDS] [SEED] [--check COMMAND]     (needs `cargo build` first)
        roots.py mistakes [SECONDS] [SEED] [PART OF A NAME]
 
-A program owns texts and pairs of texts, lends them, builds views out of them and changes them while views are about. It is
-written twice: as an expression of the core, which `roots.lean` judges with a procedure that is proved to agree with the
-rules, and as Wave. What is built of views there, a list or an `ok`, is in the core the `let`s of its parts and then one value
-that refers to all of them.
+A program owns texts, pairs of them and `struct`s of them, lends them, builds views out of them and changes them while views
+are about. It is written twice: as an expression of the core, which `roots.lean` judges with a procedure that is proved to
+agree with the rules, and as Wave. A list there is in the core `pair`s of its parts, an element of it `fst` or `snd`, and an
+`ok` is `inl`. A field is a path of its variable.
 
 What the rules refuse the checker has to refuse, with a code that speaks of roots. Where only the checker refuses, a row in
 STRICTER has to say which rule of its own that is: the program, said in the core with that rule, is then refused too, and the
@@ -48,6 +48,7 @@ MISTAKES = {
     "block end: a variable may be left by what refers into it": [("self.outlives(p, at);\n                    }\n                    out.extend", "}\n                    out.extend")],
     "parts: the arm does not hold what was matched": [("self.hold(&held, value.at);\n                    }\n                    self.scopes", "}\n                    self.scopes")],
     "call: what was lent is free while the later arguments are worked out": [("self.lending.push(Hold { place: p, mutable: false, at: e.at });", "let _ = p;")],
+    "call: of a parameter that `from` names, any field may be given back": [("r.param == *name && covers(&r.fields, &p)", "r.param == *name")],
     "call: `from` is not held against the body": [("} else if !sig.from.iter().any(", "} else if false && !sig.from.iter().any(")],
 }
 TRACED = ("self.traced(e, &roots);", "")
@@ -58,6 +59,7 @@ TRACED = ("self.traced(e, &roots);", "")
 HEAD = """const lasts: str = "a text that lasts"
 type err = enum { bad }
 type pair = enum { two(string, string) }
+type rec = struct { a: string, b: string }
 
 fn view_of(s: str) -> str from s fails err { s }
 fn part(p: pair) -> str from p { match p { two(l, r) => l[0..] } }
@@ -72,6 +74,12 @@ fn look(p: pair) needs { alloc } {
     match p { two(l, r) => { see(l[0..])
         see(r[0..]) } }
 }
+fn make_rec(k: i64) -> rec needs { alloc } { rec(a: "field a of {k}, long enough for the heap", b: "field b of {k}, long enough too") }
+fn redo(r: mut rec, k: i64) needs { alloc } { r = make_rec(k + 100) }
+fn look_rec(r: rec) needs { alloc } {
+    see(r.a[0..])
+    see(r.b[0..])
+}
 fn apply(g: fn() needs { alloc }) needs { alloc } { g() }
 fn apply_mut(g: mut fn() needs { alloc }) needs { alloc } { g() }
 fn apply_with(g: mut fn() needs { alloc }, a: str) needs { alloc } {
@@ -79,15 +87,17 @@ fn apply_with(g: mut fn() needs { alloc }, a: str) needs { alloc } {
     see(a)
 }
 """
-# The same functions for the core, with their modes and `from`. A parameter is a variable, counted from 0.
+# The same functions for the core, with their modes, `from` and type of result. A parameter is a variable, counted from 0.
 LIBRARY = {
-    "view_of": ([0], [(0, 0)], ["refs", [(0, 0)]]),
-    "part": ([0], [(0, 0)], ["parts", 0, 0, ["refs", [(1, 0)]]]),
-    "same": ([1], [(0, 1)], ["refs", [(0, 1)]]),
-    "apply": ([0], [], ["read", 0]),
-    "apply_mut": ([1], [], ["write", 0]),
-    "apply_with": ([1, 0], [], ["seq", ["write", 0], ["read", 1]]),
+    "view_of": ([0], [(0, (), 0)], "view", ["refs", [(0, (), 0)]]),
+    "part": ([0], [(0, (), 0)], "view", ["parts", 0, (), 0, ["refs", [(1, (), 0)]]]),
+    "same": ([1], [(0, (), 1)], "view", ["refs", [(0, (), 1)]]),
+    "apply": ([0], [], "plain", ["read", 0, ()]),
+    "apply_mut": ([1], [], "plain", ["write", 0, ()]),
+    "apply_with": ([1, 0], [], "plain", ["seq", ["write", 0, ()], ["read", 1, ()]]),
 }
+# The fields of a `rec`, each with its path in the core.
+FIELDS = {"a": 0, "b": 1}
 
 
 def sexpr(x):
@@ -96,7 +106,12 @@ def sexpr(x):
 
 # ---- a program
 
-# Types: "str", "S" a text that is owned or bound to a part, "P" a pair, "R" a `result` of a view, and ("A", of, n) a list.
+# Types: "str", "S" a text that is owned or bound to a part, "P" a pair, "C" a `rec`, "R" a `result` of a view, and
+# ("A", of, n) a list. A field of a `rec` is a variable of type "S" whose name has a dot.
+def declared(x, t):
+    """What a variable of this type adds to those that can be named."""
+    return [(x, t), *((f"{x}.{f}", "S") for f in FIELDS if t == "C")]
+
 class Program:
     """A random program. Its trees are lists that begin with the kind."""
 
@@ -117,15 +132,20 @@ class Program:
 
     def function(self, f):
         r = self.r
-        params = [(self.name(), r.choice(("str", "S", "P")), 0) for _ in range(r.randrange(1, 4))]
+        params = [(self.name(), r.choice(("str", "S", "P", "C")), 0) for _ in range(r.randrange(1, 4))]
         params = [(n, t, int(t != "str" and r.random() < 0.5)) for n, t, _ in params]
-        self.built |= {n: {n} for n, t, _ in params}
+        for n, t, _ in params:
+            self.holding(n, t)
         # What is lent in front of an operand that may change it is where the order of the operands shows.
         if r.random() < 0.6:
             params.sort(key=lambda p: p[1] == "str")
         ret = "str" if r.random() < 0.8 else None
-        source = sorted(r.sample([n for n, _, _ in params], r.randrange(1, len(params) + 1))) if ret else []
-        body = self.block([(n, t) for n, t, _ in params], r.randrange(0, 3), 2, ret)
+        vars = [v for n, t, _ in params for v in declared(n, t)]
+        source = []
+        if ret:
+            for n, t, _ in r.sample(params, r.randrange(1, len(params) + 1)):
+                source.append(f"{n}.{r.choice(tuple(FIELDS))}" if t == "C" and r.random() < 0.7 else n)
+        body = self.block(vars, r.randrange(0, 3), 2, ret)
         self.fns[f] = (params, ret, source, body)
 
     def block(self, vars, length, depth, value):
@@ -138,6 +158,11 @@ class Program:
     def having(self, vars, *types):
         return [n for n, t in vars if t in types]
 
+    def holding(self, x, t):
+        """A view of `x` shows what is in it, and a field of it is in the whole."""
+        for n, _ in declared(x, t):
+            self.built[n] = {n, x}
+
     def behind(self, tree):
         """The texts and pairs that are named anywhere in what built a value."""
         if isinstance(tree, str):
@@ -147,20 +172,21 @@ class Program:
     def statement(self, vars, depth):
         """One statement, or a few. What they declare is added to `vars`."""
         r = self.r
-        texts, pairs = self.having(vars, "S"), self.having(vars, "P")
+        texts, pairs, recs = self.having(vars, "S"), self.having(vars, "P"), self.having(vars, "C")
+        owned = texts + pairs + recs
         # What can be tried: change what a view may hold, and then look at the view.
-        pries = [(n, t, x) for n, t in vars if t not in ("S", "P") for x in sorted(self.built.get(n, ())) if x in texts + pairs]
-        kind = self.pick([("pry", 6 if pries else 0), ("own", 4 if len(texts) + len(pairs) < 2 else 1), ("let", 8), ("write", 6 if texts or pairs else 0),
-                          ("read", 5 if vars else 0), ("parts", 2 if pairs and depth else 0), ("with", 1 if texts and depth else 0),
+        pries = [(n, t, x) for n, t in vars if t not in ("S", "P") for x in sorted(self.built.get(n, ())) if x in owned]
+        kind = self.pick([("pry", 6 if pries else 0), ("own", 4 if len(owned) < 2 else 1), ("let", 8), ("write", 6 if owned else 0),
+                          ("read", 5 if vars else 0), ("parts", 2 if pairs and depth else 0), ("copies", 1 if pairs and depth else 0), ("with", 1 if texts and depth else 0),
                           ("closure", 2 if vars else 0), ("do", 2 + 2 * len(self.fns)), ("if", 1 if depth else 0), ("block", 1 if depth else 0)])
         x = self.name()
         if kind == "pry":
             n, t, changed = r.choice(pries)
             return [["write", changed], ["read", n, t]]
         if kind == "own":
-            t = r.choice(("S", "S", "P"))
-            vars.append((x, t))
-            self.built[x] = {x}
+            t = r.choice(("S", "S", "P", "C"))
+            vars += declared(x, t)
+            self.holding(x, t)
             return [["own", x, t]]
         if kind == "let":
             t = self.kind(2)
@@ -171,7 +197,7 @@ class Program:
             self.built[x] = self.behind(v)
             return [["let", x, t, v, written or t == "str"]]
         if kind == "write":
-            return [["write", r.choice(texts + pairs)]]
+            return [["write", r.choice(owned)]]
         if kind == "read":
             n, t = r.choice(vars)
             return [["read", n, t]]
@@ -180,6 +206,8 @@ class Program:
             of = r.choice(pairs)
             self.built[l] = self.built[q] = {of}
             return [["parts", of, int(r.random() < 0.4), l, q, self.block([*vars, (l, "S"), (q, "S")], r.randrange(1, 4), depth - 1, None)]]
+        if kind == "copies":
+            return [["copies", r.choice(pairs), self.block(vars, r.randrange(1, 4), depth - 1, None)]]
         if kind == "with":
             self.built[x] = {x}
             return [["with", x, r.choice(texts), self.block([*vars, (x, "S")], r.randrange(1, 3), depth - 1, None)]]
@@ -195,8 +223,9 @@ class Program:
 
     def inside(self, vars):
         """What a closure does: it reads or changes a variable from outside."""
-        n, t = self.r.choice(vars)
-        return ["write", n, t] if t in ("S", "P") and self.r.random() < 0.5 else ["read", n, t]
+        # A closure takes a variable, not a field.
+        n, t = self.r.choice([v for v in vars if "." not in v[0]])
+        return ["write", n, t] if t in ("S", "P", "C") and self.r.random() < 0.5 else ["read", n, t]
 
     def kind(self, depth):
         kind = self.pick([("str", 6), ("R", 3), ("A", 3 if depth else 0)])
@@ -278,25 +307,37 @@ class Program:
 
 # ---- as the core
 
+def viewed(t):
+    """The type of the core for a type of the program."""
+    if t in ("str", "R"):
+        return "view" if t == "str" else ["node", "view", "plain"]
+    return ["node", viewed(t[1]), viewed(t[1]) if t[2] == 2 else "plain"]
+
+
 class Core:
     """A program for `roots.lean`. `env` holds the number of each variable, and `n` of them are declared."""
 
     def __init__(self, p, lending=False):
         self.lending = lending
         self.ids = {f: i for i, f in enumerate([*LIBRARY, *p.fns])}
-        fns = [(modes, frm, body) for modes, frm, body in LIBRARY.values()]
+        fns = [list(row) for row in LIBRARY.values()]
         for params, ret, source, body in p.fns.values():
-            names = [n for n, _, _ in params]
-            env = {n: i for i, n in enumerate(names)}
-            fns.append(([m for _, _, m in params], [(names.index(n), 0) for n in source], self.block(body, env, len(params))))
+            env = {n: i for i, (n, _, _) in enumerate(params)}
+            frm = [self.place(n, env) for n in source]
+            fns.append([[m for _, _, m in params], frm, "view" if ret else "plain", self.block(body, env, len(params))])
         self.text = sexpr([fns, self.block(p.main, {}, 0)])
+
+    def place(self, name, env, mode=0):
+        """A variable, the path of fields in it and the mode."""
+        x, _, f = name.partition(".")
+        return (env[x], (FIELDS[f],) if f else (), mode)
 
     def call(self, f, args):
         return ["call", self.ids[f], args]
 
     def block(self, block, env, n):
         stmts, value = block
-        return self.stmts(stmts, env, n, lambda env, n: self.value(value, env, n) if value else ["refs", []])
+        return self.stmts(stmts, env, n, lambda env, n: self.value(value, env, n) if value else ["lit"])
 
     def operands(self, values, env, n, then):
         """Each in a variable of its own, in order, which holds it while the later ones are worked out."""
@@ -316,21 +357,23 @@ class Core:
             case "own":
                 return ["own", go({**env, s[1]: n}, n + 1)]
             case "write" | "read":
-                return then([s[0], env[s[1]]])
+                return then([s[0], *self.place(s[1], env)[:2]])
             case "parts":
                 _, x, m, l, r, body = s
-                return then(["parts", env[x], m, self.block(body, {**env, l: n, r: n + 1}, n + 2)])
+                return then(["parts", env[x], (), m, self.block(body, {**env, l: n, r: n + 1}, n + 2)])
+            case "copies":
+                return then(["copies", env[s[1]], (), self.block(s[2], env, n + 2)])
             case "with":
-                return then(["let", self.call("same", [(env[s[2]], 1)]), self.block(s[3], {**env, s[1]: n}, n + 1)])
+                return then(["let", self.call("same", [self.place(s[2], env, 1)]), self.block(s[3], {**env, s[1]: n}, n + 1)])
             case "closure":
                 _, body, beside = s
                 used = {env[b[1]]: 0 for b in body}
                 used |= {env[b[1]]: 1 for b in body if b[0] == "write"}
-                caps = ["refs", sorted(used.items())]
+                caps = ["refs", [(x, (), m) for x, m in sorted(used.items())]]
                 mut = int(any(used.values()))
                 if beside is None:
-                    return then(["let", caps, self.call("apply_mut" if mut else "apply", [(n, mut)])])
-                return then(["let", caps, ["let", self.value(beside, env, n + 1), self.call("apply_with", [(n, 1), (n + 1, 0)])]])
+                    return then(["let", caps, self.call("apply_mut" if mut else "apply", [(n, (), mut)])])
+                return then(["let", caps, ["let", self.value(beside, env, n + 1), self.call("apply_with", [(n, (), 1), (n + 1, (), 0)])]])
             case "do":
                 return then(self.value(s[1], env, n))
             case "if":
@@ -344,28 +387,36 @@ class Core:
         match e[0]:
             case "lit":
                 return ["refs", []]
-            case "var" | "slice" | "elem":
-                return ["refs", [(env[e[1]], 0)]]
+            case "var":
+                return ["var", env[e[1]]]
+            case "slice":
+                return ["refs", [self.place(e[1], env)]]
+            case "elem":
+                return [("fst", "snd")[e[2]], env[e[1]]]
             case "part":
-                return self.call("part", [(env[e[1]], 0)])
+                return self.call("part", [self.place(e[1], env)])
             case "ok":
-                return go(e[1])
+                return self.operands([e[1]], env, n, lambda held, m: ["inl", held[0], "plain"])
             case "list":
-                return self.operands(e[1], env, n, lambda held, m: ["refs", [(i, 0) for i in held]])
+                if len(e[1]) == 2:
+                    return self.operands(e[1], env, n, lambda held, m: ["pair", *held])
+                return self.operands(e[1], env, n, lambda held, m: ["let", ["lit"], ["pair", held[0], m]])
             case "if" | "match":
                 return ["choice", go(e[2]), go(e[3])]
             case "block":
                 return self.stmts(e[1], env, n, lambda env, n: self.value(e[2], env, n))
             case "try":
-                return self.operands([e[1]], env, n, lambda held, m: self.call("view_of", [(held[0], 0)]))
+                return ["let", self.value(["viewed", e[1]], env, n), ["inl", n, "plain"]]
+            case "viewed":
+                return self.operands([e[1]], env, n, lambda held, m: self.call("view_of", [(held[0], (), 0)]))
             case "else":
-                return ["choice", self.value(["try", e[1]], env, n), go(e[2])]
+                return ["choice", go(["viewed", e[1]]), go(e[2])]
             case "call":
                 values = [a[1] for a in e[2] if a[0] == "e"]
 
                 def call(held, m):
                     held = iter(held)
-                    return self.call(e[1], [(next(held), 0) if a[0] == "e" else (env[a[1]], a[2]) for a in e[2]])
+                    return self.call(e[1], [(next(held), (), 0) if a[0] == "e" else self.place(a[1], env, a[2]) for a in e[2]])
 
                 said = self.operands(values, env, n, call)
                 if not self.lending:
@@ -373,7 +424,7 @@ class Core:
                 lent = []
                 for a in e[2]:
                     if a[0] == "place":
-                        lent.append((env[a[1]], 0))
+                        lent.append(self.place(a[1], env))
                     elif lent:
                         said = ["seq", ["let", ["refs", list(lent)], self.value(a[1], env, n + 1)], said]
                 return said
@@ -387,9 +438,9 @@ class Wave:
         self.types, self.failures, self.silent = {}, 0, {f for f, (_, ret, _, _) in p.fns.items() if not ret}
         fns = []
         for f, (params, ret, source, body) in p.fns.items():
-            said = ", ".join(f"{n}: {'mut ' if m else ''}{ {'str': 'str', 'S': 'string', 'P': 'pair'}[t]}" for n, t, m in params)
+            said = ", ".join(f"{n}: {'mut ' if m else ''}{ {'str': 'str', 'S': 'string', 'P': 'pair', 'C': 'rec'}[t]}" for n, t, m in params)
             gives = (f" -> str" + (f" from {', '.join(source)}" if source else "")) if ret else ""
-            self.types |= {n: t for n, t, _ in params}
+            self.types |= {v: k for n, t, _ in params for v, k in declared(n, t)}
             fns.append(f"fn {f}({said}, k: i64){gives} needs {{ alloc }} {{\n{self.block(body)}}}\n")
         self.text = HEAD + "".join(fns) + f"pub fn main(args: vec[string]) needs {{ alloc }} {{\n    let k = len(args)\n{self.block(p.main)}}}\n"
 
@@ -412,12 +463,14 @@ class Wave:
             return f"see({x})" if t == "str" else f"see({x}[0..])"
         if t == "P":
             return f"look({x})"
+        if t == "C":
+            return f"look_rec({x})"
         if t == "R":
             return f"match {x} {{ ok(seen) => {{ see(seen) }}, err(_) => {{}} }}"
         return "\n    ".join(self.use(f"{x}[{i}]", t[1]) for i in range(t[2]))
 
     def write(self, x):
-        return f"renew(mut {x}, k)" if self.types[x] == "P" else f"change(mut {x})"
+        return {"P": f"renew(mut {x}, k)", "C": f"redo(mut {x}, k)", "S": f"change(mut {x})"}[self.types[x]]
 
     def statement(self, s):
         match s[0]:
@@ -426,8 +479,9 @@ class Wave:
                 self.types[x] = t
                 return f"let {x}{': ' + self.type(t) if written else ''} = {self.value(v)}"
             case "own":
-                self.types[s[1]] = s[2]
-                return f"var {s[1]} = make(k)" if s[2] == "P" else f'var {s[1]} = "text {s[1]} of k = {{k}}, long enough for the heap"'
+                self.types |= dict(declared(s[1], s[2]))
+                made = {"P": "make(k)", "C": "make_rec(k)", "S": f'"text {s[1]} of k = {{k}}, long enough for the heap"'}[s[2]]
+                return f"var {s[1]} = {made}"
             case "write":
                 return self.write(s[1])
             case "read":
@@ -436,6 +490,8 @@ class Wave:
                 _, x, m, l, r, body = s
                 self.types |= {l: "S", r: "S"}
                 return f"match {'mut ' if m else ''}{x} {{ two({l}, {r}) => {self.braces(body)} }}"
+            case "copies":
+                return f"match {s[1]} {{ two(_, _) => {self.braces(s[2])} }}"
             case "with":
                 self.types[s[1]] = "S"
                 return f"with mut {s[1]} = same(mut {s[2]}) {self.braces(s[3])}"
