@@ -320,6 +320,8 @@ pub struct World {
     /// The enums that have a variant of each name, in the order of their names.
     pub(crate) variants: Table<String, Vec<String>>,
     pub source: Arc<Source>,
+    /// The types of the program that have a name of the library or of the language.
+    refused: Vec<String>,
     /// By full name, which is `geo.shapes.tree` for a type `tree` in `geo/shapes.wave`, and `tree` in the first file.
     /// Everything that the program defines.
     pub items: Table<String, Known>,
@@ -871,6 +873,7 @@ impl World {
                 None => "the language".into(),
             };
             diags.push(Diag::new("E0102", t.name.at, format!("`{name}` is a type of {whose}")));
+            self.refused.push(name.clone());
         }
         for t in &defs {
             let derives = t.derives.iter().map(|d| d.text.clone()).collect();
@@ -1364,7 +1367,10 @@ impl World {
                     return Ty::Never;
                 };
                 if arity != args.len() {
-                    diags.push(Diag::new("E0103", t.at, format!("`{name}` takes {arity} type arguments, and here are {}", args.len())));
+                    // Whoever wrote a refused name meant their own type, which has been told.
+                    if !self.refused.contains(&written) {
+                        diags.push(Diag::new("E0103", t.at, format!("`{name}` takes {arity} type arguments, and here are {}", args.len())));
+                    }
                     return Ty::Never;
                 }
                 for (i, (a, t)) in args.iter().zip(given).enumerate() {

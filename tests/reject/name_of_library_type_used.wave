@@ -1,0 +1,5 @@
+// E0102 a type of the library keeps its name, and nothing else is said of the places that use it
+type store = struct { n: i64 }
+fn read(s: store) -> i64 { s.n }
+fn change(s: mut store) { s.n = 1 }
+fn make() -> store { store(n: 1) }

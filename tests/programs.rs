@@ -176,7 +176,7 @@ fn errors_show_the_line_and_its_repair() {
 /// What follows from a mistake that was reported is not reported again.
 #[test]
 fn one_mistake_gives_one_error() {
-    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "match_uncaught", "match_after_try", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "private_field_built", "private_field_taken_apart", "module_circle_private", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported", "array_pushed"];
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "match_uncaught", "match_after_try", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "private_field_built", "private_field_taken_apart", "module_circle_private", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported", "array_pushed", "name_of_library_type_used"];
     let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
         let text = check(&p).1;
         (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)
