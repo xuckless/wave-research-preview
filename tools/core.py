@@ -82,7 +82,7 @@ class Lean:
     """What judge.lean reads. Variables are counted from the one declared last."""
 
     def __init__(self, p):
-        iface = lambda i: f"( {i['name']} {i['tvs']} {self.param(i['q'])} {self.type(i['ret'])} {self.all(i['fails'])} {self.all(i['needs'])} )"
+        iface = lambda i: f"( {i['name']} {i['tvs']} {self.param(i['q'], 1, i['needs'])} {self.type(i['ret'])} {self.all(i['fails'])} {self.all(i['needs'])} )"
         self.impls, self.fns = p["impls"], p["fns"]
         impls = " ".join(f"( {int(k == 'dyn')} {n} {i} {g} )" for (k, n, i), g in p["impls"].items())
         self.text = f"( ( {' '.join(map(self.fn, p['fns']))} ) ( {' '.join(map(iface, p['ifs']))} ) ( {impls} ) )"
@@ -109,12 +109,13 @@ class Lean:
             return ("tag", 90 + UNNAMED.index(t[0]), t) if fails and t[0] in UNNAMED else t
         return self.all(one(i, t) for i, t in enumerate(ts))
 
-    def param(self, p):
-        return self.tree(int(p["lent"]), self.type(p["type"]), int(p["open"]))
+    def param(self, p, j, needs):
+        # In Wave a type without `needs` is open only where the clause names the parameter, and else it needs nothing.
+        return self.tree(int(p["lent"]), self.type(p["type"]), int(p["open"] and named(needs, j) is not None))
 
     def fn(self, f):
         bounds = self.tree(*(self.tree(*b) for b in f["bounds"]))
-        return self.tree(bounds, self.param(f["p"]), self.param(f["q"]), self.type(f["ret"]), self.all(f["fails"]), self.all(f["needs"]), self.expr(f["body"], ["p", "q"]))
+        return self.tree(bounds, self.param(f["p"], 0, f["needs"]), self.param(f["q"], 1, f["needs"]), self.type(f["ret"]), self.all(f["fails"]), self.all(f["needs"]), self.expr(f["body"], ["p", "q"]))
 
     def expr(self, e, g):
         k, at = e[0], lambda x: g.index(x)
