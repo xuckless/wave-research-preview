@@ -1,0 +1,16 @@
+[package]
+name = "fast"
+version = "0.1.0"
+edition = "2021"
+[features]
+raw = ["serde_json/arbitrary_precision"]
+zlibrs = ["flate2/zlib-rs"]
+[dependencies]
+serde = "1"
+serde_json = "1"
+flate2 = "1"
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+[workspace]

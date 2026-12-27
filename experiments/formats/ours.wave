@@ -1,0 +1,69 @@
+import deflate
+import fs
+import json
+import term
+
+fn read(path: str) -> vec[u8] fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var data = vec.new[u8]()
+    while true {
+        let part = try await fs.read(mut f, 1 << 20)
+        if len(part) == 0 { break }
+        append(mut data, part)
+    }
+    data
+}
+
+fn values(data: slice[u8]) -> json fails json_err needs { alloc } {
+    let text = unwrap_or(string.from_bytes(data), "")
+    try json.parse(text)
+}
+
+fn pieces(data: slice[u8]) -> i64 needs { alloc } {
+    var r = json.new_reader()
+    var count = 0
+    var at = 0
+    while true {
+        let found = json.next(mut r) catch _ { return -1 }
+        match found {
+            more => {
+                let end = min(at + 65536, len(data))
+                json.give(mut r, data[at..end])
+                at = end
+            },
+            over => break,
+            _ => { count += 1 },
+        }
+    }
+    count
+}
+
+pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
+    let data = await read(args[2]) catch _ { return }
+    let rounds = unwrap_or(parse_i64(args[3]), 0)
+    var sum = 0
+    match args[1] {
+        "values" => {
+            for _ in 0..rounds { sum += match catch values(data) {
+                ok(v) => match v { list(l) => len(l), object(o) => len(o), _ => -1 },
+                err(_) => -1,
+            } }
+        },
+        "pieces" => {
+            for _ in 0..rounds { sum += pieces(data) }
+        },
+        "write" => {
+            let v = values(data) catch _ { return }
+            for _ in 0..rounds { sum += len(json.written(v, json.layout.compact) catch _ { "" }) }
+        },
+        "unpack" => {
+            for _ in 0..rounds { sum += len(deflate.unpack(data, deflate.wrap.gzip, 1 << 30) catch _ { [] }) }
+        },
+        "pack" => {
+            for _ in 0..rounds { sum += len(deflate.pack(data, deflate.wrap.gzip)) }
+        },
+        _ => {},
+    }
+    term.print("{sum}")
+}
