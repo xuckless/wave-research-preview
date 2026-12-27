@@ -147,8 +147,10 @@ pub fn named_type(p: program, w: mut world, r: reading, written: str, given: mov
             return kinds.never(mut w.kinds)
         }
     }
-    for a in given {
-        if facts.class(w, a) != k_view or name == "items" or name == "slice.two" or name == "map.view" { continue }
+    for i, a in given {
+        // A list and a caught value may hold views, and are then views themselves.
+        let holds = name == "items" or name == "slice.two" or name == "map.view" or (i == 0 and (name == "array" or name == "result"))
+        if holds or facts.class(w, a) != k_view { continue }
         if not (facts.table(w, name) and facts.is_text(w, a)) { say(mut w, "E0201", r.part, at) }
     }
     if name == "atomic" and len(given) > 0 and not facts.meets(mut w, given[0], "atomic.value", r.generics) { say(mut w, "E0113", r.part, at) }
