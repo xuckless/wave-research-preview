@@ -29,7 +29,7 @@ type ctor = struct { pat: hir.pat, parts: vec[kinds.ty_id] }
 
 fn is_open(p: hir.pat) -> bool {
     match p {
-        pt_any | pt_bind(_) => true,
+        pt_any | pt_bind(_) | pt_copied(_) => true,
         pt_int(_, _) | pt_bool(_) | pt_str(_) | pt_variant(_, _, _) => false,
     }
 }
@@ -40,7 +40,7 @@ fn same_ctor(a: hir.pat, b: hir.pat) -> bool {
         pt_bool(x) => if b is pt_bool(y) { x == y } else { false },
         pt_int(s, x) => if b is pt_int(t, y) { s == t and x == y } else { false },
         pt_str(x) => if b is pt_str(y) { x == y } else { false },
-        pt_any | pt_bind(_) => false,
+        pt_any | pt_bind(_) | pt_copied(_) => false,
     }
 }
 

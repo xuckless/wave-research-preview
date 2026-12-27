@@ -1461,8 +1461,6 @@ const UNBUILT: &[(&str, &[&str])] = &[
     ("const number", &["self/"]),
     ("const call", &["self/"]),
     ("const library", &["self/"]),
-    ("else of a value", &["self/"]),
-    ("alternatives of two types", &["self/"]),
 ];
 
 /// Where this compiler refuses something only when it looks at the program as a whole, which `self/` does not do yet: the

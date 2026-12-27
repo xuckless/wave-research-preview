@@ -263,7 +263,7 @@ fn binds(p: hir.pat) -> vec[i64] needs { alloc } {
 
 fn add_binds(p: hir.pat, out: mut vec[i64]) needs { alloc } {
     match p {
-        pt_bind(i) => push(mut out, i),
+        pt_bind(i) | pt_copied(i) => push(mut out, i),
         pt_variant(_, _, parts) => { for part in parts { add_binds(part, mut out) } },
         pt_any | pt_int(_, _) | pt_bool(_) | pt_str(_) => { },
     }
@@ -329,11 +329,20 @@ fn named(p: program, c: mut context.cx, n: str, at: span, ty: kinds.ty_id, origi
         for one in c.scopes[last] { if known < 0 and one.name == n { known = one.local } }
     }
     if known >= 0 {
-        // That the alternatives agree on its type is not checked here yet.
-        if c.body.locals[known].ty != ty and ty != c.usual.never { context.missing(mut c, "alternatives of two types") }
-        return pt_bind(known)
+        let first = c.body.locals[known].ty
+        if first != ty and first != c.usual.never and ty != c.usual.never { context.say(mut c, "E0110", at) }
+        return bound(mut c, known, ty, origin)
     }
-    pt_bind(context.declare(mut c, n, at, ty, origin))
+    let local = context.declare(mut c, n, at, ty, origin)
+    bound(mut c, local, ty, origin)
+}
+
+// The pattern of a name. One that only reads a value which may be copied, and has no array in it, takes a copy.
+pub fn bound(c: mut context.cx, local: i64, ty: kinds.ty_id, origin: hir.origin) -> hir.pat needs { alloc } {
+    var reads = false
+    if origin is o_ref(may) { reads = not may }
+    if reads and facts.class(c.w, ty) == k_copy and not facts.holds_array(c.w, ty) { return pt_copied(local) }
+    pt_bind(local)
 }
 
 fn is_dotted(name: str) -> bool {

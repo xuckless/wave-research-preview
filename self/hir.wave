@@ -88,6 +88,8 @@ pub type arm = struct { pub patterns: vec[pat], pub body: ex_id }
 pub type pat = enum {
     pt_any,
     pt_bind(i64),
+    // A name that reads a value which may be copied: it takes a copy, and holds nothing.
+    pt_copied(i64),
     // Below zero where it is true.
     pt_int(bool, wide),
     pt_bool(bool),

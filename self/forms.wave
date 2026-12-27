@@ -27,7 +27,7 @@ pub fn when(p: program, c: mut context.cx, cond: tree.expr_id, then: tree.block_
     let unit = c.usual.unit
     let wanted = if other is none { some(unit) } else { want }
     let taken = bodies.block(p, mut c, then, wanted)
-    let written = context.opt(other) else { return context.add(mut c, at, unit, x_if(asked, taken, none)) }
+    let written = other else { return context.add(mut c, at, unit, x_if(asked, taken, none)) }
     let first = c.body.blocks[taken].ty
     let hint = matches.for_next(mut c, want, first)
     let second = infer.expr(p, mut c, written, hint)
@@ -81,7 +81,16 @@ pub fn caught(p: program, c: mut context.cx, inner: tree.expr_id, error: tree.na
 // `f() else { … }`. A call that can fail is a `catch` whose error has no name. An `option` is a `match` of two arms.
 pub fn otherwise(p: program, c: mut context.cx, inner: tree.expr_id, body: tree.block_id, want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
     let found = calls.awaited(p, c, inner)
-    let inner_at = p.parts[c.part].tree.exprs[inner].at
+    // Of an `option` it is the `match`, so `move x else { … }` takes `x` as `match move x` does.
+    var mode = tree.mode.m_read
+    var target = inner
+    if p.parts[c.part].tree.exprs[inner].kind is e_unary(op, taken) {
+        if op == u_move {
+            mode = tree.mode.m_move
+            target = taken
+        }
+    }
+    let inner_at = p.parts[c.part].tree.exprs[target].at
     let marks = context.marks(handled: true, wait: found.wait, front: at)
     var value: option[hir.ex_id] = calls.marked(p, mut c, found.call, want, marks)
     if value is none {
@@ -89,12 +98,11 @@ pub fn otherwise(p: program, c: mut context.cx, inner: tree.expr_id, body: tree.
             if op == u_try { value = some(infer.expr(p, mut c, inner, none)) }
         }
     }
-    // No call stands there, and `else` behind another value is not checked here yet.
-    let got = context.opt(value) else { return context.unbuilt(mut c, "else of a value", at) }
+    let got = match value { some(x) => x, none => infer.expr(p, mut c, target, none) }
     if len(operators.failures_of(c, got)) > 0 { return handled(p, mut c, got, body, want, at) }
     let ty = context.ty_of(c, got)
-    if ty != c.usual.never and not context.is_a(c, ty, "option") { return context.bad(mut c, "E0120", inner_at) }
-    either(p, mut c, got, body, want, inner_at, at)
+    if ty != c.usual.never and not context.is_a(c, context.peel(c, ty), "option") { return context.bad(mut c, "E0120", inner_at) }
+    either(p, mut c, mode, got, body, want, inner_at, at)
 }
 
 fn handled(p: program, c: mut context.cx, value: hir.ex_id, body: tree.block_id, want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
@@ -115,8 +123,13 @@ fn handled(p: program, c: mut context.cx, value: hir.ex_id, body: tree.block_id,
     made
 }
 
-fn either(p: program, c: mut context.cx, value: hir.ex_id, body: tree.block_id, want: option[kinds.ty_id], inner_at: span, at: span) -> hir.ex_id needs { alloc } {
-    let held = matches.take(mut c, tree.mode.m_read, value, at)
+fn either(p: program, c: mut context.cx, mode: tree.mode, value: hir.ex_id, body: tree.block_id, want: option[kinds.ty_id], inner_at: span, at: span) -> hir.ex_id needs { alloc } {
+    var how = mode
+    if mode == m_move and fit.fresh(c, value) {
+        context.say(mut c, "E0213", at)
+        how = tree.mode.m_read
+    }
+    let held = matches.take(mut c, how, value, at)
     let ty = context.peel(c, context.ty_of(c, held.value))
     let never = c.usual.never
     let inner = if context.is_a(c, ty, "option") { context.args(c, ty)[0] } else { never }
@@ -135,7 +148,7 @@ fn either(p: program, c: mut context.cx, value: hir.ex_id, body: tree.block_id, 
     bodies.settle(mut c, run, hint)
     context.pop_scope(mut c)
     var present: vec[hir.pat] = []
-    push(mut present, hir.pat.pt_bind(local))
+    push(mut present, matches.bound(mut c, local, inner, held.origin))
     var arms: vec[hir.arm] = []
     var some_row: vec[hir.pat] = []
     push(mut some_row, hir.pat.pt_variant("option", 1, move present))
@@ -285,7 +298,7 @@ pub fn array_of(p: program, c: mut context.cx, items: slice[tree.expr_id], want:
         } else {
             e = some(infer.expr(p, mut c, item, none))
         }
-        let made = context.opt(e) else { continue }
+        let made = e else { continue }
         let ty = context.ty_of(c, made)
         doing.only(mut c, made, ty)
         if not told { fit.own(mut c, made, false) }
@@ -294,7 +307,7 @@ pub fn array_of(p: program, c: mut context.cx, items: slice[tree.expr_id], want:
         if open { inner = some(context.ty_of(c, made)) }
         push(mut out, made)
     }
-    let first = context.opt(inner) else { return context.bad(mut c, "E0116", at) }
+    let first = inner else { return context.bad(mut c, "E0116", at) }
     if grows {
         let ty = context.of(mut c, "vec", first)
         return context.add(mut c, at, ty, x_array(move out))

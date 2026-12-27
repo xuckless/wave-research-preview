@@ -274,7 +274,8 @@ impl Printer {
         match p {
             Pat::Any => "_".into(),
             // Which of the two it is matters to the holds, which self/ does not have yet.
-            Pat::Bind(i) | Pat::Copied(i) => format!("bind {i}"),
+            Pat::Bind(i) => format!("bind {i}"),
+            Pat::Copied(i) => format!("copied {i}"),
             Pat::Int(n) => n.to_string(),
             Pat::Bool(b) => b.to_string(),
             Pat::Str(s) => format!("\"{}\"", escaped(s)),

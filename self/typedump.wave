@@ -289,6 +289,7 @@ fn pattern(found: hir.pat) -> string needs { alloc } {
     match found {
         pt_any => "_",
         pt_bind(i) => "bind {i}",
+        pt_copied(i) => "copied {i}",
         pt_int(below, n) => {
             let sign = if below { "-" } else { "" }
             "{sign}{wide.decimal(n)}"

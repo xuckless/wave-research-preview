@@ -94,7 +94,7 @@ pub fn indexed(prog: slice[check.done], cd: eval.code, k: kinds, s: mut eval.run
 pub fn matches(s: mut eval.run, pattern: hir.pat, v: value.val) -> bool needs { alloc } {
     match pattern {
         pt_any => true,
-        pt_bind(i) => {
+        pt_bind(i) | pt_copied(i) => {
             s.frame[i] = copy v
             true
         },
