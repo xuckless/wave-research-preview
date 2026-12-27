@@ -584,6 +584,18 @@ impl<'a> Walk<'a> {
             }
             // An absent view for C lends what it has.
             ExKind::Variant(_, parts) if reference && e.ty.absent_view().is_some() => parts.iter().flat_map(|p| self.value(p, true)).collect(),
+            // A list of views is as good as they are, so it holds what they refer into.
+            ExKind::Array(parts) if reference && self.class(&e.ty) == Class::View => {
+                let mark = self.holds.len();
+                let mut roots = vec![];
+                for p in parts {
+                    let found = self.value(p, true);
+                    self.hold(&found, p.at);
+                    roots.extend(found);
+                }
+                self.holds.truncate(mark);
+                roots
+            }
             ExKind::Struct(parts) | ExKind::Variant(_, parts) | ExKind::Array(parts) => {
                 let pending = self.pending.len();
                 for p in parts {
@@ -645,9 +657,10 @@ impl<'a> Walk<'a> {
                 roots
             }
             ExKind::CatchResult(call) => {
-                let (_, failed) = self.attempt(call, false);
+                let view = self.class(&call.ty) == Class::View;
+                let (roots, failed) = self.attempt(call, view);
                 self.join(failed, e.at);
-                vec![]
+                if view { roots } else { vec![] }
             }
             ExKind::CatchBlock(call, name, body) => {
                 let (mut roots, failed) = self.attempt(call, lend);

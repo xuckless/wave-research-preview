@@ -1,0 +1,14 @@
+// E0312 a `result` that holds a view holds what it refers into
+import term
+
+type w = struct { s: string }
+type err = enum { bad }
+
+fn pick(v: w) -> str from v fails err { v.s }
+
+fn main() needs { io.term, alloc } {
+    var v = w(s: "abc {1}")
+    let x = catch pick(v)
+    v.s = "another {2}"
+    match x { ok(s) => term.print(s), err(_) => { } }
+}
