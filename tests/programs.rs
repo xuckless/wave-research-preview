@@ -257,7 +257,7 @@ fn remarks_are_made_where_due() {
 #[test]
 fn mechanical_fixes_cure_what_they_are_for() {
     let mut cured = 0;
-    let wrong = programs("tests/reject").into_iter().filter_map(|p| {
+    let wrong = ["tests/reject", "tests/remark"].into_iter().flat_map(programs).filter_map(|p| {
         let records = |p: &Path| output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--json"]).arg(p)).1;
         let before = records(&p);
         let safe = |l: &&str| l.contains(r#""class": "mechanical""#);
