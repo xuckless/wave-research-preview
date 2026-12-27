@@ -1,0 +1,50 @@
+// `else` behind a call that fails or gives an `option`: what stands there, or the block.
+import term
+
+type gone = enum { nothing }
+
+fn half(n: i64) -> i64 fails gone needs {} { if n % 2 == 1 { fail nothing } else { n / 2 } }
+fn word(n: i64) -> option[string] needs { alloc } { if n > 0 { some("word {n}") } else { none } }
+fn maybe(n: i64) -> option[i64] fails gone needs {} { if n < 0 { fail nothing } else if n == 0 { none } else { some(n) } }
+
+// Where the call can fail, `else` takes the failure, and what it gives may be an `option`.
+fn both(n: i64) -> i64 needs {} {
+    let found = maybe(n) else { return -1 }
+    match found { some(x) => x, none => -2 }
+}
+fn passed(n: i64) -> i64 fails gone needs {} { try maybe(n) else { 0 } }
+
+fn leaves(n: i64) -> i64 needs {} {
+    var sum = 0
+    for i in 0..n {
+        sum += half(i) else { continue }
+    }
+    sum
+}
+
+fn quiet(n: i64) fails gone needs {} { if n > 1 { fail nothing } }
+
+fn main() needs { alloc, io.term } {
+    let kept = word(2) else { return }
+    let other = word(0) else { "{kept} again" }
+    term.print("{other} {both(0)} {leaves(6)}")
+    for i in 0..4 {
+        let shown = word(i) else { "no word {i}" }
+        term.print(shown)
+    }
+}
+
+test "what stands there, or the block" {
+    assert (half(4) else { 9 }) == 2
+    assert (half(3) else { 9 }) == 9
+    let kept = word(2) else { return }
+    assert kept == "word 2"
+    let other = word(0) else { "{kept} again" }
+    assert other == "word 2 again"
+    assert (find("abc", "b") else { 9 }) == 1
+    assert (find("abc", "x") else { 9 }) == 9
+    assert both(-1) == -1 and both(0) == -2 and both(3) == 3
+    assert try passed(0) == 0
+    assert leaves(6) == 3
+    quiet(2) else { }
+}

@@ -192,7 +192,7 @@ class Parser:
             d.append(self.name())
             while self.opt(","): d.append(self.name())
         inv = []
-        while self.opt("invariant"): inv.append(self.expr())
+        while self.opt("invariant"): inv.append(self.clause_expr())
         return ("type", n, g, q, b, d, inv)
     def generics(self):
         if not self.opt("["): return []
@@ -218,7 +218,7 @@ class Parser:
                 ps = [self.path()]
                 while self.opt(","): ps.append(self.path())
                 cs.append((a, c, ps)); continue
-            cs.append((a, c, self.expr()))
+            cs.append((a, c, self.clause_expr()))
         if c_decl: return ("extern", h, cs)
         if self.at("else") and k != "extern": self.err("else only after extern fn")
         other = self.expr() if self.opt("else") else None
@@ -297,6 +297,11 @@ class Parser:
     def expr(self):
         e = self.bin(0)
         if self.opt("catch"): e = ("catch", e, self.name(), self.block())
+        elif self.at("else") and self.t[self.i + 1][1] == "{": self.adv(); e = ("else", e, self.block())
+        return e
+    def clause_expr(self):
+        e = self.bin(0)
+        if self.at("catch"): self.err("brackets around a `catch` in a clause")
         return e
     LEVELS = [("or",), ("and",), "not", ("==", "!=", "<", "<=", ">", ">="), ("..",), ("+", "-", "+%", "-%", "|", "^"),
               ("*", "/", "%", "*%", "&", "<<", ">>")]

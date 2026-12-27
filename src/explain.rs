@@ -114,7 +114,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0119", "reject/failure_unmarked", "explain/E0119",
         "A call that can fail is marked: `try` passes the failure on, and `catch` handles it.";
     "E0120", "reject/try_nothing", "explain/E0120",
-        "`try` and `catch` go in front of one call that can fail, and nowhere else.";
+        "`try` and `catch` go in front of one call that can fail, and nowhere else. `else` stands behind one call that can fail or gives an `option`.";
     "E0121", "reject/break_outside", "explain/E0121",
         "`break` and `continue` stand inside a loop of the same function.";
     "E0122", "reject/failure_undeclared", "explain/E0122",

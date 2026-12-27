@@ -1,5 +1,5 @@
-// E0002 what an option holds is taken out by a match
+// E0002 what stands behind `else` is a block
 fn after(line: str) -> i64 needs {} {
-    let at = find(line, " ") else { return 0 }
+    let at = find(line, " ") else return 0
     at + 1
 }

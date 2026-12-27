@@ -520,6 +520,8 @@ There are three ways out of a function besides returning. A failure is expected 
 - An `option` is no failure, and `try` does not open it. Where there is nothing to go on with, an arm leaves: `let at = match find(line, " ") { some(i) => i, none => continue }`, or `return`, `break` or `fail no_date`.
 - `fail x` ends the function with the failure `x`. It is the only way to start one.
 - `try f()` passes the error up. `f() catch e { … }` handles it. `let r = catch f()` stores a `result`.
+- `f() else { … }` is for a caller that does not need the error. Where `f` can fail, it is what `f` gives, or else the block: `let port = parse(text) else { return }`. Where `f` cannot fail and gives an `option`, it is what the option holds, or else the block, also after `try`: `try find(key) else { 0 }`. So `else` takes a failure first, and an `option` only where none can happen. The block gives a value of the same type, or leaves. `else` stands behind a call, and binds as loosely as `catch`.
+- In a clause, such as `requires`, `ensures` or `example`, a `catch` or an `else` stands only in brackets, since `extern fn … requires x else 0` has an `else` of its own.
 - An empty `catch e { }` is an error, because nothing uses `e` and the failure is lost. `catch _ { }` ignores it on purpose. No other name does, `_e` included.
 - `try` and `await` bind to one call: `try f() + try g()` marks both exits.
 - Every propagating `try` records its location in a sixteen-entry ring, so a report shows where an error began.
@@ -1733,7 +1735,7 @@ bind     = [ "mut" ] name
 assign_op= "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "+%=" | "-%=" | "*%="
          | "|=" | "&=" | "^=" | "<<=" | ">>="
 
-expr     = or [ "catch" name block ]
+expr     = or [ "catch" name block | "else" block ]  (* a clause has neither outside brackets *)
 or       = and { "or" and }
 and      = not { "and" not }
 not      = "not" not | cmp

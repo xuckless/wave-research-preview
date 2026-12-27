@@ -24,7 +24,7 @@ const PREFIX: &[(&str, UnOp)] = &[
     ("copy", UnOp::Copy), ("move", UnOp::Move), ("catch", UnOp::Catch),
 ];
 
-const OPENED: &str = "what an `option` holds is taken out by `match f() { some(x) => x, none => return none }`, or whatever leaves instead; `try f()` passes on a failure";
+const OPENED: &str = "what an `option` holds is taken out by `match f() { some(x) => x, none => return none }`, or whatever leaves instead, and `f() else { … }` says the same in braces; `try f()` passes on a failure";
 const IN_BRACES: &str = "this is a statement; where a value stands, put it in braces: `{ … }`";
 const ASSIGN: &[(&str, Option<BinOp>)] = &[
     ("=", None), ("+=", Some(BinOp::Add)), ("-=", Some(BinOp::Sub)), ("*=", Some(BinOp::Mul)), ("/=", Some(BinOp::Div)),
@@ -330,7 +330,7 @@ impl Parser<'_> {
         let derives = if self.opt("derives") { self.chain(",", |p| p.name())? } else { Vec::new() };
         let mut invariants = Vec::new();
         while self.opt("invariant") {
-            invariants.push(self.expr()?);
+            invariants.push(self.clause_expr()?);
         }
         Ok(TypeDef { name, generics, kind, shape, derives, invariants })
     }
@@ -374,11 +374,26 @@ impl Parser<'_> {
                     ("requires", ClauseKind::Requires as fn(Expr) -> ClauseKind), ("ensures", ClauseKind::Ensures),
                     ("example", ClauseKind::Example), ("traps", ClauseKind::Traps),
                 ]);
-                make.unwrap()(self.expr()?)
+                make.unwrap()(self.clause_expr()?)
             };
             out.push(Clause { at: self.since(at), audit, kind });
         }
         Ok(out)
+    }
+
+    /// What a clause says. A `catch` stands in brackets there, as an `else` does, which would read as that of `extern fn`.
+    fn clause_expr(&mut self) -> Res<Expr> {
+        let at = self.at();
+        let e = self.binary(0)?;
+        if !self.is("catch") {
+            return Ok(e);
+        }
+        self.i = self.toks[..self.i].iter().rposition(|t| t.at.start < at.start).map_or(0, |i| i + 1);
+        let whole = self.expr()?;
+        let mut d = Diag::new("E0002", whole.at, "in a clause a `catch` stands in brackets".into());
+        d.fix(Class::Mechanical, "put it in brackets", Edit::around(whole.at, "(", ")"));
+        self.slips.push(d);
+        Ok(whole)
     }
 
     fn head(&mut self) -> Res<Head> {
@@ -644,6 +659,12 @@ impl Parser<'_> {
             let name = self.name()?;
             let body = self.block()?;
             return Ok(self.node(at, ExprKind::Catch(Box::new(e), name, body)));
+        }
+        // `extern fn … else 0` has an `else` of its own, which no block follows.
+        if self.is("else") && self.next_is("{") {
+            self.i += 1;
+            let body = self.block()?;
+            return Ok(self.node(at, ExprKind::Else(Box::new(e), body)));
         }
         Ok(e)
     }

@@ -1,0 +1,8 @@
+// E0002 in a clause a `catch` stands in brackets
+type gone = enum { nothing }
+fn even(n: i64) -> bool fails gone needs {} { if n < 0 { fail nothing } else { n % 2 == 0 } }
+fn f() -> i64 needs {}
+    example even(-1) catch _ { true }
+{
+    1
+}

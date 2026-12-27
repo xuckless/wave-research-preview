@@ -77,7 +77,7 @@ fn errors_show_the_line_and_its_repair() {
         ("list_made_as_array", &["    >     var v: vec[i64] = [a, b]"]),
         ("text_as_bytes", &["    > fn sent(reply: string) -> i64 needs {} { size(bytes(reply)) }"]),
         ("option_of_view", &["    fix: `string?` with a `from` is a result that lends one or nothing, and `option[string]` gives one away"]),
-        ("option_else", &["    fix: what an `option` holds is taken out by `match f() { some(x) => x, none => return none }`, or whatever leaves instead; `try f()` passes on a failure"]),
+        ("option_else", &["    fix: what an `option` holds is taken out by `match f() { some(x) => x, none => return none }`, or whatever leaves instead, and `f() else { … }` says the same in braces; `try f()` passes on a failure"]),
         ("while_let", &["    fix: a value is taken apart by `match x { some(y) => …, none => … }`, and in a `while true` an arm may `break`"]),
         ("capture_part_moved", &["    fix: a closure takes whole variables; take `ch` apart first, by its type: `let channel(tx, rx) = move ch` for a channel"]),
         ("main_passes_failure", &["    fix: `main` cannot fail: handle it with `catch e { … }`, once for all if they are in a function that `fails`"]),

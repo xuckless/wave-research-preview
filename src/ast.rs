@@ -347,6 +347,8 @@ pub enum ExprKind {
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Catch(Box<Expr>, Name, Block),
+    /// `f() else { … }`: what the call gives, or the block where it fails or gives `none`.
+    Else(Box<Expr>, Block),
     Block(Block),
     If(Box<Expr>, Block, Option<Box<Expr>>),
     With { binds: Vec<Bind>, value: Box<Expr>, body: Block, other: Option<Block> },

@@ -1,0 +1,2 @@
+// E0120 `else` stands behind a call that can fail or gives an `option`
+fn f(a: option[i64]) -> i64 needs {} { a else { 4 } }
