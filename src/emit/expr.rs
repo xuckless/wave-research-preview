@@ -12,6 +12,8 @@ pub(super) enum Key {
     One(String),
     /// From where, to where, and how long that is. The last holds once the first two have been looked at.
     Span(String, String, String),
+    /// From there to the end, whose place is the length of what is sliced.
+    From(String),
 }
 
 /// A finished call.
@@ -455,6 +457,7 @@ impl<'a> Emit<'a> {
                     ExKind::Range(a, b) => {
                         let (from, ty) = self.operand(a);
                         match &b.kind {
+                            ExKind::End => Key::From(from),
                             // Said as it is, Clang knows the length of `v[at..at + 8]`.
                             ExKind::Binary(BinOp::Add, start, n) if same(start, a) => {
                                 let n = self.operand(n).0;
@@ -530,6 +533,10 @@ impl<'a> Emit<'a> {
         let at = self.at(span);
         let Ty::Named(kind, args) = ty else { unreachable!("something with elements") };
         let (data, len) = if kind == "array" { (format!("{base}.at"), args[1].to_string()) } else { (format!("{base}.data"), format!("{base}.len")) };
+        let key = match key {
+            Key::From(a) => Key::Span(a.clone(), len.clone(), format!("((big){len} - {a})")),
+            key => key,
+        };
         match (kind.as_str(), key) {
             ("pool", Key::One(h)) => {
                 let live = self.is_live(base, ty, &h);
@@ -558,7 +565,7 @@ impl<'a> Emit<'a> {
                 let c = if self.clause { "(int64_t)" } else { "" };
                 self.temp(result, How::Lend(false), &format!("{{{data} + {c}{a}, {c}{n}}}"))
             }
-            (_, Key::Base(_)) => unreachable!("an index"),
+            (_, Key::Base(_) | Key::From(_)) => unreachable!("an index"),
         }
     }
 
@@ -620,7 +627,7 @@ impl<'a> Emit<'a> {
                 }
             }
             ExKind::Const(name) => self.constant(name, e.at),
-            ExKind::Range(..) => small(self.refuse(e.at, "a range that is kept".into()), Ty::Never),
+            ExKind::Range(..) | ExKind::End => small(self.refuse(e.at, "a range that is kept".into()), Ty::Never),
             ExKind::Call { .. } | ExKind::Nursery { .. } => {
                 let got = self.call(e).got;
                 if let Form::Owned = got.form {

@@ -696,7 +696,7 @@ impl Parser<'_> {
     fn operators(&mut self, level: usize, chains: bool, ops: &[(&str, BinOp)]) -> Res<Expr> {
         let at = self.at();
         let mut left = self.binary(level + 1)?;
-        while let Some(op) = self.pick(ops) {
+        while !(self.is("..") && self.next_is("]")) && let Some(op) = self.pick(ops) {
             let right = self.binary(level + 1)?;
             self.grown()?;
             let between = !chains && ops.iter().any(|(s, _)| self.is(s));
@@ -745,7 +745,18 @@ impl Parser<'_> {
                 let items = self.list("]", |p| {
                     // `box [i]` is no index and no key, so `box[` starts a type here.
                     let is_type = p.one_of(&["fn", "fnptr", "mut", "move"]) || p.is("box") && p.next_is("[");
-                    Ok(if is_type { Bracket::Type(p.ty()?) } else { Bracket::Expr(p.expr()?) })
+                    if is_type {
+                        return Ok(Bracket::Type(p.ty()?));
+                    }
+                    let start = p.at();
+                    if p.opt("..") {
+                        let first = p.node(start, ExprKind::Int(0));
+                        let end = p.binary(RANGE_LEVEL + 1)?;
+                        return Ok(Bracket::Expr(p.node(start, ExprKind::Binary(BinOp::Range, Box::new(first), Box::new(end)))));
+                    }
+                    let e = p.expr()?;
+                    // `operators` leaves this `..` where it is.
+                    Ok(if p.opt("..") { Bracket::From(e) } else { Bracket::Expr(e) })
                 })?;
                 ExprKind::Index(Box::new(e), items)
             } else if self.opt("(") {
@@ -890,7 +901,7 @@ impl Parser<'_> {
             let statement = ["let", "var", "assert", "for", "while", "return", "fail", "break", "continue", "defer"].iter().any(|w| self.is(w));
             return self.fail("an expression").map_err(|mut d| {
                 if open_range {
-                    d.hint("a range has both its ends: `v[0..b]`, `v[a..len(v)]`");
+                    d.hint("a range has both its ends, and only between the brackets of a slice may one be left out: `v[a..]`, `v[..b]`");
                 }
                 if asked {
                     d.hint("a value is taken apart by `if x is some(y) { … }` or by `match x { some(y) => …, none => … }`, and in a `while true` an arm may `break`");

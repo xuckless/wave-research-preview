@@ -130,6 +130,7 @@ Every second-class value has roots: the variables it may refer into. Whatever co
 
 Roots follow from the expression's shape:
 
+- Between the brackets of what can be sliced a range may leave out one end: `v[a..]` goes to the end and `v[..b]` begins at the start, and `v` is worked out once. A range anywhere else has both its ends.
 - A place, a slice `s[a..b]` or a converted `string` has the root of its variable. So `let name = p.name` and `let s: str = text` name what is there, without a copy.
 - A call has the roots of the arguments named in its `from` clause, held in the mode of its result: `mut` only for a result that is `-> mut`. A call to an `access fn` or `iter fn` has the roots of all its arguments, each in its own mode, because its body is still running.
 - A closure has the roots of its captures.
@@ -1752,6 +1753,7 @@ term     = unary { ( "*" | "/" | "%" | "*%" | "&" | "<<" | ">>" ) unary }
 unary    = ( "-" | "~" | "try" | "await" | "box" | "copy" | "move" | "catch" ) unary | postfix
 postfix  = primary { "." name | "[" item_arg { "," item_arg } "]" | "(" [ arg { "," arg } ] ")" }
 item_arg = expr | type                       (* a type if it starts with fn, fnptr or box[ *)
+         | ".." sum | sum ".."                (* a range with an end left out, only to slice *)
 arg      = [ name ":" ] [ "mut" ] expr
 primary  = literal | name | "?" | "(" expr ")" | block
          | "if" [ "mut" ] expr [ "is" pattern ] block [ "else" ( block | if ) ]  (* mut only with is *)

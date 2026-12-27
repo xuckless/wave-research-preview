@@ -2163,7 +2163,7 @@ impl Cx<'_> {
 
     fn index(&mut self, base: &Expr, items: &[Bracket], at: Span) -> Ex {
         let base = self.expr(base, None);
-        let ([Bracket::Expr(key)], Ty::Named(n, args)) = (items, peel(&base.ty)) else {
+        let ([item @ (Bracket::Expr(key) | Bracket::From(key))], Ty::Named(n, args)) = (items, peel(&base.ty)) else {
             if base.ty == Ty::Never {
                 return Ex { at, ty: Ty::Never, kind: ExKind::Bad };
             }
@@ -2186,8 +2186,20 @@ impl Cx<'_> {
                 return bad;
             }
         };
-        if let (ExprKind::Binary(BinOp::Range, a, b), Some(slice)) = (&key.kind, slice) {
-            let (a, b) = (self.expr_as(a, &key_ty), self.expr_as(b, &key_ty));
+        let ends = match (item, &key.kind) {
+            (Bracket::From(_), _) => Some((key, None)),
+            (_, ExprKind::Binary(BinOp::Range, a, b)) => Some((&**a, Some(b))),
+            _ => None,
+        };
+        if matches!(item, Bracket::From(_)) && slice.is_none() {
+            return self.bad("E0114", at, format!("a `{}` cannot be sliced", base.ty));
+        }
+        if let (Some((a, b)), Some(slice)) = (ends, slice) {
+            let a = self.expr_as(a, &key_ty);
+            let b = match b {
+                Some(b) => self.expr_as(b, &key_ty),
+                None => Ex { at: key.at, ty: key_ty.clone(), kind: ExKind::End },
+            };
             let range = Ex { at: key.at, ty: Ty::of("range", key_ty), kind: ExKind::Range(Box::new(a), Box::new(b)) };
             return Ex { at, ty: slice, kind: ExKind::Index(Box::new(base), Box::new(range)) };
         }
@@ -2643,6 +2655,7 @@ impl Cx<'_> {
                 let as_type = |b: &Bracket| match b {
                     Bracket::Type(t) => Some(t.clone()),
                     Bracket::Expr(e) => expr_type(e),
+                    Bracket::From(_) => None,
                 };
                 let types: Option<Vec<Type>> = items.iter().map(as_type).collect();
                 let types = types.map(|ts| ts.iter().map(|t| self.w.argument(t, &self.generics, &mut self.diags)).collect::<Vec<Ty>>());
@@ -4113,6 +4126,7 @@ fn expr_type(e: &Expr) -> Option<Type> {
             let args: Option<Vec<Type>> = items.iter().map(|b| match b {
                 Bracket::Type(t) => Some(t.clone()),
                 Bracket::Expr(e) => expr_type(e),
+                Bracket::From(_) => None,
             }).collect();
             TypeKind::Path(name, args?)
         }

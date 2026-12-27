@@ -136,7 +136,7 @@ fn errors_show_the_line_and_its_repair() {
         ("fails_method_unknown", &["    > fn go[s: job](x: s) fails s.run needs { } { run(x) catch _ { } }"]),
         ("fn_type_open_stored", &["    fix: say what it may do at most, which is `needs {}` for nothing", "    > type job = struct { name: string, run: fnptr(i64) needs {} }"]),
         ("fn_type_open_named", &["    >     let f: fn(i64) needs {} = fn(_x: i64) { }"]),
-        ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
+        ("range_open", &["    fix: a range has both its ends, and only between the brackets of a slice may one be left out: `v[a..]`, `v[..b]`"]),
         ("error_in_module", &["error_in_module/geo/units.wave:1:33: E0110 expected `i64`, found `string` (in `mile`)", "    | pub fn mile() -> i64 needs {} { \"far\" }"]),
         ("module_circle", &["module_circle/geo/units.wave:1:8: E0901 these modules import each other in a circle: `land` imports `geo.units` imports `land`"]),
         ("module_circle_first", &["these modules import each other in a circle: `module_circle_first` imports `land` imports `module_circle_first`"]),

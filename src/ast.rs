@@ -367,6 +367,8 @@ pub enum ExprKind {
 pub enum Bracket {
     Expr(Expr),
     Type(Type),
+    /// `v[a..]`: from there to the end of what is sliced.
+    From(Expr),
 }
 
 #[derive(Clone, Debug)]

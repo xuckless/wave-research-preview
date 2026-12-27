@@ -35,6 +35,9 @@ pub use files::Files;
 use stack::Stack;
 use tasks::{End, Tasks};
 
+/// What `ExKind::End` is until the slice that it stands in knows its length.
+const THE_END: i128 = i128::MAX;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Unit,
@@ -665,14 +668,17 @@ impl<'a> Interp<'a> {
             Value::Id(i) if i < len => Ok(Some(Step::Element(i))),
             Value::Int(i, _) => self.trap(at, format!("index {i} is outside a length of {len}")),
             Value::Id(i) => self.trap(at, format!("id {i} is outside a store of {len}")),
-            Value::Range(a, b, _) if 0 <= a && a <= b && b as usize <= len => {
+            Value::Range(a, b, _) => {
+                let b = if b == THE_END { len as i128 } else { b };
+                if !(0 <= a && a <= b && b as usize <= len) {
+                    return self.trap(at, format!("{a}..{b} is outside a length of {len}"));
+                }
                 let cuts = |i: i128| matches!(self.look(base), Look::Text(s) if !s.is_char_boundary(i as usize));
                 if cuts(a) || cuts(b) {
                     return self.trap(at, format!("{a}..{b} cuts a character in half"));
                 }
                 Ok(Some(Step::Slice(a as usize, b as usize)))
             }
-            Value::Range(a, b, _) => self.trap(at, format!("{a}..{b} is outside a length of {len}")),
             _ => panic!("internal error: not an index"),
         }
     }
@@ -779,6 +785,8 @@ impl<'a> Interp<'a> {
             },
             ExKind::Const(name) => self.constant(name)?,
             ExKind::FnName(n) => Value::Fn(n.clone()),
+            // Far beyond any length, until the slice that it stands in knows its own.
+            ExKind::End => Value::Int(THE_END, 0),
             ExKind::Range(a, b) => match (self.number(a)?, self.number(b)?) {
                 (Value::Int(a, k), Value::Int(b, _)) => Value::Range(a, b, k),
                 _ => unreachable!("a range has whole ends"),

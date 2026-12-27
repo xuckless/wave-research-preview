@@ -312,7 +312,7 @@ class Parser:
         return self.level(0, lambda: self.operators(l, ops))
     def operators(self, l, ops):
         e = self.bin(l + 1)
-        while self.at(*ops):
+        while self.at(*ops) and not (self.at("..") and self.t[self.i + 1][1] == "]"):
             o = self.adv()[1]; e = (o, e, self.bin(l + 1)); self.grown()
             if l == 3 and any(o in w and self.at(*w) for w in (("<", "<="), (">", ">="))):
                 o = self.adv()[1]; e = ("between", e, o, self.bin(l + 1)); self.grown()
@@ -333,7 +333,10 @@ class Parser:
             self.grown()
     def item_arg(self): 
         # a function type has a "(" of types after `fn`, a closure in brackets is never legal
-        return self.type() if self.at("fnptr", "fn", "mut", "move") or self.at("box") and self.t[self.i + 1][1] == "[" else self.expr()
+        if self.at("fnptr", "fn", "mut", "move") or self.at("box") and self.t[self.i + 1][1] == "[": return self.type()
+        if self.opt(".."): return ("..", ("num", "0"), self.bin(5))
+        e = self.expr()
+        return ("from", e) if self.opt("..") else e
     def arg(self):
         n = None
         if self.cur[0] == "name" and self.t[self.i + 1][1] == ":": n = self.name(); self.eat(":")
