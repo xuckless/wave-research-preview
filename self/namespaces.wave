@@ -162,6 +162,15 @@ pub fn by_argument(
             infer.present(mut c, f)
             return lookup.nothing(mut c, at)
         }
+        // An array has no room to grow, so what a `vec` alone does is a matter of the type.
+        let got = context.ty_of(c, f)
+        if copy c.w.kinds.types[context.peel(c, got)] is y_named(name, given) {
+            if name == "array" and lookup.has_fn(c, "vec", n) {
+                let grows = kinds.named(mut c.w.kinds, "vec", [given[0]])
+                _ = fit.fit(mut c, got, grows, context.at_of(c, f))
+                return lookup.nothing(mut c, at)
+            }
+        }
     }
     context.bad(mut c, "E0101", head_at)
 }
