@@ -350,9 +350,13 @@ class Parser:
         if self.at("{"): return self.block()
         if self.opt("["): return ("array", self.sep("]", self.expr))
         if self.opt("if"):
-            c = self.expr(); t = self.block(); f = None
+            m = self.opt("mut")
+            c = self.expr(); p = None
+            if self.cur[:2] == ("name", "is"): self.adv(); p = self.pattern()
+            elif m: self.err("`is`")
+            t = self.block(); f = None
             if self.opt("else"): f = self.level(1, self.primary) if self.at("if") else self.block()
-            return ("if", c, t, f)
+            return ("if", c, t, f) if p is None else ("match", m, c, [([p], t), (["_"], f)])
         if self.opt("with"):
             # the second token decides binding versus bare expression
             nxt = self.t[min(self.i + 1, len(self.t) - 1)][1]

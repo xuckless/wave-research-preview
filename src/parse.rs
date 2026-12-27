@@ -33,6 +33,20 @@ const ASSIGN: &[(&str, Option<BinOp>)] = &[
     (">>=", Some(BinOp::Shr)),
 ];
 
+/// `if v is p { a } else { b }`, which is `match v { p => { a }, _ => { b } }`.
+fn one_pattern(at: Span, lent: bool, value: Expr, pattern: Pattern, then: Block, other: Option<Box<Expr>>) -> ExprKind {
+    let (mode, value) = match value.kind {
+        ExprKind::Unary(UnOp::Move, taken) => (Mode::Move, *taken),
+        kind => (if lent { Mode::Mut } else { Mode::Read }, Expr { kind, ..value }),
+    };
+    let end = then.end;
+    let arm = |pattern, body: Expr| Arm { patterns: vec![pattern], body: Stmt { at: body.at, kind: StmtKind::Expr(body) } };
+    let other = other.map_or_else(|| Expr { at: end, kind: ExprKind::Block(Block { at: end, end, stmts: vec![] }) }, |e| *e);
+    let rest = Pattern { at: pattern.at, kind: PatternKind::Any };
+    let then = Expr { at: then.at, kind: ExprKind::Block(then) };
+    ExprKind::Match { mode, value: Box::new(value), arms: vec![arm(pattern, then), arm(rest, other)] }
+}
+
 struct Parser<'a> {
     src: &'a str,
     toks: Vec<Token>,
@@ -768,7 +782,15 @@ impl Parser<'_> {
         } else if self.opt("[") {
             ExprKind::Array(self.list("]", |p| p.expr())?)
         } else if self.opt("if") {
+            let lent = self.opt("mut");
             let cond = Box::new(self.expr()?);
+            // `is` is an ordinary name everywhere else
+            let pattern = matches!(&self.toks[self.i].tok, Tok::Name(n) if n == "is");
+            self.i += usize::from(pattern);
+            let pattern = if pattern { Some(self.pattern()?) } else { None };
+            if lent && pattern.is_none() {
+                return self.fail("`is` and a pattern, which is what `mut` lends to");
+            }
             let then = self.block()?;
             let other = if !self.opt("else") {
                 None
@@ -779,7 +801,10 @@ impl Parser<'_> {
                 let block = self.block()?;
                 Some(Box::new(self.node(at, ExprKind::Block(block))))
             };
-            ExprKind::If(cond, then, other)
+            match pattern {
+                Some(pattern) => one_pattern(at, lent, *cond, pattern, then, other),
+                None => ExprKind::If(cond, then, other),
+            }
         } else if self.opt("with") {
             let binding = self.is("mut") || self.next_is("=") || self.next_is(",");
             let binds = if binding { self.binds()? } else { Vec::new() };
@@ -851,7 +876,7 @@ impl Parser<'_> {
                     d.hint("a range has both its ends: `v[0..b]`, `v[a..len(v)]`");
                 }
                 if asked {
-                    d.hint("a value is taken apart by `match x { some(y) => …, none => … }`, and in a `while true` an arm may `break`");
+                    d.hint("a value is taken apart by `if x is some(y) { … }` or by `match x { some(y) => …, none => … }`, and in a `while true` an arm may `break`");
                 } else if statement {
                     d.hint(IN_BRACES);
                 }
