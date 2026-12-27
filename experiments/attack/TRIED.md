@@ -133,6 +133,34 @@ Nothing from the first round.
 One line each, 2026-12-27: what was planted and noticed, run for 25 to 200 s against this state.
 
 - `exports`: a negative length and a null list with a length were noticed; a length no list has was not (C never passed one; it does now, and it is noticed); an empty null list left as it is and a half changed object used again are not. Back.
-- `nests`: rows of a drop, a last element, a row's last word, keys of a map and the first slot of a pool: all noticed. Nothing missed, so nothing was mended. Stays deleted.
+- `nests`: rows of a drop, a last element, a row's last word, keys of a map and the first slot of a pool: all noticed. Not decided: whether `holes.py`, `fuzz.py` or the cargo tests notice them too (see below).
 - `shapes`: four mistakes of the memory rules noticed; that what a task holds is not held was not, also with a draw that reaches for it. Stays deleted.
 - `split`: a shared C name, private things seen and one name imported twice were noticed; a missing import and a private field of another module were not. It also no longer fits the language (circles, `E0608`, 18 programs with names it cannot cut). Stays deleted.
+
+Unfinished: `nests` comes back, short, with its row in AGENTS.md, if one of these five is noticed by none of `holes.py` (25 s),
+`fuzz.py` (25 s) and `cargo test --test programs -- compiled_programs examples_and_tests_hold the_library_holds programs_hold_with`.
+Else it stays deleted and its line says so. None of those runs was made. The five, each one edit:
+- `src/runtime.h`, `wave_drop_deep`: `if (at > 2) in[1] = (uint64_t)at;` with `at > 3`.
+- The same: `len = (int64_t)in[at - 2]` for a `LIST_ROW`, less `(in[at - 2] > 1)`.
+- The same: `row_end[-1] = says` left out.
+- `src/emit/types.rs`, what is found in a `map`: the keys left out.
+- The same for a `pool`: `x[i].live && i` for `x[i].live`.
+`nests` itself is `git show ca9c73c0^:tools/nests.py`, and imports `told` and `JOBS` from `shapes`, which is deleted.
+
+## Third round, 2026-12-27: run, nothing found. Unfinished
+
+The programs were not kept.
+
+| Tried | Expected | Happened |
+|---|---|---|
+| quick loops: 13 lengths around 1,024 and 2,048, trap positions, read and written list, `split`, stepped `while`, 1,088 runs | same as interpreted | held, --sanitize and as shipped |
+| byte searches, `simd`, `count`, `sum`, `dot`: lengths 0 to 4,097, 2,032 runs | same | held |
+| padding, `ordered.float` with NaN and both zeros, enums of different sizes, options of small types, as keys and in sorts | same | held |
+| `dyn` read and mut in items of `par for` and `await par for`, atomics beside plain fields, ThreadSanitizer | clean | held |
+| C from items of `par for`: direct, helper, closure, awaited | `E0712` | held |
+| sockets, files, processes under short `within`: lent data freed after a cancelled write, late bytes, reused descriptors | nothing lost or foreign | held, also --sanitize and --threads |
+| closing twice or using after closing: struct, `with`, closure, half, option | refused | held |
+| C through FFI: bounds in `requires`, null, text without an end, `cstr` with a zero, absent slice, a callback, a place for a pointer | trap or as SPEC says | held; only C that breaks its promise of an end was read past it |
+
+Not run: hooks called while they close (`tests/c/hooks.py`); programs that try to make `index_natural`, the lengths and the
+room of `room.rs` false (a loop variable changed through a mut call, a closure, `match mut`, `with`; a list shrunk in its loop).
