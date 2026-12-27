@@ -105,6 +105,8 @@ pub type closure = struct {
     pub first: i64,
     pub end: i64,
     pub body: block_id,
+    // The locals around it that it changes or names.
+    pub outside: vec[i64],
 }
 
 pub type ex_kind = enum {

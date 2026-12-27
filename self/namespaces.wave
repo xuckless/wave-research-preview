@@ -17,15 +17,6 @@ import through
 import tree
 import world
 
-// Calls a function held in a variable.
-pub fn call_value(p: program, c: mut context.cx, i: i64, name_at: span, at: span) -> hir.ex_id needs { alloc } {
-    let ty = c.body.locals[i].ty
-    let is_fn = if c.w.kinds.types[ty] is y_fn(_) { true } else { false }
-    if is_fn { return context.unbuilt(mut c, "function value", at) }
-    if ty == c.usual.never { return lookup.nothing(mut c, at) }
-    context.bad(mut c, "E0105", name_at)
-}
-
 // What a number that is written out is where nothing asks for another.
 fn plain_number(p: program, c: mut context.cx, id: tree.expr_id) -> option[kinds.ty_id] needs { alloc } {
     match p.parts[c.part].tree.exprs[id].kind {

@@ -29,24 +29,24 @@ The places in the code of part 2a (2,300 lines) where each would have been used.
 | Names for what a variant carries | 60 | Matched and built by position: `i_impl(_, of, target, fns)`, `y_named(name, args)` |
 | `for` over a store, and a walk over the parts of a value | 1 and 3 | `resolved` goes through the map of signatures; `known`, `inside` and `filled` each write the walk over a type again |
 
-The same in the code of 2b after its second cut (`hir.wave` to `requirements.wave`):
+The same in the code of 2b after its third cut (`hir.wave` to `closures.wave`, 6,200 lines):
 
 | Wish | Places | What was written instead |
 |---|---|---|
 | A function that gives back a literal as `str` | 3 | `-> string needs { alloc }` for the words of an operator, a mode and a wait |
-| `for` over a store, and a walk over the parts of a value | 1 and 6 | The contract that no expression is `bad` reads the printed tree; six walks over a type, each written out |
+| `for` over a store, and a walk over the parts of a value | 2 and 6 | The contract that no expression is `bad` reads the printed tree; what a closure names is gathered in a list while it is checked; six walks over a type, each written out |
 
 ## Two wishes, split
 
-Counted by a script over the code as it is after the second cut of 2b, which reads shapes and not meaning, so take the
+Counted by a script over the code as it is after the third cut of 2b, which reads shapes and not meaning, so take the
 numbers as near. The examples were read.
 
 ### Names for what a variant carries
 
 | | 2a | 2b |
 |---|---|---|
-| Lines that match or build a variant by position | 126 | 519 |
-| of these, with two or more values | 52 | 187 |
+| Lines that match or build a variant by position | 132 | 567 |
+| of these, with two or more values | 56 | 189 |
 | of these, with two values of one type side by side, where a mix-up compiles | 0 | 36 |
 
 The 36 are mostly the two expressions of `x_binary`, `e_binary`, `x_index` and `x_range`, and the two strings of `to_fn` and
@@ -58,22 +58,22 @@ Places where a wish about `is` would be used. A plain `if x is p {` is not count
 
 | | 2a | 2b |
 |---|---|---|
-| `a and x is p`, or `x is p and a`: written as an `if` in an `if`, or a flag that is then combined | 13 | 87 |
-| Only as a `bool`, no name bound | 5 | 24 |
-| The rest: a name is bound and its value taken out | 14 | 19 |
+| `a and x is p`, or `x is p and a`: written as an `if` in an `if`, or a flag that is then combined | 13 | 100 |
+| Only as a `bool`, no name bound | 6 | 19 |
+| The rest: a name is bound and its value taken out | 14 | 20 |
 
 `a and x is p`:
 
 ```wave
-// self/bodies.wave:326
+// self/bodies.wave:348
 if c.frames[last].yields is some(t) { if context.is_a(c, t, "maybe") { maybe = some(t) } }
 if c.frames[last].yields is some(t) and context.is_a(c, t, "maybe") { maybe = some(t) }
 
-// self/infer.wave:69
+// self/infer.wave:70
 if want is some(w) { if is_whole(c, w) { ty = w } }
 if want is some(w) and is_whole(c, w) { ty = w }
 
-// self/calls.wave:310, inside `if n == "some" and len(args) == 1 {`
+// self/calls.wave:311, inside `if n == "some" and len(args) == 1 {`
 if want is some(w) { if context.is_a(c, w, "maybe") { return some_ref(p, mut c, args[0], w, at) } }
 if n == "some" and len(args) == 1 and want is some(w) and context.is_a(c, w, "maybe") { return some_ref(p, mut c, args[0], w, at) }
 ```
@@ -81,13 +81,13 @@ if n == "some" and len(args) == 1 and want is some(w) and context.is_a(c, w, "ma
 Only as a `bool`:
 
 ```wave
-// self/through.wave:45
+// self/through.wave:47
 let is_struct = if found.make is mk_struct { true } else { false }
 let is_struct = found.make is mk_struct
 
-// self/fit.wave:149
-let is_fn = if c.w.kinds.types[ty] is y_fn(_) { true } else { false }
-let is_fn = c.w.kinds.types[ty] is y_fn(_)
+// self/handed.wave:104
+let named = if c.body.exprs[e].kind is x_fn_name(_) { true } else { false }
+let named = c.body.exprs[e].kind is x_fn_name(_)
 
 // self/requirements.wave:30
 let is_param = if c.w.kinds.types[ty] is y_param(_) { true } else { false }
@@ -97,13 +97,13 @@ let is_param = c.w.kinds.types[ty] is y_param(_)
 The rest stays as it is under either wish:
 
 ```wave
-// self/context.wave:154
+// self/context.wave:173
 if c.w.kinds.types[t] is y_named(n, _) { copy n } else { "" }
 
 // self/typedump.wave:337
 if other is some(e) { push(mut inside, e) }
 
-// self/bodies.wave:241
+// self/bodies.wave:262
 if c.w.kinds.types[of] is y_named(n, _) { name = copy n }
 ```
 

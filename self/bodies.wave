@@ -1,5 +1,7 @@
 // Blocks and bodies.
+import closures
 import context
+import doing
 import infer
 import facts
 import fit
@@ -13,7 +15,22 @@ import tree
 import world
 import names
 
-pub fn block(p: program, c: mut context.cx, id: tree.block_id, want: option[kinds.ty_id]) -> hir.block_id needs { alloc } {
+pub fn block(p: program, c: mut context.cx, id: tree.block_id, want: option[kinds.ty_id]) -> hir.block_id needs { alloc } { sequence_of(p, mut c, id, want, false) }
+
+// The body of a closure, whose final value is wanted as what its `return`s have decided by then.
+pub fn closure_body(p: program, c: mut context.cx, id: tree.block_id) -> hir.block_id needs { alloc } { sequence_of(p, mut c, id, none, true) }
+
+fn wanted_now(c: context.cx, want: option[kinds.ty_id], closing: bool) -> option[kinds.ty_id] needs { alloc } {
+    if not closing { return context.opt(want) }
+    let top = context.top(c)
+    match copy c.frames[top].ret {
+        r_value(t) => some(t),
+        r_undecided(o) => context.opt(o),
+        r_deferred | r_clause | r_item(_) => none,
+    }
+}
+
+fn sequence_of(p: program, c: mut context.cx, id: tree.block_id, want: option[kinds.ty_id], closing: bool) -> hir.block_id needs { alloc } {
     let written = p.parts[c.part].tree.blocks[id]
     context.push_scope(mut c)
     var stmts: vec[hir.st] = []
@@ -33,7 +50,8 @@ pub fn block(p: program, c: mut context.cx, id: tree.block_id, want: option[kind
             _ => false,
         }
         if last and gives {
-            let e = stmt_value(p, mut c, s, want)
+            let hint = wanted_now(c, want, closing)
+            let e = stmt_value(p, mut c, s, hint)
             ends = context.is_never(c, e)
             value = some(e)
             break
@@ -56,7 +74,7 @@ pub fn block(p: program, c: mut context.cx, id: tree.block_id, want: option[kind
     if ends or unsure { ty = c.usual.never } else if value is some(v) { ty = context.ty_of(c, v) }
     let made = hir.block(at: written.at, end: written.end, stmts: move stmts, value: value, ty: ty)
     let added = add(mut c.body.blocks, move made)
-    if want is some(wanted) {
+    if wanted_now(c, want, closing) is some(wanted) {
         if value is none { _ = fit.fit(mut c, ty, wanted, written.end) }
     }
     added
@@ -188,9 +206,9 @@ fn let_stmt(p: program, c: mut context.cx, mutable: bool, name: tree.name, ty: o
         none => {
             // Under its new name a given function still does what the old one stands for.
             let found = infer.expr(p, mut c, value, none)
-            infer.chosen(mut c, found)
+            doing.chosen(mut c, found)
             let got = context.ty_of(c, found)
-            fit.only(mut c, found, got)
+            doing.only(mut c, found, got)
             found
         },
     }
@@ -224,7 +242,10 @@ fn let_stmt(p: program, c: mut context.cx, mutable: bool, name: tree.name, ty: o
             origin = hir.origin.o_ref(false)
         }
     }
+    var goes_by = closures.holding(c, bound)
     let i = context.declare(mut c, program.text(p, c.part, name), name.at, kept, origin)
+    push(mut goes_by.names, i)
+    insert(mut c.held, i, move goes_by)
     hir.st_kind.st_let(i, bound)
 }
 
@@ -273,6 +294,7 @@ fn assign(p: program, c: mut context.cx, at: span, op: option[tree.bin_op], plac
         }
     }
     let target = infer.expr(p, mut c, place, none)
+    doing.held_place(mut c, target)
     let ty = context.ty_of(c, target)
     let is_local = if c.body.exprs[target].kind is x_local(_) { true } else { false }
     if is_local and context.class(c, ty) == k_view { context.say(mut c, "E0209", at) } else { fit.writable(mut c, target) }
@@ -346,7 +368,7 @@ fn return_stmt(p: program, c: mut context.cx, at: span, value: option[tree.expr_
             var wanted = got
             if ret is some(t) { wanted = t } else { decided(mut c, got) }
             if not fit.fit(mut c, got, wanted, context.at_of(c, made)) { c.body.exprs[made].ty = c.usual.never }
-            fit.only(mut c, made, wanted)
+            doing.only(mut c, made, wanted)
             if lends is some(l) { if l.mutable { fit.lent_mut(mut c, made) } } else { fit.own(mut c, made, true) }
             fit.leaves_by_arms(mut c, made)
             out = some(made)

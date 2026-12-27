@@ -1,5 +1,6 @@
 // The type parameters of a signature, worked out from what a call gives. Each is `$name` while it is open.
 import context
+import doing
 import kinds
 import world
 
@@ -78,14 +79,33 @@ fn learn(c: mut context.cx, name: str, got: kinds.ty_id, solved: mut map[string,
     let had = found_in(solved, name)
     if had is some(before) {
         // Of several functions it does what any of them may do.
-        var both = false
-        if c.w.kinds.types[before] is y_fn(_) { both = before != got }
-        if both { context.missing(mut c, "function value") }
+        if before == got { return }
+        if copy c.w.kinds.types[before] is y_fn(first) {
+            if copy c.w.kinds.types[got] is y_fn(more) {
+                if first.params == more.params and first.ret == more.ret { insert(mut solved, "{name}", either(mut c, first, more)) }
+            }
+        }
         return
     }
     // A view of text is learned as the text it views, since a view cannot be a type argument.
     let learned = if context.head(c, got) == "str" and not kept { c.usual.text } else { got }
     insert(mut solved, "{name}", learned)
+}
+
+// One function type that does what either of the two may do.
+fn either(c: mut context.cx, had: kinds.fn_ty, more: kinds.fn_ty) -> kinds.ty_id needs { alloc } {
+    var needed: vec[string] = []
+    let open = had.open or more.open
+    if not open {
+        var every = copy had.needed
+        for n in more.needed { if not kinds.holds(had.needed, n) { push(mut every, copy n) } }
+        _ = replace(mut needed, doing.widest(every))
+    }
+    var failing = copy had.failing
+    for f in more.failing { if not doing.has(had.failing, f) { push(mut failing, f) } }
+    kinds.intern(mut c.w.kinds, y_fn(kinds.fn_ty(
+        pointer: had.pointer, mode: had.mode, params: copy had.params, ret: had.ret, failing: move failing, open: open, needed: move needed,
+    )))
 }
 
 // What is known of a type with open parts, which become `never`. It says which of its forms a literal takes, and nothing
@@ -104,7 +124,7 @@ pub fn outline(c: mut context.cx, t: kinds.ty_id) -> option[kinds.ty_id] needs {
     }
 }
 
-fn unsolved(k: kinds, t: kinds.ty_id) -> bool {
+pub fn unsolved(k: kinds, t: kinds.ty_id) -> bool {
     match k.types[t] {
         y_param(name) => starts_with(name, "$"),
         y_named(_, args) => {

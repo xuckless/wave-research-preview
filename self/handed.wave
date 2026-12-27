@@ -1,0 +1,151 @@
+// What a call does through what it is handed: the failures and effects that are counted to it, and what is asked of a
+// function that goes in.
+import constructors
+import context
+import convert
+import doing
+import fit
+import hir
+import kinds
+import requirements
+import solving
+import span
+import through
+import tree
+import world
+
+// How this call may fail and what it needs, with its types settled. What it hands over does what it does wherever it goes,
+// so that is counted here.
+pub fn effects(
+    c: mut context.cx,
+    sig: world.sig,
+    made_as: constructors.make,
+    open: map[string, kinds.ty_id],
+    solved: map[string, kinds.ty_id],
+    done: slice[option[hir.ex_id]],
+) -> requirements.stood needs { alloc } {
+    var does = requirements.stood(failing: [], needed: [])
+    for f in sig.failing {
+        let first = solving.filled(mut c, f, open)
+        push(mut does.failing, solving.filled(mut c, first, solved))
+    }
+    for n in sig.needed { if not requirements.given(sig, n) { push(mut does.needed, copy n) } }
+    // Through a type parameter, `s.area` stands for whatever the real type does.
+    let is_method = if made_as is mk_method(_) { true } else { false }
+    if is_method {
+        if solving.found_in(solved, "$self") is some(t) {
+            if copy c.w.kinds.types[t] is y_param(p) { through_param(mut c, sig, p, open, solved, mut does) }
+        }
+    }
+    for n in sig.needed {
+        if not requirements.given(sig, n) { continue }
+        let like = if starts_with(n, "await ") { "{n[6..]}" } else { "{n}" }
+        let waits = starts_with(n, "await ")
+        let other = borrowed(mut c, sig, like, solved, done)
+        // `await g` stays: it also stands for all else that `g` does.
+        for x in other.needed { if waits or x != "suspend" { push(mut does.needed, copy x) } }
+    }
+    for n in sig.failing_like {
+        let other = borrowed(mut c, sig, n, solved, done)
+        for f in other.failing {
+            var had = false
+            for x in does.failing { if x == f { had = true } }
+            if not had { push(mut does.failing, f) }
+        }
+    }
+    does
+}
+
+// The failures and effects that `f`, or `s.get`, stands for in this call.
+fn borrowed(c: mut context.cx, sig: world.sig, like: str, solved: map[string, kinds.ty_id], done: slice[option[hir.ex_id]]) -> requirements.stood needs { alloc } {
+    if len(collect(split(like, "."))) > 1 { return requirements.borrowed(mut c, sig, like, solved) }
+    for i, x in sig.params {
+        if x.name != like { continue }
+        let e = through.slot(done, i) else { break }
+        return doing.does(mut c, e)
+    }
+    requirements.stood(failing: [], needed: [])
+}
+
+// Whether what is handed over may be called where tasks run it at the same time. A function that needs no `alloc` starts
+// no task, nor does anything it calls.
+pub fn shares(c: mut context.cx, sig: world.sig, made_as: constructors.make, solved: map[string, kinds.ty_id], done: slice[option[hir.ex_id]]) -> bool needs { alloc } {
+    var may = kinds.holds(sig.needed, "alloc")
+    if made_as is mk_fn(m) { if m == "isolate" { may = false } }
+    for n in sig.needed {
+        if not requirements.given(sig, n) { continue }
+        let like = "{convert.waited(n)}"
+        let parts = collect(split(like, "."))
+        if len(parts) < 2 { continue }
+        let other = borrowed(mut c, sig, like, solved, done)
+        for x in other.needed { if x == "alloc" or ends_with(x, ".{parts[1]}") { may = true } }
+    }
+    may
+}
+
+// What is asked of a function that goes into a call as `ty`. The answer is whether its frame comes from the heap.
+pub fn given_fn(c: mut context.cx, sig: world.sig, i: i64, e: hir.ex_id, ty: kinds.ty_id, mode: tree.mode, marks: context.marks) -> bool needs { alloc } {
+    let got = doing.fn_of(c, e) else { return false }
+    var declared: option[kinds.fn_ty] = none
+    if copy c.w.kinds.types[ty] is y_fn(f) { declared = some(copy f) }
+    let into = context.opt(declared) else { return false }
+    // C has its own rules for what it is given, which are for step 3.
+    if sig.kind == fn_c { return false }
+    let own = context.ty_of(c, e)
+    // The callee may put another function there, so what it may do has to be the same on both sides.
+    if mode == m_mut and into.pointer and not kinds.same(c.w.kinds, context.peel(c, own), ty) {
+        if not context.is_a(c, ty, "one_of") { context.say(mut c, "E0110", context.at_of(c, e)) }
+        return false
+    }
+    doing.closure_allowed(mut c, sig.failing_like, sig.needed, sig.params[i].name, e, into)
+    // Below, what is moved in has to be of the very type.
+    if mode != m_move or kinds.same(c.w.kinds, own, ty) or fit.pointers(c, own, ty) { doing.no_step(mut c, e, into) }
+    // The emitter lends room for the frame of a function that is named in a call whose own frame lies here.
+    let named = if c.body.exprs[e].kind is x_fn_name(_) { true } else { false }
+    if marks.wait == w_inside and named { return false }
+    var takes = false
+    for n in sig.needed { if convert.waited(n) == sig.params[i].name { takes = true } }
+    doing.no_room(mut c, e, ty, into.open and takes)
+}
+
+fn through_param(
+    c: mut context.cx,
+    sig: world.sig,
+    param: str,
+    open: map[string, kinds.ty_id],
+    solved: map[string, kinds.ty_id],
+    does: mut requirements.stood,
+) needs { alloc } {
+    let like = "{param}.{sig.name}"
+    let own = requirements.own_failing(mut c, sig)
+    if len(own) > 0 and kinds.holds(c.fails_like, like) {
+        var decided: vec[kinds.ty_id] = []
+        for f in sig.failing {
+            var is_own = false
+            for o in own { if o == f { is_own = true } }
+            if is_own { continue }
+            let first = solving.filled(mut c, f, open)
+            push(mut decided, solving.filled(mut c, first, solved))
+        }
+        let standing = kinds.param(mut c.w.kinds, like)
+        push(mut decided, standing)
+        _ = replace(mut does.failing, move decided)
+    }
+    if not requirements.covered(c, does.needed) {
+        var only: vec[string] = []
+        push(mut only, requirements.as_declared(c, param, sig.name))
+        _ = replace(mut does.needed, move only)
+    }
+}
+
+pub fn paused(c: mut context.cx, needed: slice[string], at: span, marks: context.marks) needs { alloc } {
+    var may = false
+    for n in needed { if requirements.pauses(n) { may = true } }
+    match marks.wait {
+        w_no => { if may { context.say(mut c, "E0701", at) } },
+        w_inside => { if not may { context.say(mut c, "E0702", at) } },
+        w_boxed => {
+            if may { context.need(mut c, "alloc", at) } else { context.say(mut c, "E0702", at) }
+        },
+    }
+}

@@ -1,6 +1,7 @@
 // The forms that hold blocks or list things: blocks, `if`, `with`, `catch`, `else`, lists and `all`/`any`.
 import calls
 import context
+import doing
 import infer
 import fit
 import hir
@@ -37,7 +38,7 @@ pub fn when(p: program, c: mut context.cx, cond: tree.expr_id, then: tree.block_
     }
     let ty = if first == c.usual.never { context.ty_of(c, second) } else { first }
     let made = context.add(mut c, at, ty, x_if(asked, taken, some(second)))
-    infer.chosen(mut c, made)
+    doing.chosen(mut c, made)
     made
 }
 
@@ -73,7 +74,7 @@ pub fn caught(p: program, c: mut context.cx, inner: tree.expr_id, error: tree.na
     context.pop_scope(mut c)
     if context.ty_of(c, value) == never { ty = c.body.blocks[run].ty }
     let made = context.add(mut c, at, ty, x_catch_block(value, local, run))
-    infer.chosen(mut c, made)
+    doing.chosen(mut c, made)
     made
 }
 
@@ -109,7 +110,7 @@ fn handled(p: program, c: mut context.cx, value: hir.ex_id, body: tree.block_id,
     let run = bodies.block(p, mut c, body, some(beside))
     if context.ty_of(c, value) == never { ty = c.body.blocks[run].ty }
     let made = context.add(mut c, at, ty, x_catch_block(value, local, run))
-    infer.chosen(mut c, made)
+    doing.chosen(mut c, made)
     made
 }
 
@@ -121,6 +122,7 @@ fn either(p: program, c: mut context.cx, value: hir.ex_id, body: tree.block_id, 
     context.push_scope(mut c)
     // A word of the language, so no program has this name.
     let local = context.declare(mut c, "else", inner_at, inner, held.origin)
+    push(mut c.named, local)
     let read = context.add(mut c, inner_at, inner, x_local(local))
     bodies.settle(mut c, read, want)
     context.pop_scope(mut c)
@@ -142,7 +144,7 @@ fn either(p: program, c: mut context.cx, value: hir.ex_id, body: tree.block_id, 
     push(mut arms, hir.arm(patterns: move none_row, body: run))
     let whole_ty = if first == never { context.ty_of(c, run) } else { first }
     let made = context.add(mut c, at, whole_ty, x_match(held.mode, held.value, move arms))
-    infer.chosen(mut c, made)
+    doing.chosen(mut c, made)
     made
 }
 
@@ -223,7 +225,7 @@ pub fn with_block(
     var whole = first
     if second is some(o) { if first == c.usual.never { whole = c.body.blocks[o].ty } }
     let result = context.add(mut c, at, whole, x_with(move made, held, run, second))
-    infer.chosen(mut c, result)
+    doing.chosen(mut c, result)
     result
 }
 
@@ -284,7 +286,7 @@ pub fn array_of(p: program, c: mut context.cx, items: slice[tree.expr_id], want:
         }
         let made = context.opt(e) else { continue }
         let ty = context.ty_of(c, made)
-        fit.only(mut c, made, ty)
+        doing.only(mut c, made, ty)
         if not told { fit.own(mut c, made, false) }
         var open = true
         if inner is some(t) { open = fit.holds_never(c, t) }

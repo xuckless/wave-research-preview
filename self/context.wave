@@ -1,6 +1,7 @@
 // What the check of a body knows at each point: the variables in reach, what the function around may do, and the tree
 // made so far. Only codes and places of mistakes are kept, since those are what is compared.
 import convert
+import doing
 import facts
 import hir
 import kinds
@@ -58,6 +59,9 @@ pub type usual = copy struct {
     pub byte: kinds.ty_id,
 }
 
+// The value goes by these names, and it took these along, or they were taken along by what it took.
+pub type holds = struct { pub names: vec[i64], pub inside: vec[i64] }
+
 pub type cx = struct {
     pub w: world,
     // The part that the definition is written in.
@@ -68,6 +72,12 @@ pub type cx = struct {
     pub fails_like: vec[string],
     // Set while the value of a constant is checked, where `some` and a struct may hold texts.
     pub constant: bool,
+    // How many of the locals are parameters of the function being checked.
+    pub params: i64,
+    // Every local that was named, in the order in which that happened.
+    pub named: vec[i64],
+    // What a call of the value of a local may call, for each that a `let` made.
+    pub held: map[i64, holds],
     // Where that value stands, which alone may be a file of the package.
     pub whole_value: option[span],
     pub scopes: vec[vec[binding]],
@@ -93,7 +103,7 @@ pub fn new(w: move world) -> cx needs { alloc } {
         text: kinds.plain(mut made.kinds, "string"),
         byte: kinds.plain(mut made.kinds, "u8"),
     )
-    cx(w: move made, part: 0, body: hir.new(), generics: [], fails_like: [], constant: false, whole_value: none, scopes: [], frames: [], left_loop: false, opened: none, in_function: false, todo: "", usual: ids)
+    cx(w: move made, part: 0, body: hir.new(), generics: [], fails_like: [], constant: false, params: 0, named: [], held: map.new(), whole_value: none, scopes: [], frames: [], left_loop: false, opened: none, in_function: false, todo: "", usual: ids)
 }
 
 // `else` may stand behind a call only, so an option that is held goes through this.
@@ -105,6 +115,9 @@ pub fn open(c: mut cx, generics: slice[world.generic], made: move frame) needs {
     _ = replace(mut c.fails_like, [])
     c.constant = false
     c.whole_value = none
+    c.params = 0
+    _ = replace(mut c.named, [])
+    _ = replace(mut c.held, map.new())
     _ = replace(mut c.scopes, [[]])
     _ = replace(mut c.frames, [move made])
     c.left_loop = false
@@ -231,6 +244,11 @@ fn may_be_held(effect: str) -> bool {
 }
 
 pub fn need(c: mut cx, effect: str, at: span) needs { alloc } {
+    // No `needs` can speak of a function whose type leaves open what it needs.
+    if effect == doing.OPEN {
+        say(mut c, "E0501", at)
+        return
+    }
     let last = top(c)
     if c.frames[last].locked and not may_be_held(effect) { say(mut c, "E0716", at) }
     for have in c.frames[last].needed { if convert.covers(have, effect) { return } }
