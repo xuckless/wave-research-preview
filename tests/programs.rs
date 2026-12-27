@@ -1090,6 +1090,7 @@ const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
 
 /// Program, arguments, what it prints, and its exit code.
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
+    ("tests/run/embedded/embedded", &[], "47 256 32640\nline \"two\"? $x .include\nabout and about\npage: about\n0 0\n300 ab\n", 0),
     ("tests/run/unchanging_functions", &[], "12 12 46 46 18 18 79\n12 46\n18 12 46\n18 12 58\n8 4 8 8 8\n-8 -1 -1 -8 -1\n10 15 10\n18 18\n", 0),
     ("tests/run/mut_fn_in_a_variable", &[], "3\n2\n5\n6\n11\n", 0),
     ("tests/run/lifted", &[], "break 8 20134\nreturn 0 12034\nfail -1 12034\ncontinue 8 23014\nonce 7 12304\nall 8 23014\ntrue 0321\n2031 210\ntrue 0231\nfalse 2301\n", 0),

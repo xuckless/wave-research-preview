@@ -1,9 +1,3 @@
-// expect: 47 256 32640
-// expect: line "two"? $x .include
-// expect: about and about
-// expect: page: about
-// expect: 0 0
-// expect: 300 ab
 import embed
 import term
 
