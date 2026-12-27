@@ -306,7 +306,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "lost", "remark/lost_event", "explain/lost",
         "A handler that takes its state `mut` is not run while the state is in use, and one without a result has no way to say so. Such an event is lost. A `channel.sender` is only read, so all of them get through until the channel is full.";
     "unsaid", "remark/unsaid_field", "remark/nothing",
-        "A public function changes something that none of its clauses mentions, so callers cannot tell.";
+        "The `ensures` of a public function speak of a `mut` parameter, and the function changes a part of it that none of its clauses mentions. So what they say of the parameter is less than what happens to it.";
     "untested", "remark/untested_ensures", "remark/nothing",
         "`check` tries each contract on made-up inputs and changed bodies. This clause was never tried, or nothing made it false, so it may say less than it seems to.";
     "unused", "remark/unused_import", "explain/E0101",

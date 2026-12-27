@@ -300,7 +300,7 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Lists each part that a public function changes and no clause mentions.
+    /// Lists each part that a public function changes and no clause mentions, of a parameter that an `ensures` speaks of.
     fn unsaid(&mut self, f: &Func) {
         let fields = |p: &Place| Place { local: p.local, steps: p.steps.iter().take_while(|s| matches!(s, Step::Field(_))).copied().collect() };
         let mut said = Vec::new();
@@ -316,6 +316,11 @@ impl<'a> Walk<'a> {
                 }
             });
         }
+        // The parameters that an `ensures` speaks of: it claims to tell how the call leaves them.
+        let mut promised = Vec::new();
+        for c in f.all_ensures() {
+            c.walk(&mut |x| promised.extend(self.place(x).map(|p| p.local)));
+        }
         let mut told: Vec<Place> = Vec::new();
         for (p, at) in std::mem::take(&mut self.changed) {
             let p = fields(&p);
@@ -323,7 +328,8 @@ impl<'a> Walk<'a> {
             if matches!(self.locals[p.local].ty, Ty::Fn(_)) {
                 continue;
             }
-            if said.iter().chain(&told).any(|q| overlap(q, &p)) {
+            // Where no `ensures` speaks of the parameter, `mut` in the signature has said all there is to say.
+            if !promised.contains(&p.local) || said.iter().chain(&told).any(|q| overlap(q, &p)) {
                 continue;
             }
             let name = self.path_text(&p);
