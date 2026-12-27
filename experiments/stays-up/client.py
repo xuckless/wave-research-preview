@@ -45,9 +45,14 @@ def expect(what, found, right):
         raise Wrong(f"{what}: from byte {at}: {found[:1500]!r} ({len(found) if hasattr(found, '__len__') else ''}), and not {right[:1500]!r}")
 
 
+def soon(work):
+    """For one answer, or for something that is short. Who stays for long has no such limit around all of it."""
+    return asyncio.wait_for(work, PATIENCE)
+
+
 async def guarded(server, what, work):
     try:
-        await asyncio.wait_for(work, PATIENCE)
+        await work
     except Wrong as e:
         wrong(server, f"{what}: {e}")
     except Exception as e:
@@ -70,9 +75,9 @@ async def connection(server, tls=None, small=False):
         if small:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
         try:
-            await asyncio.get_running_loop().sock_connect(sock, ("127.0.0.1", at["port"]))
-            r, w = await asyncio.open_connection(sock=sock, ssl=TLS if use_tls else None, server_hostname="localhost" if use_tls else None,
-                                                 limit=4096 if small else 1 << 16)
+            await soon(asyncio.get_running_loop().sock_connect(sock, ("127.0.0.1", at["port"])))
+            r, w = await soon(asyncio.open_connection(sock=sock, ssl=TLS if use_tls else None,
+                                                      server_hostname="localhost" if use_tls else None, limit=4096 if small else 1 << 16))
         except BaseException:
             sock.close()
             raise
@@ -180,7 +185,7 @@ async def long_http(server, rng, pace):
                 ask, right = site_ask(server, rng, False)
                 w.write(ask)
                 try:
-                    found = await r.readexactly(len(right))
+                    found = await soon(r.readexactly(len(right)))
                 except asyncio.IncompleteReadError as e:
                     found = e.partial
                 except ConnectionError:
@@ -396,7 +401,7 @@ async def closes(r, w, code):
 @contextlib.asynccontextmanager
 async def socket_of(server, path, small=False):
     async with connection(server, small=small) as (r, w):
-        await upgrade(r, w, path)
+        await soon(upgrade(r, w, path))
         yield r, w
 
 
@@ -480,9 +485,9 @@ async def long_echo(server, rng, pace, rest=0):
                             a, b = await asyncio.wait_for(r.readexactly(2), 1)
                             expect("a ping of one who rests", a, 0x89)
                             w.write(frame(await r.readexactly(b & 127), 10))
-                await echoes(r, w, rng)
+                await soon(echoes(r, w, rng))
             w.write(frame(struct.pack(">H", 1000), 8))
-            await closes(r, w, 1000)
+            await soon(closes(r, w, 1000))
 
 
 async def echo_trap(server, rng):
@@ -600,7 +605,7 @@ class Room:
                 listening = asyncio.create_task(self.listens(m, r, w))
                 try:
                     async with lock:
-                        await self.says(m, w)
+                        await soon(self.says(m, w))
                         self.settled.add(m)
                     yield m, w, listening
                 finally:
@@ -618,7 +623,7 @@ async def stays(room, rng, pace):
             for _ in range(rng.randrange(50, 600)):
                 await pace()
                 async with room.one:
-                    await room.says(m, w, rng.choice([5, 50, 500]))
+                    await soon(room.says(m, w, rng.choice([5, 50, 500])))
 
 
 async def visits(room, rng, pace):
@@ -724,7 +729,7 @@ async def odd(server, table, rng):
         if len(running) < 4:
             _, work, *args = rng.choices(table, weights)[0]
             tried[f"{server} {work.__name__}"] += 1
-            task = asyncio.create_task(guarded(server, work.__name__, work(*args)))
+            task = asyncio.create_task(guarded(server, work.__name__, soon(work(*args))))
             running.add(task)
             task.add_done_callback(running.discard)
 
@@ -738,7 +743,7 @@ def traffic(server, room):
         def each(dice):
             async def once():
                 await pace()
-                await work(server, dice)
+                await soon(work(server, dice))
             return forever(server, work.__name__, once, 0)
         return [each(rng(f"short {i}")) for i in range(many)]
 
