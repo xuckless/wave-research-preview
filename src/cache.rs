@@ -1,6 +1,7 @@
 //! Object files that Clang made before. They are in one folder per user, under a name that says everything they depend on, so
 //! one is never out of date, only unused.
 
+use crate::paths;
 use crate::crew;
 use crate::place;
 use crate::sha256::sha256;
@@ -85,7 +86,7 @@ fn object(dir: &str, unit: &Unit, results: Option<&Path>) -> Result<(String, Opt
         return Ok((path, None));
     }
     // Clang may run in another folder.
-    let made = Path::new(dir).canonicalize()?.join(&unit.name);
+    let made = paths::canonical(Path::new(dir))?.join(&unit.name);
     let (out, headers) = (made.with_added_extension("o"), made.with_added_extension("d"));
     let (folder, rule) = match &unit.from {
         From::Wave(_) => (Path::new(dir), vec!["-MD".as_ref(), "-MT".as_ref(), OBJECT.as_ref(), "-MF".as_ref(), headers.as_os_str()]),

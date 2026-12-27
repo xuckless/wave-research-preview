@@ -1,6 +1,7 @@
 //! The files of C and of assembly that `wave.toml` lists: compiled by the Clang that compiles the program, and looked at before they are linked.
 
 use crate::CLANG;
+use crate::paths;
 use crate::cache::{self, From, Unit};
 use crate::crew;
 use crate::library;
@@ -105,7 +106,7 @@ pub fn all(c: &[&C], dir: &str, flags: &[&str], checks: &[&str]) -> std::io::Res
 /// Compiles all sources into one object called `end`, or takes that of an earlier build. What sanitizers put into an object runs
 /// early too, so only one without them is `searched`.
 fn compile(c: &C, dir: &str, flags: &[&str], end: &str, searched: bool) -> std::io::Result<Result<Made, Refused>> {
-    let dir = Path::new(dir).canonicalize()?.display().to_string();
+    let dir = paths::canonical(Path::new(dir))?.display().to_string();
     let own = |language: &'static str| CLANG.iter().filter(|a| !["-", "-lm"].contains(a)).map(move |a| if *a == "c" { language } else { a }).chain(flags.iter().copied()).chain(FINDS.iter().copied()).chain([STACK]);
     let kinds: Vec<_> = c.sources.iter().map(|s| KINDS.iter().find(|k| s.0.ends_with(k.0)).expect("settings take no other")).collect();
     let mut used = kinds.clone();
@@ -191,7 +192,7 @@ pub fn outside<'a>(folder: &Path, made_of: &str, entered: impl Iterator<Item = &
     let files = made_of.split_once(": ")?.1.replace("\\\n", " ").replace("\\ ", "\0");
     let entered = entered.filter(|f| !f.starts_with(['/', '<'])).map(String::from);
     let mut files = files.split_whitespace().map(|f| f.replace('\0', " ")).chain(entered);
-    files.find(|f| !f.ends_with(SDK) && !folder.join(f).canonicalize().is_ok_and(|f| f.starts_with(folder)))
+    files.find(|f| !f.ends_with(SDK) && !paths::canonical(&folder.join(f)).is_ok_and(|f| f.starts_with(folder)))
 }
 
 /// How the linkers of Apple, GNU and LLVM say that they miss a name, which stands between the two.

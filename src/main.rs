@@ -38,6 +38,7 @@ mod package;
 mod parse;
 mod place;
 mod project;
+mod paths;
 mod promise;
 mod publish;
 mod reach;
@@ -259,7 +260,7 @@ fn told_all(faults: Vec<Fault>) -> ExitCode {
 fn each_program(project: &Project, mut one: impl FnMut(&str) -> Vec<std::path::PathBuf>) -> Result<(), Fault> {
     let mut read = HashSet::new();
     for path in project.programs().map_err(|(path, e)| Fault::io(&path, e))? {
-        if !path.canonicalize().is_ok_and(|p| read.contains(&p)) {
+        if !paths::canonical(&path).is_ok_and(|p| read.contains(&p)) {
             read.extend(one(&path.display().to_string()));
         }
     }
@@ -378,7 +379,7 @@ impl Look {
 
     /// The files of the package that it is made of.
     fn files(&self) -> Vec<std::path::PathBuf> {
-        self.source.parts.iter().filter(|p| p.package == 0).filter_map(|p| std::path::Path::new(&p.path).canonicalize().ok()).collect()
+        self.source.parts.iter().filter(|p| p.package == 0).filter_map(|p| paths::canonical(std::path::Path::new(&p.path)).ok()).collect()
     }
 }
 

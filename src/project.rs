@@ -1,5 +1,6 @@
 //! The packages that a program is made of: its own first, and then every one that it uses, itself or through another.
 
+use crate::paths;
 use crate::ast::Span;
 use crate::diag::Diag;
 use crate::git::Address;
@@ -395,7 +396,7 @@ impl Project {
 
 /// A folder as the system calls it. That without a name is the one that `wave` was started in.
 pub fn real(folder: &Path) -> Option<PathBuf> {
-    if folder.as_os_str().is_empty() { Path::new(".") } else { folder }.canonicalize().ok()
+    paths::canonical(if folder.as_os_str().is_empty() { Path::new(".") } else { folder }).ok()
 }
 
 /// The files of Wave below `folder`, without those of other packages, of what was built, and of hidden folders.

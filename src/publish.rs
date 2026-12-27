@@ -1,5 +1,6 @@
 //! For whoever makes a package: what it promises, and its next version.
 
+use crate::paths;
 use crate::deps::{Not, Own, solve};
 use crate::git::{self, Address};
 use crate::json::{Json, map, text};
@@ -67,7 +68,7 @@ pub fn accept() -> Result<String, Not> {
 pub fn publish(accepted: bool) -> Result<String, Not> {
     let own = Own::here()?;
     let (repository, commit, files) = git::committed(&own.folder)?;
-    let here = Address::read(&repository.canonicalize().map_err(|e| e.to_string())?.to_string_lossy())?;
+    let here = Address::read(&paths::canonical(&repository).map_err(|e| e.to_string())?.to_string_lossy())?;
     // What others get is not what lies here: a `path` beside an address does not count for them.
     let project = |files: (String, std::path::PathBuf)| -> Result<Project, Not> {
         let root = || -> Result<Found, Not> { Ok(Found::new(files.1.clone(), Manifest::beside(&files.1)?.ok_or(format!("the commit has no `{FILE}`"))?, Came::Fetched(here.clone()))) };

@@ -5,6 +5,7 @@
 use crate::cache;
 use crate::crew;
 use crate::native::Traits;
+use crate::paths;
 use crate::sha256::sha256;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
@@ -76,7 +77,7 @@ impl Asked<'_> {
                     return Some(line.into());
                 }
                 let own = Path::new(path).is_relative();
-                let inside = !own || self.folder.join(path).canonicalize().is_ok_and(|f| f.starts_with(self.folder));
+                let inside = !own || paths::canonical(&self.folder.join(path)).is_ok_and(|f| f.starts_with(self.folder));
                 let bytes = std::fs::read(self.folder.join(path)).ok()?;
                 return (inside && sha256(&bytes) == sum).then(|| format!("{is} {rest}"));
             }
@@ -135,13 +136,13 @@ impl Asked<'_> {
             for name in names.included.iter().map(String::as_str).chain(computed) {
                 let folders = searched.iter().map(|s| s.at(name)).chain([Some(joined(beside, name))]);
                 for path in folders.flatten() {
-                    let there = places.entry(path.clone()).or_insert_with(|| self.folder.join(&path).canonicalize().ok().filter(|p| p.is_file()));
+                    let there = places.entry(path.clone()).or_insert_with(|| paths::canonical(&self.folder.join(&path)).ok().filter(|p| p.is_file()));
                     finds.entry(file).or_default().extend(there.clone());
                 }
             }
         }
         // What Clang found has to be among them, or the names were not understood.
-        let known = |(from, to): &Edge| self.folder.join(to).canonicalize().is_ok_and(|to| finds.get(from.as_str()).is_some_and(|all| all.contains(&to)));
+        let known = |(from, to): &Edge| paths::canonical(&self.folder.join(to)).is_ok_and(|to| finds.get(from.as_str()).is_some_and(|all| all.contains(&to)));
         let plain = places.keys().map(String::as_str).chain(files.iter().copied()).all(|p| !p.contains(['\n', '\\']));
         (plain && edges.iter().all(known)).then(|| {
             let read = read.into_iter().map(|(line, _)| line);

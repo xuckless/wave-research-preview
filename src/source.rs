@@ -6,6 +6,7 @@ use crate::diag::{Class, Diag, Edit, applied};
 use crate::lex::Token;
 use crate::package::file_of;
 use crate::parse::parse_all;
+use crate::paths;
 use crate::project::Project;
 use crate::settings::{C, Refused};
 use crate::types::{library_modules, written};
@@ -82,7 +83,7 @@ impl Source {
     /// Reads and parses `path` and every file it reaches, each once. What `known` holds is not read again.
     pub fn load(path: &str, known: &Texts, project: Arc<Project>) -> Source {
         let mut l = Loader { source: Source { project, ..Source::default() }, known, found: HashMap::new(), open: Vec::new() };
-        l.found.extend(std::path::Path::new(path).canonicalize().ok().map(|real| (real, String::new())));
+        l.found.extend(paths::canonical(std::path::Path::new(path)).ok().map(|real| (real, String::new())));
         let name = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or(path);
         l.add(String::new(), name.into(), path.into(), &known[""], 0);
         l.source
@@ -163,9 +164,9 @@ impl Source {
             return package.own(&part.module).into();
         }
         let file = std::path::Path::new(&part.path);
-        let real = file.canonicalize().ok();
+        let real = paths::canonical(file).ok();
         let inside = real.iter().zip(&package.real).find_map(|(file, folder)| file.strip_prefix(folder).ok());
-        inside.unwrap_or(file).with_extension("").to_string_lossy().replace('/', ".")
+        paths::slashed(&inside.unwrap_or(file).with_extension("").to_string_lossy()).replace('/', ".")
     }
 
     /// Whether `at` is in the package of the program, which alone is changed and tested here.
@@ -218,6 +219,8 @@ impl Source {
 
 impl Loader<'_> {
     fn add(&mut self, module: String, name: String, path: String, text: &str, package: usize) {
+        // Messages show it, and it is the same file.
+        let path = paths::slashed(&path);
         let start = if self.source.parts.is_empty() { 0 } else { self.source.text.len() + 1 };
         if start > 0 {
             self.source.text.push('\n');
@@ -279,7 +282,7 @@ impl Loader<'_> {
         let (wanted, module) = (file_of(&own), home.module(&own));
         let (module, folder) = (module.as_str(), home.real.clone());
         let file = home.folder.join(&wanted);
-        let path = file.display().to_string();
+        let path = paths::slashed(&file.display().to_string());
         let there = self.known.contains_key(module) || file.is_file();
         if library_modules().any(|m| m == short(&own)) {
             let mut d = Diag::new("E0902", at, format!("`{path}` has the name of the library's module `{}`", short(&own)));
@@ -310,13 +313,13 @@ impl Loader<'_> {
             return Err(d);
         }
         // A text that was given may have no file yet.
-        let real = file.canonicalize().unwrap_or_else(|_| file.clone());
+        let real = paths::canonical(&file).unwrap_or_else(|_| file.clone());
         let bad = |why: String| Err(Diag::new("E0903", at, why));
         if let Some(folder) = folder.as_ref().filter(|_| real != file) {
             let Ok(inside) = real.strip_prefix(folder) else {
                 return bad(format!("`{path}` is a link that leads out of the folder of the program"));
             };
-            let inside = inside.to_string_lossy();
+            let inside = paths::slashed(&inside.to_string_lossy());
             if inside != wanted && inside.eq_ignore_ascii_case(&wanted) {
                 return bad(format!("the file is called `{inside}`, and not every system finds it by another spelling"));
             }
