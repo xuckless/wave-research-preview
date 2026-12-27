@@ -713,13 +713,6 @@ static INLINE inline int64_t wave_text_len(int64_t len) {
   __builtin_assume(len >= 0);
   return len;
 }
-/// In a block whose condition shows, by `under` in emit.rs, that `n` lies from 0 to below `end`. A tested build looks.
-static inline void wave_under(int64_t n, int64_t end, wave_at at) {
-#ifdef WAVE_CHECKED
-  if (n < 0 || n >= end) wave_trap(at, "a mistake in `wave`: this number was taken to be below the one it is compared with");
-#endif
-  __builtin_assume((uint64_t)n < (uint64_t)end);
-}
 static inline void index_wide(big i, int64_t len, wave_at at) { if (UNLIKELY(i < 0 || i >= len)) trap_index("index ", i, "a length", len, at); }
 static inline void id_in(uint32_t i, int64_t len, wave_at at) { if (UNLIKELY(i >= len)) trap_index("id ", i, "a store", len, at); }
 /// `n` is `b - a`. Where the program says `a..a + 8`, that it is not below zero needs no look.

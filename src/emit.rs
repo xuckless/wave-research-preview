@@ -1842,14 +1842,6 @@ impl<'a> Emit<'a> {
                         cx.line(format!("go = {c};"));
                     });
                     cx.line("if (!go) break;".into());
-                    for (i, limit) in under(cond, &cx.naturals) {
-                        let ((), said) = cx.nested(|cx| cx.scoped(Kind::Statement, |cx| {
-                            let most = cx.value(limit, &Ty::named("i64"), How::Lend(false));
-                            let (local, at) = (cx.local(i), cx.at(cond.at));
-                            cx.line(format!("wave_under({local}, {most}, {at});"));
-                        }));
-                        cx.line(said);
-                    }
                     cx.round(body, LOOP);
                 });
                 let quick = self.quick_while(cond, body);
@@ -2032,49 +2024,6 @@ fn asks_natural(clause: &Ex, i: usize) -> bool {
         ExKind::Binary(BinOp::Ge | BinOp::Gt, a, b) => is_it(a) && zero(b),
         _ => false,
     }
-}
-
-/// The locals that a true condition shows to be below what is on its right, and that. `2 * i + 1 < len(v)` shows it for `i`:
-/// of numbers that are not below zero, neither a sum nor a product with at least one is less than `i`, and one that does
-/// not fit has trapped. The condition calls nothing but `len`, so all is still as it was when the block begins.
-fn under<'a>(condition: &'a Ex, naturals: &HashSet<usize>) -> Vec<(usize, &'a Ex)> {
-    fn holds_up(e: &Ex, naturals: &HashSet<usize>, out: &mut Vec<usize>) {
-        match &e.kind {
-            ExKind::Local(i) if naturals.contains(i) => out.push(*i),
-            ExKind::Binary(BinOp::Add, a, b) if natural(a, naturals) && natural(b, naturals) => [a, b].into_iter().for_each(|e| holds_up(e, naturals, out)),
-            ExKind::Binary(BinOp::Mul, a, b) => match (&a.kind, &b.kind) {
-                (ExKind::Int(1..), _) => holds_up(b, naturals, out),
-                (_, ExKind::Int(1..)) => holds_up(a, naturals, out),
-                _ => {}
-            },
-            _ => {}
-        }
-    }
-    fn parts<'a>(e: &'a Ex, naturals: &HashSet<usize>, out: &mut Vec<(usize, &'a Ex)>) {
-        let (less, more) = match &e.kind {
-            ExKind::Binary(BinOp::And, a, b) => return [a, b].into_iter().for_each(|e| parts(e, naturals, out)),
-            ExKind::Binary(BinOp::Lt, a, b) => (a, b),
-            ExKind::Binary(BinOp::Gt, a, b) => (b, a),
-            _ => return,
-        };
-        let mut found = vec![];
-        holds_up(less, naturals, &mut found);
-        // Clang knows the comparison itself.
-        if !matches!(less.kind, ExKind::Local(_)) && less.ty.is("i64") && matches!(more.kind, ExKind::Local(_) | ExKind::Int(_) | ExKind::Call { .. }) {
-            out.extend(found.into_iter().map(|i| (i, &**more)));
-        }
-    }
-    let mut quiet = true;
-    condition.walk(&mut |e| quiet &= match &e.kind {
-        ExKind::Call { callee: Callee::Fn(module, name, _), .. } => name == "len" && library::row(module, name, None, false).is_some(),
-        ExKind::Int(_) | ExKind::Bool(_) | ExKind::Local(_) | ExKind::Field(..) | ExKind::Binary(..) | ExKind::Not(_) => true,
-        _ => false,
-    });
-    let mut out = vec![];
-    if quiet {
-        parts(condition, naturals, &mut out);
-    }
-    out
 }
 
 /// The locals of a function that are never below zero. An index that is one needs no check after `i < len(v)`.
