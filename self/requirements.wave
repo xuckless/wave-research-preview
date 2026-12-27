@@ -104,7 +104,8 @@ pub fn own_failing(c: mut context.cx, sig: world.sig) -> vec[kinds.ty_id] needs 
 }
 
 pub fn covered(c: context.cx, needed: slice[string]) -> bool needs { alloc } {
-    let last = context.top(c)
+    // What the function declares, also from inside a closure or the body of a loop.
+    let last = 0
     for n in needed {
         var allowed = false
         for have in c.frames[last].needed { if convert.covers(have, n) { allowed = true } }
