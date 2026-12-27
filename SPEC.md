@@ -2868,6 +2868,8 @@ There is one language, built in order. Every version is the same language with m
 | **0.9** Itself | The compiler, rewritten in this language with contracts on every pass; `--prove`, to prove as many of them as it can | The compiler | It rebuilds itself byte for byte, and a list says which contracts are proved and which are only checked |
 | **1.0** Promise | A real name, and stability | Everything above | Nothing in Open can still change the language |
 
+**On Windows** `check`, `fmt`, `explain`, `context`, `facts`, `edit` and `run` work. `build`, `ci` and the commands of packages do not yet, nor does `run` of a program whose `main` needs `io.fs`, `io.net` or `io.proc` (`io` holds them), nor what `facts` asks Clang for: each is refused by name, with `E0001`.
+
 ### Rules for every version
 
 1. **Nothing is half there.** A feature of a later version is refused by name, with `E0001`.
