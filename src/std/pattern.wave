@@ -1189,7 +1189,7 @@ test "how large it may be" {
 fn why_not_within(p: str, most: i64) -> option[pattern_err] needs { alloc } { match catch new_within(p, max(most, 1)) { ok(_) => none, err(e) => some(move e) } }
 
 test "parts by name and by number" {
-    parts_hold() catch e { assert "{e}" == "" }
+    try parts_hold()
 }
 
 fn parts_hold() fails pattern_err needs { alloc } {

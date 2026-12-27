@@ -110,14 +110,14 @@ fn walked(folder: str) -> string fails folders_err needs { suspend, io.fs, alloc
 }
 
 test "a folder comes before what is in it, and names in order" {
-    for path in ["t/a/b/c", "t/a-b", "t/é", "t/a/gone", "t/a/skipped/d", "t//B"] { await make(path) catch _ { assert false } }
+    for path in ["t/a/b/c", "t/a-b", "t/é", "t/a/gone", "t/a/skipped/d", "t//B"] { try await make(path) }
     assert catch await walked("t") == ok("t/B t/a t/a/b t/a/b/c t/a/gone t/a/skipped t/a-b t/é ")
     assert catch await walked("t/a/") == ok("t/a/b t/a/b/c t/a/skipped ")
     assert catch await walked("t/none") == err(folders_err(path: "t/none", why: not_found))
 }
 
 test "a tree may be deep" {
-    await make(repeat("d/", 2000)) catch _ { assert false }
+    try await make(repeat("d/", 2000))
     let deep = await walked("d") catch _ { "" }
     assert len(collect(words(deep))) == 1999
 }

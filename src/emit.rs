@@ -1784,6 +1784,10 @@ impl<'a> Emit<'a> {
             }
             StKind::Yield(e) => self.lend(e),
             StKind::Assert(e) => self.demand(e, s.at, "this assertion is false"),
+            StKind::Failed(why) => {
+                let why = self.value(why, &Ty::named("string"), How::Own);
+                self.line(format!("wave_trap_text({}, {why});", self.at(s.at)));
+            }
             StKind::For { binds, seq, body, turns: None } => self.each(binds, seq, body),
             StKind::For { binds, seq, body, turns: Some(next) } => self.turns(binds, seq, body, next),
             StKind::Par { seq, item } => self.par(seq, item),
@@ -2065,7 +2069,7 @@ fn naturals(f: &Func, bare: bool) -> HashSet<usize> {
                 lent.push(seq);
             }
             StKind::Assign(_, e, _) | StKind::AwaitPar { seq: e, .. } => lent.push(e),
-            StKind::Destructure(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::While(..) | StKind::Yield(_) => {}
+            StKind::Destructure(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::Failed(_) | StKind::While(..) | StKind::Yield(_) => {}
         }
     }
     if !bare {
@@ -2179,7 +2183,7 @@ fn leaves(body: &Block) -> bool {
     body.stmts.iter().any(|s| match &s.kind {
         // A loop inside keeps its own breaks.
         StKind::For { seq: e, .. } | StKind::While(e, _) | StKind::Par { seq: e, .. } | StKind::AwaitPar { seq: e, .. } => within(e),
-        StKind::Let(_, e) | StKind::Destructure(_, e) | StKind::Do(e) | StKind::Discard(e) | StKind::Assert(e) | StKind::Yield(e) => within(e),
+        StKind::Let(_, e) | StKind::Destructure(_, e) | StKind::Do(e) | StKind::Discard(e) | StKind::Assert(e) | StKind::Failed(e) | StKind::Yield(e) => within(e),
         StKind::Assign(_, a, b) => within(a) || within(b),
         StKind::Defer { .. } => false,
     }) || body.value.as_deref().is_some_and(within)

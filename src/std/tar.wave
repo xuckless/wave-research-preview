@@ -749,7 +749,7 @@ const PLENTY: limits = limits(entries: 100, each: 1 << 20, all_together: 1 << 20
 test "what is written is read, however it is cut" {
     let long = "{repeat("folder/", 40)}é"
     var w = new_writer()
-    written(mut w, long) catch why { assert "{why}" == "" }
+    try written(mut w, long)
     let archive = take(mut w)
     let wanted = ["a regular 5 :hello", "b directory -7 :", "{long} regular 8589934592 :{repeat("x", 512)}", "b/l symlink 0 ../a:", "h hard_link 0 {long}:"]
     for size in [1, 511, 512, 1 << 20] { assert catch told(archive, size, PLENTY) == ok(copy wanted[0..5]) }
@@ -772,10 +772,10 @@ fn written(w: mut writer, long: str) fails tar_err needs { alloc } {
 test "a writer refuses what a reader would" {
     var w = new_writer()
     assert catch add(mut w, "../a", [], 0) == err(unsafe_name("../a"))
-    add(mut w, "a", [1], 0) catch why { assert "{why}" == "" }
+    try add(mut w, "a", [1], 0)
     assert catch add(mut w, "A/b", [], 0) == err(same_file("A/b"))
     let out = entry(name: "l", kind: symlink, size: 0, time: 0, mode: 0x1ff, link: "../x")
     assert catch begin(mut w, out) == err(unsafe_link("l", "../x"))
     // What was refused is not there.
-    add_folder(mut w, "l", 0) catch why { assert "{why}" == "" }
+    try add_folder(mut w, "l", 0)
 }

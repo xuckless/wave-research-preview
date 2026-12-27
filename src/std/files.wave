@@ -1,0 +1,81 @@
+// Whole files, for what fits into memory:
+//
+//     let text = try await files.read_text("settings.json")
+//     try await files.write_whole("settings.json", bytes(text))
+//
+// What is larger, or has no end, goes piece by piece through `fs`.
+import fs
+
+// The file has more bytes than this, or no end.
+pub type files_err = enum { too_large(i64) } derives eq, show
+
+// What a file may have where nobody said another number: 256 MiB.
+pub const MOST: i64 = 1 << 28
+
+pub fn read_text(path: str) -> string fails fs_err | files_err needs { suspend, io.fs.read, alloc } { try await read_text_up_to(path, MOST) }
+
+pub fn read_bytes(path: str) -> vec[u8] fails fs_err | files_err needs { suspend, io.fs.read, alloc } { try await read_bytes_up_to(path, MOST) }
+
+// Fails with `not_text` if it is no UTF-8.
+pub fn read_text_up_to(path: str, most: i64) -> string fails fs_err | files_err needs { suspend, io.fs.read, alloc }
+    requires most >= 0 and most < MAX
+{
+    let data = try await read_bytes_up_to(path, most)
+    match string.from_bytes(data) { some(text) => text, none => fail not_text }
+}
+
+// At most one byte more than `most` is read, whatever the file says about its size.
+pub fn read_bytes_up_to(path: str, most: i64) -> vec[u8] fails fs_err | files_err needs { suspend, io.fs.read, alloc }
+    requires most >= 0 and most < MAX
+{
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var data = try await fs.read(mut f, min(PIECE, most) + 1)
+    if len(data) > most { fail too_large(most) }
+    if len(data) <= PIECE { return data }
+    // Room for all of it at once, if the file says how much that is. It may be wrong, or grow meanwhile.
+    let size = await fs.size(path) catch _ { 0 }
+    var out = vec.with_room[u8](min(max(size, len(data)), most))
+    while len(data) > 0 {
+        append(mut out, data)
+        data = try await fs.read(mut f, min(PIECE, most - len(out)) + 1)
+        if len(out) + len(data) > most { fail too_large(most) }
+    }
+    out
+}
+
+const PIECE: i64 = 1 << 20
+
+const MAX: i64 = 0x7fff_ffff_ffff_ffff
+
+// Makes the file, or puts it in the place of the one that is there. Whoever opens `path` finds the old one or all of the new
+// one, never a half, and a failure leaves the old one. It is not known to be on the disk when the computer loses its power.
+pub fn write_whole(path: str, data: slice[u8]) fails fs_err needs { suspend, io.fs.write } {
+    var f = try await fs.create_temp(path)
+    errdefer await fs.discard(move f)
+    try await fs.write(mut f, data)
+    try await fs.persist(move f, path)
+}
+
+fn kept() fails fs_err | files_err needs { suspend, io.fs, alloc } {
+    try await write_whole("a", bytes("héllo"))
+    assert try await read_text("a") == "héllo" and try await read_bytes("a") == bytes("héllo")
+    // Six bytes, and not one less.
+    assert try await read_text_up_to("a", 6) == "héllo"
+    assert catch await read_text_up_to("a", 5) == err(too_large(5)) and catch await read_bytes_up_to("a", 0) == err(too_large(0))
+    try await write_whole("a", [])
+    assert try await read_text_up_to("a", 0) == ""
+    // In several pieces, and with the limit in each place where one ends.
+    for size in [PIECE, PIECE + 1, 2 * PIECE + 2, 3 * PIECE] {
+        let data = repeat("abc", size / 3 + 1)
+        try await write_whole("b", bytes(data)[0..size])
+        assert try await read_bytes_up_to("b", size) == bytes(data)[0..size] and catch await read_bytes_up_to("b", size - 1) == err(too_large(size - 1))
+    }
+    try await write_whole("a", [0xff])
+    assert catch await read_text("a") == err(not_text) and try await read_bytes("a") == [0xff]
+}
+
+test "a file is read and written whole, up to a limit" {
+    assert catch await kept() == ok({ })
+    assert catch await read_text("none") == err(not_found) and catch await write_whole("no/a", []) == err(not_found)
+}

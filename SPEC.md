@@ -515,7 +515,8 @@ There are three ways out of a function besides returning. A failure is expected 
 
 - `fails e` declares it, where `e` is a type or a union such as `fs_err | parse_err`. A generic type is in a union once: what may fail with `bad[i64]` and with `bad[string]` is refused where the two would meet. A type parameter `e` may stand for any error, so where `e | bad[i64]` is matched no pattern names `bad`, and `_` is there for `e`. So it is for a struct or a number in a union, since no pattern names one there.
 - Two errors of a union are equal only if their types are too. In an order, errors of different types go by the names of the types, and by the modules in front of them only where two have one name. So the order stays when a type moves to another file.
-- `main` and a `test` cannot fail, since nothing calls them that could handle it. So what may fail goes into a function that `fails`, and `main` handles that once: `await serve() catch e { term.print("{e}") }`.
+- A failure ends a `test`: `try f()` in one, or `fail x`, makes it a failed test, which shows the error and the line. An error without `show` is told by the name of its type. No `defer` runs then, as after an `assert`.
+- `main` cannot fail, since nothing calls it that could handle it. So what may fail goes into a function that `fails`, and `main` handles that once: `await serve() catch e { term.print("{e}") }`.
 - An `option` is no failure, and `try` does not open it. Where there is nothing to go on with, an arm leaves: `let at = match find(line, " ") { some(i) => i, none => continue }`, or `return`, `break` or `fail no_date`.
 - `fail x` ends the function with the failure `x`. It is the only way to start one.
 - `try f()` passes the error up. `f() catch e { … }` handles it. `let r = catch f()` stores a `result`.
@@ -1027,7 +1028,7 @@ The tool speaks JSON. It answers one question per call, names code by definition
 
 | Class | Examples | Who applies it |
 |---|---|---|
-| `mechanical` | Formatting, unused imports of the library, a missing `from` with one candidate, a missing `,` at the end of a line, `await` where the signature has `suspend`, a `try` that is not needed, a needless `move`, the name of an only field, the `catch` that a `match` with `ok` and `err` needs, `mut` or `move` in front of a parameter | `check --fix` |
+| `mechanical` | Formatting, unused imports of the library, a missing `from` with one candidate, a missing `,` at the end of a line, `await` where the signature has `suspend`, a `try` that is not needed, a needless `move`, the name of an only field, the `catch` that a `match` with `ok` and `err` needs, `mut` or `move` in front of a parameter, a shorter form that says the same (`longer`) | `check --fix` |
 | `semantic` | `try`, `mut`, `move`, `copy`, `audit` | Suggested; the author chooses |
 | `authority` | An effect on a public function, any effect above the package's ceiling, ffi, and every change to the manifest, grants or lockfile | Refused with `E0550` and the call path; needs `accept` |
 
@@ -1914,6 +1915,8 @@ fn head_of(repository: str) -> string fails proc_err needs { suspend, io.proc, a
 
 - Whoever opens `path` finds the file that was there before or all of the new one, never a half. When `persist` fails, the old one stays and nothing is left of the new one.
 - It is written beside its target, in a file of its own whose name begins with `.wave-`, and then renamed. A program that is killed in the middle leaves that file, and no other program uses it again. It is safe to remove once its program is gone.
+- **Who may read it.** While it is written, its owner alone may. Then it gets the rights of the file whose place it takes, so a secret stays one, and where there was none, those that any new file of the program gets. Whoever runs the program with the right to do so also keeps the owner and the group. Otherwise the new file belongs to whoever writes it, and if that changes the owner or the group, the group and all others may do only what both could before. The bits that let a program run as somebody else are not taken over, nor are lists of rights that go beyond owner, group and others.
+- **A link** at `path` stays, and the file it leads to is replaced, as when one writes through it, also if that file is not there yet. A new file is made beside that one, so this needs the right to write in its folder.
 - This protects from a program that ends, not from a computer that loses its power: `persist` does not wait until the disk has everything.
 
 - `open_append(path)` opens a file to write behind its end, or makes one that is empty. That is a `fs.appended`, and `write` and `close` take it as they take the others. Each `write` goes to the end as it is by then, so programs that write into one log do not write over each other. When one fails, a part of it may be there. Nobody waits for the disk here either.
@@ -2053,6 +2056,7 @@ pub fn main() needs { alloc, io.term } {
 | `tar` | Archives in parts: a `reader` with limits and `give`, `next`, `current` and `data`; a `writer` with `add`, `add_folder`, or `begin` and `write`, and `finish`, see Tar below | Grows with the length. A reader keeps the part it was given and the names, and never room for a size it was only told |
 | `paths` | Paths as text: `join`, `name`, `folder`, `ending`, `clean`, `relative`, `is_within`, `stays_below` for a name that came from elsewhere, and `matches` for a pattern with `*`, `?`, `[a-f]` and `**`. A disk is not looked at, see Paths below | Grows with the length; `matches` at worst with the lengths of both multiplied |
 | `url` | Addresses of RFC 3986: `read`, or `read_with_user`; `scheme`, `user`, `host`, `port`, `authority`, `address` for `net.connect`, `path`, `query`, `fragment`, `target`, `segments` and `pairs` decoded, `same_origin`; `join` for one that is relative; `with_path`, `with_pairs`, `without_fragment`; `encode`, `decode`, `read_pairs`, `write_pairs`. See Addresses below | Grows with the length |
+| `files` | Whole files: `read_text` and `read_bytes` with up to 256 MiB, `read_text_up_to` and `read_bytes_up_to` with a limit of one's own, and `write_whole`, see Whole files below | Grows with the length. For a moment it may take twice the size of the file |
 | `folders` | `new_walk`, `next` and `skip` go through all that lies below a folder, and `make` makes a folder with those around it, see Folders and what is in them below | A walk keeps the names beside the way to where it is, not the whole tree |
 | `dates` | Days, with `new_day`, `parts`, `weekday`, `days_in`, `days_between`, `add_days` and `add_months`; times of day, with `new_time` and `parts_of_time`; `utc`, `moment_at` and `moment_of` between them and a `clock.moment`; `rfc3339`, `rfc3339_at`, `read_rfc3339`, `http_date` and `read_http_date`; zones, with `load_zone`, `read_zone`, `in_zone`, `short_name`, `moments` and `only`, see Dates below | A day is one number. To ask a zone takes a search in its list of changes |
 | `pattern` | Regular expressions: `new` and `new_within` make a `pattern`; `is_in`, `find`, `all_in` and `replaced` use it on a text; `part_of`, `place_of` and `count_parts` are for the parts of a match, and `quoted` makes a pattern of any text. See Patterns below | At most the text times the pattern, for one search |
@@ -2165,6 +2169,21 @@ fn dial(link: str) -> net.conn fails url_err | net_err needs { suspend, io.net.c
 - **Names of files** have gone through `mime.safe_name`: folders and drives in front are taken off, of `/` and of `\`, each sign that nobody would see is a `_`, and `..` is no name at all. What is left is the name of a file below any folder. It may still be there already, or be one that a system keeps for itself, so whoever writes to a disk does best with names of its own.
 - **Refused** is what two readers would understand in two ways: a name or a type said twice, blanks around a `=`, a line without a carriage return, text in front of the first boundary or behind the last, and a boundary whose line goes on. `filename*`, with letters in UTF-8, goes before `filename`, as in Go.
 - **Writing a form.** `new_writer` with a boundary that nobody can guess, `add` for a field, `add_file`, or `begin_file` and `write` for what is too long to be kept, `finish` and `take`. `content_type(w)` is what the request says. A control sign in a name is refused, and so is a file whose name `safe_name` would change. `new_writer_by(boundary)` gives the same bytes each time.
+
+**Whole files.** `files` is written with `fs`, for what fits into memory.
+
+```lang
+import files
+
+fn renamed(path: str, from: str, to: str) fails fs_err | files_err needs { suspend, io.fs, alloc } {
+    let text = try await files.read_text(path)
+    try await files.write_whole(path, bytes(replace_all(text, from, to)))
+}
+```
+
+- **A limit is always there,** since a path may lead to a file of a stranger, or to one without an end such as `/dev/zero`. What has more than `files.MOST` bytes, 256 MiB, fails with `too_large`, which names the limit. `read_text_up_to(path, most)` and `read_bytes_up_to` take another. Never more than one byte past it is read, whatever the file says about its size.
+- `read_text` fails with `not_text` for what is no UTF-8.
+- `write_whole(path, data)` makes a file or takes the place of the one that is there, by `create_temp` and `persist`, so what stands under Writing a file goes for it too. Whoever opens `path` finds the old one or all of the new one. Who may read it stays as it was, and a link stays a link.
 
 **Folders and what is in them.** `folders` is written with `fs`, and holds the same in a `test`.
 
@@ -2868,6 +2887,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `x == y` and `x < y` on errors of two types that look alike, such as two ids or two structs | Interpreted they could be equal, or stopped the interpreter, and compiled they were not | They differ, and go by the names of their types |
 | An `errdefer` that takes a value which was moved before it | The value was freed twice | `E0214` |
 | An `invariant` about a `pub` field | A caller broke it, and nobody noticed before the next public function | `E0608` |
+| `fs.persist` in the place of a file that its owner alone may read | The new file was readable for everyone, with the secret in it | It takes over the rights of the old one, and is its owner's alone while it is written |
 | The same `import` twice | Nothing. It is listed because it was accepted | `E0902` |
 | `row(v)[clear_all(mut v)]`, where a call lends what an index is taken of, and the index changes what it comes from | Memory was used after it was freed | `E0312` |
 | `while used(move x) { }` | The value was moved, and freed, once for each round | `E0208` |

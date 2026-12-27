@@ -92,6 +92,8 @@ pub enum StKind {
     Discard(Ex),
     Defer { on_error: bool, stmt: Box<St> },
     Assert(Ex),
+    /// Ends a `test` that failed, and says why.
+    Failed(Ex),
     /// With `turns` it shares a counter with other loops over the same, and does only the items whose number it draws.
     For { binds: Vec<usize>, seq: Ex, body: Block, turns: Option<Ex> },
     While(Ex, Block),
@@ -561,7 +563,7 @@ impl St {
 
     fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
         match &self.kind {
-            StKind::Let(_, e) | StKind::Destructure(_, e) | StKind::Do(e) | StKind::Discard(e) | StKind::Assert(e) | StKind::Yield(e) => out.push(e),
+            StKind::Let(_, e) | StKind::Destructure(_, e) | StKind::Do(e) | StKind::Discard(e) | StKind::Assert(e) | StKind::Failed(e) | StKind::Yield(e) => out.push(e),
             StKind::Assign(_, a, b) => out.extend([a, b]),
             StKind::Defer { stmt, .. } => stmt.parts(out),
             StKind::For { seq: e, body, turns, .. } => {

@@ -635,7 +635,7 @@ test "no more comes out than was allowed" {
     add(mut z, "one", bytes(repeat("x", 100)), packed, EARLIEST)
     add_folder(mut z, "two", EARLIEST)
     add(mut z, "two/three", bytes(repeat("y", 50)), stored, EARLIEST)
-    finish(mut z) catch e { assert "{e}" == "" }
+    try finish(mut z)
     let data = take(mut z)
     let entries = list(data, limits(entries: 3, each: 100, all_together: 150)) catch _ { vec.new() }
     assert len(entries) == 3 and entries[1].name == "two/" and entries[1].kind == directory and entries[2].time == EARLIEST
@@ -671,7 +671,7 @@ test "what does not fit in four bytes is written in eight, and read again" {
     clear(mut out)
     write_head(mut out, here)
     here.data = len(out)
-    compare_heads(out, here) catch why { assert "{why}" == "" }
+    try compare_heads(out, here)
     here.size += 1
     assert catch compare_heads(out, here) == err(broken(22, heads_differ))
     clear(mut out)

@@ -1283,7 +1283,7 @@ test "who never reads is sent away, also while it waits to be told to go on" {
 }
 
 test "a server that is asked to end closes the listener and waits for who has begun" {
-    let l = await net.listen("127.0.0.1:80") catch _ { return }
+    let l = try await net.listen("127.0.0.1:80")
     proc.pretend_asked(sec(1), stop)
     let start = clock.now()
     var first = ""

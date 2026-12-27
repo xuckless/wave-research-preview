@@ -80,7 +80,7 @@ fn errors_show_the_line_and_its_repair() {
         ("option_else", &["    fix: what an `option` holds is taken out by `match f() { some(x) => x, none => return none }`, or whatever leaves instead; `try f()` passes on a failure"]),
         ("while_let", &["    fix: a value is taken apart by `match x { some(y) => …, none => … }`, and in a `while true` an arm may `break`"]),
         ("capture_part_moved", &["    fix: a closure takes whole variables; take `ch` apart first, by its type: `let channel(tx, rx) = move ch` for a channel"]),
-        ("main_passes_failure", &["    fix: `main` and a `test` cannot fail: handle it with `catch e { … }`, once for all if they are in a function that `fails`"]),
+        ("main_passes_failure", &["    fix: `main` cannot fail: handle it with `catch e { … }`, once for all if they are in a function that `fails`"]),
         ("send_unmarked", &["    >         spawn(n, fn[move tx] { try await send(tx, 1) })"]),
         ("field_unnamed", &["    > fn f() -> p needs {} { p(x: 1) }"]),
         ("syntax_missing_needs", &["    > fn f() needs {} { }"]),
@@ -1564,6 +1564,41 @@ fn real_directories_are_read_alike() {
     report(wrong);
 }
 
+/// A file that takes the place of another one lets in nobody who was kept out, and a link still leads where it led.
+#[test]
+fn a_file_is_replaced_as_it_was() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let built = build(&wave("tests/run/replaced"), "replaced", &[]).unwrap();
+    all_of(&["run", "built"], |way| {
+        let root = std::env::temp_dir().join(format!("wave-replaced-{}-{way}", std::process::id()));
+        let mode = |name: &str| std::fs::metadata(root.join(name)).unwrap().permissions().mode() & 0o7777;
+        std::fs::create_dir_all(root.join("inner")).unwrap();
+        std::fs::write(root.join("any"), "").unwrap();
+        for (name, mode) in [("secret", 0o600), ("inner/read", 0o440), ("all", 0o666), ("suid", 0o4755)] {
+            std::fs::write(root.join(name), "old").unwrap();
+            std::fs::set_permissions(root.join(name), PermissionsExt::from_mode(mode)).unwrap();
+        }
+        for (name, to) in [("linked", "twice"), ("twice", "inner/read"), ("ahead", "inner/made"), ("round", "round"), ("folder", "inner")] {
+            symlink(to, root.join(name)).unwrap();
+        }
+        let mut command = Command::new(if *way == "run" { env!("CARGO_BIN_EXE_wave").as_ref() } else { built.as_os_str() });
+        if *way == "run" {
+            command.arg("run").arg(wave("tests/run/replaced"));
+        }
+        let names = ["secret", "all", "suid", "linked", "ahead", "new", "round", "folder"];
+        let (_, said) = output(command.args(names.map(|name| root.join(name))));
+        let loops = if cfg!(target_os = "macos") { 62 } else { 40 };
+        let modes = ["secret", "all", "suid", "inner/read", "inner/made", "new"].map(mode);
+        let wanted = [0o600, 0o666, 0o755, 0o440, mode("any"), mode("any")];
+        let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+        let ok = modes == wanted && said == format!("io_failed({loops})\nis_a_directory\n") && read("inner/read") == "new" && read("inner/made") == "new"
+            && root.join("twice").is_symlink() && root.join("linked").is_symlink()
+            && std::fs::read_dir(&root).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".wave-"));
+        std::fs::remove_dir_all(&root).unwrap();
+        (!ok).then(|| format!("{way}: {modes:?} {said}"))
+    });
+}
+
 /// `examples/search.wave` in a folder with much that a search may stumble over, and few files that it may have open.
 #[test]
 fn a_search_leaves_nothing_out_silently() {
@@ -1722,7 +1757,7 @@ fn a_program_goes_on_while_nobody_types() {
 }
 
 /// What `tests/run/paths.wave` says of links, which a test has none of: `folder` leads to `d`, `file` to `d/x`, and `lost` to
-/// nothing. What is behind a link stays, also where a slash at the end would make a system follow it.
+/// nothing. What is behind a link stays, also where a slash at the end would make a system follow it. Only `save` writes through one.
 const LINKED: &[(&[&str], &str)] = &[
     (&["remove", "folder", ""], "done"),
     (&["remove", "lost", ""], "done"),
@@ -1739,7 +1774,7 @@ const LINKED: &[(&[&str], &str)] = &[
     (&["build", "folder/new/a", ""], "done"),
     (&["build", "lost", ""], "exists"),
     (&["build", "lost/new", ""], "exists"),
-    (&["save", "folder", ""], "done"),
+    (&["save", "folder", ""], "is_a_directory"),
     (&["save", "folder/new", ""], "done"),
     (&["append", "file", ""], "done"),
     (&["append", "folder", ""], "is_a_directory"),

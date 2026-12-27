@@ -44,7 +44,7 @@ fn listed(path: str) -> string needs { suspend, io.fs.read, alloc } {
 test "names are sorted by their bytes and come once" {
     await folders(["a", "a/b", "ab"])
     for path in ["a/z", "a/b/1", "a/b/2", "a/é", "a/B", "a/b c", "ab/no", "a/z"] {
-        await save(path) catch e { assert false }
+        try await save(path)
     }
     assert await listed("a") == "B:regular b:directory b c:regular z:regular é:regular "
     assert await listed("a/") == await listed("a")
@@ -53,7 +53,7 @@ test "names are sorted by their bytes and come once" {
 
 test "what is no directory fails" {
     await folders(["a"])
-    await save("a/file") catch e { assert false }
+    try await save("a/file")
     assert await listed("a/none") == "not_found"
     assert await listed("a/file") == "not_a_directory"
 }

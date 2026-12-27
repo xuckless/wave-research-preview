@@ -1,15 +1,9 @@
 // times HOW FILE PATTERN... prints for each pattern what it found, and the milliseconds of the best of five runs.
 // HOW is `all`, for all matches in the whole text, or `lines`, for the first in each line.
 import clock
-import fs
+import files
 import pattern
 import term
-
-fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
-    var f = try await fs.open(path)
-    defer await fs.close(move f)
-    try await fs.read_all(mut f)
-}
 
 fn in_all(p: pattern, s: str) -> i64 needs { alloc } {
     var n = 0
@@ -24,7 +18,7 @@ fn in_lines(p: pattern, s: str) -> i64 needs { alloc } {
 }
 
 pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, io.clock, alloc } {
-    let s = await load(args[2]) catch e {
+    let s = await files.read_text(args[2]) catch e {
         term.print_error("{e}")
         return 1
     }

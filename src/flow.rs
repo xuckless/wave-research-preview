@@ -985,7 +985,7 @@ impl<'a> Walk<'a> {
                 }
                 self.scopes.last_mut().unwrap().defers.push((*on_error, (**stmt).clone()));
             }
-            StKind::Assert(e) => drop(self.value(e, false)),
+            StKind::Assert(e) | StKind::Failed(e) => drop(self.value(e, false)),
             StKind::For { binds, seq, body, .. } => {
                 let mark = self.holds.len();
                 let mutable = binds.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });

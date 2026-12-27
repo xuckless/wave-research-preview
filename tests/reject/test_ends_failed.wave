@@ -1,0 +1,15 @@
+// E0613 a failure ends a test, which tells it
+type short = copy struct { at: i64 } derives show
+type mute = enum { nothing }
+
+fn half(n: i64) -> i64 fails short needs {} { if n < 2 { fail short(at: n) } else { n / 2 } }
+
+test "a failure ends it" {
+    _ = try half(1)
+}
+
+test "one that cannot be shown is told by its type" { fail nothing }
+
+test "in a nursery" {
+    try await nursery n { spawn(n, fn() { _ = try half(0) }) }
+}

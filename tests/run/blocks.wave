@@ -106,7 +106,7 @@ test "ensures of an iter fn" {
 
 test "one block in another" {
     var said = ""
-    for p in numbered(9) catch e { return } { append(mut said, " {p}") }
+    for p in try numbered(9) { append(mut said, " {p}") }
     assert said == " 1:00 3:10 4:11 5:20"
     var b = some_box()
     let word = "word"

@@ -101,7 +101,7 @@ impl Site {
                 StKind::Assign(Some(_), ..) => true,
                 // Without this, a variable that was moved away would stay empty.
                 StKind::Assign(None, place, _) => !matches!(place.kind, ExKind::Local(_)),
-                StKind::Let(..) | StKind::Destructure(..) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. }
+                StKind::Let(..) | StKind::Destructure(..) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::Failed(_) | StKind::For { .. }
                 | StKind::Par { .. } | StKind::AwaitPar { .. } | StKind::While(..) | StKind::Yield(_) => false,
             };
             if removable && self.here(b.stmts[i].at, || "this statement is gone".into()) {
@@ -120,7 +120,7 @@ impl Site {
         match &mut s.kind {
             StKind::Let(_, e) | StKind::Destructure(_, e) | StKind::Do(e) | StKind::Discard(e) | StKind::Yield(e) => self.ex(e),
             // An assertion in the body is there to notice, like a clause.
-            StKind::Assert(_) => {}
+            StKind::Assert(_) | StKind::Failed(_) => {}
             StKind::Assign(op, place, value) => {
                 if let Some(swap) = SWAPS.iter().find(|s| Some(s.0) == *op) {
                     if self.here(s.at, || format!("`{}=` became `{}=`", swap.2, swap.3)) {

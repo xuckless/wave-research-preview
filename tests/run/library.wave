@@ -142,8 +142,8 @@ test "a failed save leaves nothing" {
         },
         err(e) => { assert e == not_found },
     }
-    await save("a", bytes("hi"), false) catch e { assert false }
-    let f = await fs.open("a") catch e { return }
+    try await save("a", bytes("hi"), false)
+    let f = try await fs.open("a")
     var back = move f
     defer await fs.close(move back)
     let text = await fs.read_all(mut back) catch e { "" }

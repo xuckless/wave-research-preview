@@ -1,0 +1,24 @@
+// A test hands a failure on as any function does, and fails with it.
+import fs
+
+type short = copy struct { at: i64 } derives show, eq
+type mute = enum { nothing, much(string) }
+
+fn half(n: i64) -> i64 fails short needs {} { if n < 2 { fail short(at: n) } else { n / 2 } }
+fn quiet(n: i64) fails mute needs {} { if n > 9 { fail nothing } }
+
+access fn first(v: mut vec[i64]) -> mut i64 from v fails short needs {} {
+    if len(v) == 0 { fail short(at: 0) }
+    yield mut v[0]
+}
+
+test "each may be handed on" {
+    var v: vec[i64] = [4, 5]
+    with mut x = try first(mut v) { x += try half(6) }
+    assert v == [7, 5]
+    try quiet(try half(8))
+    var f = try await fs.create_temp("a")
+    defer await fs.discard(move f)
+    try await fs.write(mut f, bytes("text"))
+    try await nursery n { spawn(n, fn() { try quiet(3) }) }
+}

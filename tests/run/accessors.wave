@@ -229,4 +229,4 @@ fn waits() fails fs_err needs { suspend, io.fs, alloc } {
     assert try await all_of(["a", "b"]) == 6
 }
 
-test "opening and stepping may pause" { await waits() catch e { assert false } }
+test "opening and stepping may pause" { try await waits() }
