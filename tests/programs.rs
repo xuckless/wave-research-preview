@@ -1467,10 +1467,8 @@ fn same_names(root: &Path, program: &Path, files: &[&Path]) {
 /// What `self/` does not check in a body yet, and where each reason must not come up. A reason without a row fails the test,
 /// and so does a row whose reason comes up nowhere: what is built takes its row away and cannot come back.
 const UNBUILT: &[(&str, &[&str])] = &[
-    ("embed", &["self/"]),
     ("c", &["self/"]),
     ("const number", &["self/"]),
-    ("const call", &["self/"]),
     ("const library", &["self/"]),
 ];
 

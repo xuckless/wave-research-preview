@@ -215,6 +215,18 @@ fn binary(prog: slice[check.done], cd: code, k: kinds, s: mut run, b: hir.body, 
     try operated(s, op, left, right, t)
 }
 
+// What a constant holds of a file: its text, or its bytes.
+fn file_value(text: bool, held: slice[u8]) -> value.val needs { alloc } {
+    if text {
+        var copied = vec.with_room[u8](len(held))
+        for b in held { push(mut copied, b) }
+        return value.val.v_str(unwrap_or(string.from_bytes(copied), ""))
+    }
+    var out: vec[value.val] = []
+    for b in held { push(mut out, value.val.v_int(false, u64(b))) }
+    value.val.v_list(move out)
+}
+
 // A checked conversion between numbers.
 fn converted(k: kinds, v: value.val, to: kinds.ty_id) -> value.val fails stop needs { alloc } {
     match v {
@@ -266,6 +278,7 @@ fn evaluated(prog: slice[check.done], cd: code, k: kinds, s: mut run, b: hir.bod
         x_float(bits) => value.val.v_float(floats.rounded(math.from_bits(bits), single(k, ty))),
         x_bool(x) => value.val.v_bool(x),
         x_str(text) => value.val.v_str(copy text),
+        x_file(text, held) => file_value(text, held),
         x_local(i) => {
             let found = copy s.frame[i]
             try spend(mut s, value.cells(found))

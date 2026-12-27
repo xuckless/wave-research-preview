@@ -1,6 +1,7 @@
 // The files of a program: the one that was given, and every file that its imports reach, each once, in the order in which
 // the Rust compiler reads them. `std.wave` and the modules that are written in Wave are read from a folder of sources.
 import diag
+import embedded
 import files
 import fs
 import names
@@ -90,13 +91,15 @@ pub fn load(path: str, library: move tree, sources: str) -> loaded fails load_er
     var text = ""
     if move given is some(t) { _ = replace(mut text, move t) } else { fail unreadable }
     var l = loaded(
-        program: program(library: move library, parts: []), slips: [], later: [], refused: [], beyond: false,
+        program: program(library: move library, parts: [], embeds: map.new()), slips: [], later: [], refused: [], beyond: false,
         found: map.new(), folder: "{folder_of(path)}", root: "", deps: [], sources: "{sources}",
     )
     await find_package(mut l, path)
     let first = await real_path(path)
     insert(mut l.found, move first, "")
     await box add_part(mut l, "", "{path}", move text, false)
+    let folder = copy l.folder
+    await embedded.gather(mut l.program, folder)
     l
 }
 

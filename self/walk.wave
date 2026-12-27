@@ -12,7 +12,7 @@ pub fn every(b: hir.body, id: hir.ex_id, out: mut vec[hir.ex_id]) needs { alloc 
 // The expressions directly inside one, and in the body of a closure.
 pub fn parts(b: hir.body, id: hir.ex_id, out: mut vec[hir.ex_id]) needs { alloc } {
     match copy b.exprs[id].kind {
-        x_bad | x_end | x_int(_, _) | x_float(_) | x_bool(_) | x_str(_) | x_local(_) | x_const(_) | x_fn_name(_) | x_no_ref |
+        x_bad | x_end | x_file(_, _) | x_int(_, _) | x_float(_) | x_bool(_) | x_str(_) | x_local(_) | x_const(_) | x_fn_name(_) | x_no_ref |
             x_break | x_continue => { },
         x_join(many) | x_lock(many) | x_struct(many) | x_variant(_, many) | x_array(many) => append(mut out, many),
         x_call(made) => {

@@ -17,10 +17,15 @@ pub type part = struct {
     pub library: bool,
 }
 
+// A file that a constant asks for, or that there is none to be had.
+pub type held = enum { h_bytes(vec[u8]), h_refused }
+
 pub type program = struct {
     // `std.wave`, which every program has.
     pub library: tree,
     pub parts: vec[part],
+    // The files that constants hold, by the path as it is written.
+    pub embeds: map[string, held],
 }
 
 // Where in the program. The part -1 is `std.wave`.

@@ -336,6 +336,7 @@ fn described(k: kinds, b: hir.body, kind: hir.ex_kind) -> node needs { alloc } {
         x_bool(x) => bare("bool {x}"),
         x_str(s) => bare("str \"{escaped(s)}\""),
         x_join(parts) => over("join", copy parts),
+        x_file(_, _) => bare("file"),
         x_local(i) => bare("local {i}"),
         x_const(n) => bare("const {n}"),
         x_fn_name(n) => bare("fn-name {n}"),

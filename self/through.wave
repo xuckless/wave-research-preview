@@ -311,7 +311,7 @@ fn finished(
     if found.sig.kind == fn_iter { ty = context.of(mut c, "items", ty) }
     var values: vec[hir.ex_id] = []
     for a in out { push(mut values, a.value) }
-    if found.make is mk_fn(m) { if m == "embed" { return embedded(mut c, values, at) } }
+    if found.make is mk_fn(m) { if m == "embed" { return embedded_file(p, mut c, copy found.sig.name, values, ty, at) } }
     let name = copy found.sig.name
     let kind = match found.make {
         mk_struct => hir.ex_kind.x_struct(move values),
@@ -328,17 +328,34 @@ fn finished(
     context.add(mut c, at, ty, move kind)
 }
 
-// A file of the package. Which one has to be known, so the path is written there, and only a constant holds it. The file
-// is not read here.
-fn embedded(c: mut context.cx, args: slice[hir.ex_id], at: span) -> hir.ex_id needs { alloc } {
+// A file of the package. Which one has to be known, so the path is written there, and only a constant holds it.
+fn embedded_file(p: program, c: mut context.cx, name: string, args: slice[hir.ex_id], gives: kinds.ty_id, at: span) -> hir.ex_id needs { alloc } {
+    var path = ""
     var written = false
     if len(args) == 1 {
-        if c.body.exprs[args[0]].kind is x_str(_) { written = true }
+        if c.body.exprs[args[0]].kind is x_str(text) {
+            _ = replace(mut path, copy text)
+            written = true
+        }
     }
     var whole = false
     if c.whole_value is some(value) { whole = value == at }
     if not written or not whole { return context.bad(mut c, "E0904", at) }
-    context.unbuilt(mut c, "embed", at)
+    let their = context.at_of(c, args[0])
+    var bytes_of: vec[u8] = []
+    var there = false
+    with held = lookup(p.embeds, path) {
+        if held is h_bytes(found_bytes) {
+            _ = replace(mut bytes_of, copy found_bytes)
+            there = true
+        }
+    } else { }
+    let text = name != "bytes"
+    if text and there {
+        if string.from_bytes(bytes_of) is none { there = false }
+    }
+    if not there { return context.bad(mut c, "E0905", their) }
+    context.add(mut c, at, gives, x_file(text, move bytes_of))
 }
 
 fn shares_any(c: context.cx, sig: world.sig) -> bool needs { alloc } {

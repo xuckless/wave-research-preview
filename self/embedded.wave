@@ -1,0 +1,93 @@
+// The files that constants hold. They are read when the program is loaded, inside of their package by the rules that hold
+// for an import, and byte for byte.
+import files
+import fs
+import names
+import program
+import tree
+
+// How much of one file a constant holds, which is what a package may have.
+const MOST: i64 = 16777216
+
+const RESERVED: array[str, 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3",
+    "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+]
+
+// Each file that a constant of some part asks for, by the path as it is written.
+pub fn gather(p: mut program, folder: str) needs { suspend, io.fs.read, alloc } {
+    var wanted: vec[string] = []
+    for part in p.parts {
+        for item in part.tree.items {
+            if item.kind is i_const(_, _, value) {
+                if asked(part.tree, value) is some(name) { push(mut wanted, copy name) }
+            }
+        }
+    }
+    for name in wanted {
+        if contains(p.embeds, name) { continue }
+        let held = await read(folder, name)
+        insert(mut p.embeds, copy name, move held)
+    }
+}
+
+// The path, if this is `embed.text("…")` or `embed.bytes("…")`.
+fn asked(t: tree, value: tree.expr_id) -> option[string] needs { alloc } {
+    let call = t.exprs[value].kind
+    if call is e_call(callee, args) {
+        if len(args) != 1 { return none }
+        if t.exprs[callee].kind is e_field(module, _) {
+            var home = false
+            if t.exprs[module].kind is e_name(sym) { home = names.shown(t.names, sym) == "embed" }
+            let written = t.exprs[args[0].value].kind
+            if home { if written is e_str(parts) { return text_of(parts) } }
+        }
+    }
+    none
+}
+
+fn text_of(parts: slice[tree.part]) -> option[string] needs { alloc } {
+    var out = ""
+    for x in parts {
+        if x is p_text(t) { append(mut out, t) } else { return none }
+    }
+    some(move out)
+}
+
+// Whether every system can have a file with this path, and none takes it for another place.
+fn sound(path: str) -> bool needs { alloc } {
+    if len(path) > 200 { return false }
+    for piece in split(path, "/") {
+        for c in bytes(piece) {
+            if c < ' ' or c > '~' or c == '\\' or c == ':' or c == '*' or c == '?' or c == '"' or c == '<' or c == '>' or c == '|' { return false }
+        }
+        if len(piece) == 0 or ends_with(piece, ".") or ends_with(piece, " ") or starts_with(piece, " ") { return false }
+        if lowered(piece) == ".git" { return false }
+        let dot = find(piece, ".") else { len(piece) }
+        let small = lowered(trim(piece[..dot]))
+        for r in RESERVED { if small == r { return false } }
+    }
+    true
+}
+
+fn lowered(text: str) -> string needs { alloc } {
+    var out = vec.with_room[u8](len(text))
+    for c in bytes(text) { push(mut out, if c >= 'A' and c <= 'Z' { c + 32 } else { c }) }
+    unwrap_or(string.from_bytes(out), "")
+}
+
+fn read(folder: str, name: str) -> program.held needs { suspend, io.fs.read, alloc } {
+    if not sound(name) { return program.held.h_refused }
+    let from = if len(folder) == 0 { "." } else { "{folder}" }
+    let real = await fs.real_path(from) catch _ { return program.held.h_refused }
+    let found = await fs.real_path("{from}/{name}") catch _ { return program.held.h_refused }
+    // A link may not lead out of the folder of the package.
+    if not starts_with(found, "{real}/") { return program.held.h_refused }
+    let inside = found[len(real) + 1..len(found)]
+    // Not every system finds a file by another spelling.
+    if inside != name and lowered(inside) == lowered(name) { return program.held.h_refused }
+    let facts = await fs.facts_behind(found) catch _ { return program.held.h_refused }
+    if facts.kind != fs.entry_kind.regular { return program.held.h_refused }
+    let held = await files.read_bytes_up_to(found, MOST) catch _ { return program.held.h_refused }
+    program.held.h_bytes(move held)
+}

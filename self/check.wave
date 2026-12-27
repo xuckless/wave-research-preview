@@ -223,7 +223,11 @@ fn constant(p: program, c: mut context.cx, name: tree.name, value: tree.expr_id,
     match context.class(c, ty) {
         k_linear => context.say(mut c, "E0203", name.at),
         // Text lies in the program itself.
-        k_view => { if not facts.is_text(c.w, ty) { context.say(mut c, "E0201", name.at) } },
+        // Text lies in the program itself, and so does a file.
+        k_view => {
+            let file = if c.body.exprs[e].kind is x_file(_, _) { true } else { false }
+            if not facts.is_text(c.w, ty) and not file { context.say(mut c, "E0201", name.at) }
+        },
         k_copy | k_owned => { },
     }
     if facts.holds_shared(c.w, ty) { context.say(mut c, "E0707", name.at) }
@@ -243,7 +247,7 @@ fn computed_text(c: mut context.cx, e: hir.ex_id, want: kinds.ty_id) -> option[s
     var parts: vec[hir.ex_id] = []
     var wanted: vec[kinds.ty_id] = []
     match copy c.body.exprs[e].kind {
-        x_str(_) | x_bad | x_const(_) => { return none },
+        x_str(_) | x_bad | x_file(_, _) | x_const(_) => { return none },
         // The first argument of an `array` and of an `option` is what each of its parts is.
         x_array(every) | x_variant(_, every) => {
             for x in every {

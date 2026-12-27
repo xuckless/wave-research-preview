@@ -119,6 +119,8 @@ pub type ex_kind = enum {
     x_bool(bool),
     x_str(string),
     x_join(vec[ex_id]),
+    // A file of the package, as text or as bytes, only as the whole value of a constant.
+    x_file(bool, vec[u8]),
     x_local(i64),
     x_const(string),
     x_fn_name(string),
