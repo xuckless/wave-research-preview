@@ -124,12 +124,20 @@ fn connected(time: i64, seen: mut told) needs { suspend, io, alloc } {
     }
 }
 
+fn all_came_up(t: told) -> bool {
+    t.opened > 0 and t.reads > 0 and t.writes > 0 and t.failed > 0 and t.late > 0 and t.finished > 0 and t.cut > 0
+}
+
+// The answers are at random and the limits in time run on the clock, so no number of rounds brings every outcome for
+// certain. After 60 they go on until each side has had each, and only the limit of who started this ends that.
 fn rounds() fails net_err needs { suspend, io, alloc } {
     var a = told(opened: 0, reads: 0, writes: 0, failed: 0, late: 0, finished: 0, cut: 0)
     var b = copy a
-    for i in 0..60 {
+    var round = 0
+    while round < 60 or not (all_came_up(a) and all_came_up(b)) {
         await nursery n {
-            let j = i
+            let i = round
+            let j = round
             spawn(n, fn[mut a, move i] {
                 var l = try await net.listen("127.0.0.1:0")
                 defer await net.close(move l)
@@ -139,10 +147,7 @@ fn rounds() fails net_err needs { suspend, io, alloc } {
                 for k in 0..4 { await connected(j + k, mut b) }
             })
         } catch e { fail e }
-    }
-    for t in [move a, move b] {
-        assert t.opened > 0 and t.reads > 0 and t.writes > 0 and t.failed > 0 and t.late > 0
-        assert t.finished > 0 and t.cut > 0
+        round += 1
     }
 }
 

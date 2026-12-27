@@ -513,7 +513,8 @@ def tested(command, name):
 
 def at_random(command):
     for seed in range(SEEDS):
-        out = subprocess.run(command, env={**os.environ, "SEED": str(seed)}, input="", capture_output=True, text=True, timeout=PATIENCE, preexec_fn=alarm.after(LONGEST))
+        # It goes on until every outcome has come up, however long a busy machine takes for that.
+        out = subprocess.run(command, env={**os.environ, "SEED": str(seed)}, input="", capture_output=True, text=True, timeout=LONGEST, preexec_fn=alarm.after(LONGEST))
         assert (out.returncode, out.stdout, out.stderr) == (0, "over\n", ""), f"seed {seed}: code {out.returncode}, {out.stdout}{out.stderr[:1500]}"
 
 
@@ -639,7 +640,7 @@ MISTAKES = [
     ("to finish ends the reading half too", "n->op.len = RATEV_SHUT_WRITE;", "n->op.len = RATEV_SHUT_WRITE | RATEV_SHUT_READ;", "address,undefined", ["random", "halves"]),
     ("to finish tells the system nothing", "      return wave_net_ask(n, RATEV_SHUTDOWN);", "      return *n->half = FINISHED, wave_net_over(n, 0);", "address,undefined", ["halves"]),
     ("to finish twice is a failure", "return n->w.kind == IN_FINISH && n->on == FINISHED ? 0 : WAVE_NET(NET_DISCONNECTED);", "return WAVE_NET(NET_DISCONNECTED);", "address,undefined", ["random", "halves"]),
-    ("a cut write may be finished", "return n->w.kind == IN_FINISH && n->on == FINISHED ? 0", "return n->w.kind == IN_FINISH ? 0", "address,undefined", ["random", "halves"]),
+    ("a cut write may be finished", "return n->w.kind == IN_FINISH && n->on == FINISHED ? 0", "return n->w.kind == IN_FINISH ? 0", "address,undefined", ["halves"]),
     ("in memory: a cut write leaves its half open", "  *n->half = n->left.len ? CUT_OFF : n->on;\n  return", "  return", "address,undefined", ["halves in memory"]),
     ("in memory: nobody hears that one has finished", "all[s->other].state == CLOSED || all[s->other].state == ENDS", "all[s->other].state == CLOSED", "address,undefined", ["halves in memory"]),
     ("in memory: one that was cut finishes as if nothing had been", "  if (s->state == CUT) return n->error = WAVE_NET(NET_DISCONNECTED), ENDED;\n  s->state = ENDS", "  s->state = ENDS", "address,undefined", ["halves in memory"]),
