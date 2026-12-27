@@ -254,10 +254,14 @@ static void too_much(void) { wave_alloc(INT64_MAX, 16); }
 static void too_large(void) { CHECK(*(volatile uint8_t *)wave_alloc(INT64_MAX, 1)); }
 
 #ifdef WAVE_ISOLATES
-/// How often the helper has gone to rest.
-static _Atomic int rested;
-#define pthread_cond_timedwait(C, LOCK, UNTIL) (rested++, pthread_cond_timedwait(C, LOCK, UNTIL))
-#define pthread_cond_timedwait_relative_np(C, LOCK, WITHIN) (rested++, pthread_cond_timedwait_relative_np(C, LOCK, WITHIN))
+/// How often the helper has gone to sleep, and how often with one late that it was not trying then.
+static _Atomic int rested, eased;
+static void helper_sleeps(void) {
+  rested++;
+  if (atomic_load(&wave_passed) && !atomic_load(&wave_tries)) eased++;
+}
+#define pthread_cond_timedwait(C, LOCK, UNTIL) (helper_sleeps(), pthread_cond_timedwait(C, LOCK, UNTIL))
+#define pthread_cond_timedwait_relative_np(C, LOCK, WITHIN) (helper_sleeps(), pthread_cond_timedwait_relative_np(C, LOCK, WITHIN))
 #include "isolate.h"
 #undef pthread_cond_timedwait
 #undef pthread_cond_timedwait_relative_np
@@ -338,27 +342,27 @@ static void *hurries(void *of) {
   CHECK(!wave_in && atomic_load(&wave_mine_watched->due) == INT64_MAX);
   return NULL;
 }
-/// Late for a third of a second before it looks, as in a long wait for a line.
+static void doze(void) { nanosleep(&(struct timespec){0, MS}, NULL); }
+static _Atomic bool looks;
+/// Late, and does not look before it is told to, as in a long wait for a line.
 static void *waits(void *unused) {
   wave_work own;
   if (BEGINS(&own, 1, MS)) {
-    nanosleep(&(struct timespec){0, 300 * MS}, NULL);
+    while (!atomic_load(&looks)) doze();
     for (;;) WAVE_LOOK(0);
   }
   wave_isolate_out(&own);
   wave_isolate_over(&own);
   return unused;
 }
-/// Meanwhile the others are seldom asked to look, and still end when they are late.
+/// Meanwhile the helper rests from asking the others, again and again, and they still end when they are late. With a mistake
+/// there it never does until the alarm.
 static void rests(void) {
+  eased = 0;
   pthread_t one = start(waits, NULL);
-  int asked = 0;
-  for (int i = 0; i < 200; i++) {
-    nanosleep(&(struct timespec){0, MS}, NULL);
-    asked += atomic_load(&wave_tries);
-  }
-  CHECK(asked < 100);
+  while (eased < 4) doze();
   for_ever(MS, 2 * MS);
+  looks = true;
   pthread_join(one, NULL);
 }
 /// Behind a short one the helper looks again by itself for a while, so the next need not wake it, also while one is open that has
@@ -367,12 +371,12 @@ static void naps(void) {
   wave_work own, brief;
   for (int open = 0; open < 2; open++) {
     if (open) wave_isolate_in(&own, 1, 1000 * 1000 * MS);
-    while (atomic_load(&wave_watch.next) - wave_moment() < 1000 * MS) nanosleep(&(struct timespec){0, MS}, NULL);
+    while (atomic_load(&wave_watch.next) - wave_moment() < 1000 * MS) doze();
     rested = 0;
     wave_isolate_in(&brief, 1, MS / 5);
     wave_isolate_out(&brief);
     wave_isolate_over(&brief);
-    while (rested < NAPS / 2) nanosleep(&(struct timespec){0, MS}, NULL);
+    while (rested < NAPS / 2) doze();
   }
   wave_isolate_out(&own);
   wave_isolate_over(&own);
