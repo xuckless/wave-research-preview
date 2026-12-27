@@ -657,8 +657,8 @@ fn fitted(text: &str, parts: &[&str]) -> String {
 /// The ranges of C's numbers were taken from this machine, and checks were left out by them.
 fn sizes() -> String {
     let rows = INTS.iter().filter(|i| varies(&Ty::named(i.0)));
-    // Where it lies, nothing else than numbers of 8 bytes is counted on.
-    let lanes = "typedef uint8_t wave_u8x16 __attribute__((vector_size(16), aligned(8)));\n";
+    // Nothing is counted on about where it lies.
+    let lanes = "typedef uint8_t wave_u8x16 __attribute__((vector_size(16), aligned(1)));\n";
     lanes.to_string() + &rows.map(|(name, lo, hi)| {
         let (c, sign) = (named(name).unwrap(), if *lo < 0 { "<" } else { ">" });
         format!("_Static_assert(sizeof({c}) * 8 == {} && ({c})-1 {sign} 0, \"this C is for another target\");\n", width((*lo, *hi)))
