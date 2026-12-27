@@ -1,0 +1,6 @@
+// E0127 a private name stays private to its file, also in a circle
+import land
+
+fn secret() -> i64 { 7 }
+
+pub fn two() -> i64 { land.one() + 1 }

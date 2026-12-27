@@ -551,7 +551,7 @@ pub fn collect(source: Arc<Source>) -> (World, Vec<Diag>) {
                 diags.push(d);
             }
             if let Some(theirs) = w.led(&name.text, name.at).filter(|t| w.items[t].public) {
-                diags.push(Diag::new("E0102", name.at, format!("`{}` is a type of the module `{}`, which is imported here", name.text, apart(&theirs).0)));
+                diags.push(Diag::new("E0102", name.at, format!("`{}` is a type of the module `{}`, which is imported here", name.text, source.called(apart(&theirs).0))));
             }
         }
         match &item.kind {
@@ -637,7 +637,13 @@ impl World {
 
     /// The other way round: how something with this full name is written at `at`.
     pub fn spelled(&self, name: &str, at: Span) -> String {
-        if self.home(name) == Some(self.source.module(at)) { apart(name).1.into() } else { self.outside(name) }
+        let (home, here) = (self.home(name), self.source.module(at));
+        match home {
+            Some(m) if m == here => apart(name).1.into(),
+            // Another file imports the first one by its name.
+            Some("") if !leads(self.source.called(""), name) => format!("{}.{name}", self.source.called("")),
+            _ => self.outside(name),
+        }
     }
 
     /// How any other module writes it.
@@ -665,8 +671,7 @@ impl World {
     /// Why what has this full name cannot be used at `at`, if it cannot.
     pub fn private(&self, name: &str, at: Span) -> Option<Diag> {
         let (module, own) = apart(name);
-        // Nobody can import the first file, so what has no module in front is not meant from elsewhere.
-        let hidden = self.items.get(name).is_some_and(|known| !known.public) && !module.is_empty() && module != self.source.module(at);
+        let hidden = self.items.get(name).is_some_and(|known| !known.public) && module != self.source.module(at);
         hidden.then(|| self.keep_out(at, format!("`{own}`"), module))
     }
 
@@ -683,10 +688,10 @@ impl World {
     }
 
     fn keep_out(&self, at: Span, what: String, module: &str) -> Diag {
-        let mut d = Diag::new("E0127", at, format!("{what} is private to the module `{module}`"));
+        let mut d = Diag::new("E0127", at, format!("{what} is private to the module `{}`", self.source.called(module)));
         d.hint(match written(module) {
             Some(_) => format!("`wave explain {module}` shows what it offers"),
-            None => format!("write `pub` in front of it there, or let a public function of `{}` do this", short(module)),
+            None => format!("write `pub` in front of it there, or let a public function of `{}` do this", short(self.source.called(module))),
         });
         d
     }
@@ -718,7 +723,7 @@ impl World {
     pub fn unimported(&self, module: &str, at: Span) -> Option<Diag> {
         let known = self.modules.iter().any(|m| m == module) || self.source.part(at)?.names.contains_key(module);
         let library = written(module).filter(|_| !known).map(|_| module.to_string());
-        let mut all = self.source.parts.iter().filter(|p| !known && !p.module.is_empty() && short(&p.module) == module);
+        let mut all = self.source.parts.iter().filter(|p| !known && !std::ptr::eq(*p, self.source.part(at).unwrap()) && short(self.source.called(&p.module)) == module);
         let name = library.or_else(|| {
             let (Some(one), None) = (all.next(), all.next()) else { return None };
             self.source.import_of(one, at)
@@ -745,7 +750,7 @@ impl World {
 impl World {
     /// Who has the type or variant that is meant instead.
     pub fn whose(&self, name: &str) -> String {
-        self.home(name).map_or("the library".into(), |home| format!("the module `{home}`"))
+        self.home(name).map_or("the library".into(), |home| format!("the module `{}`", self.source.called(home)))
     }
 
     /// The module that a type of the library shows in its name.
@@ -758,7 +763,7 @@ impl World {
     pub fn one_of_a_module(&self, at: Span, fits: impl Fn(&str, &str) -> bool) -> Option<&str> {
         let names = self.types.keys().map(String::as_str).chain(BUILTIN.iter().map(|b| b.0));
         let near = |name: &str| self.home(name).is_none_or(|home| self.items[name].public && self.source.part(at).is_some_and(|p| p.names.values().any(|m| m == home)));
-        let mut all = names.filter(|name| name.rsplit_once('.').is_some_and(|(_, own)| fits(name, own)) && near(name) && self.spelled(name, at).contains('.'));
+        let mut all = names.filter(|name| fits(name, apart(name).1) && near(name) && self.spelled(name, at).contains('.'));
         all.next().filter(|_| all.next().is_none())
     }
 
@@ -1544,7 +1549,7 @@ impl World {
         let homes: Vec<&str> = [&name, type_name].iter().filter_map(|n| self.home(n)).collect();
         if !homes.is_empty() && !homes.contains(&self.source.module(interface.at)) {
             let mut d = Diag::new("E0128", interface.at, format!("neither `{}` nor `{}` is of this module, so another could implement it too", self.outside(&name), self.outside(type_name)));
-            d.hint(format!("move this to {}", homes.iter().map(|h| format!("`{}`", if h.is_empty() { self.source.parts[0].name.as_str() } else { h })).collect::<Vec<_>>().join(" or ")));
+            d.hint(format!("move this to {}", homes.iter().map(|h| format!("`{}`", self.source.called(h))).collect::<Vec<_>>().join(" or ")));
             diags.push(d);
         }
         if type_name == "dyn" {

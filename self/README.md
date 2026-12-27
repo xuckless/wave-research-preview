@@ -5,7 +5,7 @@ one that people use, and the judge of this one.
 
 ## Layout
 
-Each file imports only files above it, since imports may not go in a circle.
+Each file imports only files above it, but for `statements`, `expressions` and `patterns`, which hold each other.
 
 | File | One concern |
 |---|---|
@@ -14,7 +14,7 @@ Each file imports only files above it, since imports may not go in a circle.
 | `wide.wave` | Whole numbers up to 2^127 - 1 |
 | `token.wave`, `unseen.wave`, `literal.wave`, `lex.wave` | Text to tokens |
 | `tree.wave` | The tree, in stores. Nothing in it speaks of C but the language name of `extern` |
-| `cursor.wave`, `signature.wave`, `body.wave`, `parse.wave` | Tokens to tree. `parse.outcome` is a tree or all mistakes |
+| `cursor.wave`, `signature.wave`, `statements.wave`, `expressions.wave`, `patterns.wave`, `parse.wave` | Tokens to tree. `parse.outcome` is a tree or all mistakes |
 | `pieces.wave`, `fmt.wave` | The one layout |
 | `dump.wave` | Tokens and tree in the form that `wave dump` prints too |
 | `self.wave` | The commands |
@@ -25,18 +25,19 @@ Each file imports only files above it, since imports may not go in a circle.
 cargo test --test programs -- the_compiler_in_wave
 ```
 
-It builds `self/` once, under the sanitizers, and for every `.wave` file of the repository compares what `self dump` and
+It builds `self/` once, under the sanitizers and with `--audit`, and for every `.wave` file of the repository compares what `self dump` and
 `wave dump` print: the tokens with their values, the tree with every place, the layout, or the code and place of each
 mistake of these passes. Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`). By hand:
 
 ```sh
-cargo run --release -- build self/self.wave -o target/self
+cargo run --release -- build --audit self/self.wave -o target/self
 target/self dump FILE...      # as `target/release/wave dump FILE...`
 target/self fmt FILE          # prints; `wave fmt` writes the file
 target/self verify FILE...
 ```
 
-The `audit` clauses run in `wave check self/self.wave`, on the texts of its tests only.
+`verify` only formats each file, in an isolate of its own, and the `audit` clauses of the passes hold them to their word. So it
+needs a build with `--audit`, and in any other it says that nothing is checked, and fails. The judge builds it so.
 
 Not compared: the words of a message, its hints and its fixes. Those of `self/` are often shorter, and it has no fixes.
 Not done: loading the files that are imported, and the refusal of what a later version holds (`E0001`), which the Rust

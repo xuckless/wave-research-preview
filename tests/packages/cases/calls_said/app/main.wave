@@ -1,0 +1,10 @@
+import deep
+import term
+
+fn main() needs { alloc, io.term } {
+    term.print("{deep.down(40000)}")
+}
+
+test "as deep as the program says" {
+    assert deep.down(40000) == 40000
+}

@@ -71,7 +71,7 @@ VALUES = {
     "u8": ("u8(x + 10)", r"\d\d"),
     "string": ('"s{x}"', r"s\d+"),
     "bool": ("(x > 0)", "true|false"),
-    "pair": ('pair(a: x, b: "p{x}")', r"pair\(a: \d+, b: p\d+\)"),
+    "pair": ('pair(a: x, b: "p{x}")', r'pair\(a: \d+, b: "p\d+"\)'),
 }
 # How a value of a type that is left open gets out of what makes it. `{a}` is of the type `{o}` and may be of another one than `{b}`,
 # which is of type `{t}`, and then the program must be refused.
@@ -1026,8 +1026,8 @@ append(mut out, "{{x}}")
                     given = {"f": (waits, may_fail)}
                 body = self.block(place, 2, 2, self.done(extra, error))
                 # What the interface says of `f`, each `impl` has to say as well.
-                if takes and waits:
-                    place.used |= {"await f"} | ({"alloc"} if self.paired else set())
+                if takes:
+                    place.used |= {"await f"} | ({"alloc"} if self.paired else set()) if waits else {"f"}
                 did, errs, called, said = self.signature(id, None, place, given)
                 probes = self.asked(id, "f", "f(-1)") if "f" in self.signs[id][2] else ""
                 made.append((id, m.name, said, probes, body, Fn(m.name, m.params, did, errs, {"f": (waits, may_fail, "f" in called)} if takes else {})))

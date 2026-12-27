@@ -1,0 +1,7 @@
+# E0810 no program runs without a call
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+calls = 0

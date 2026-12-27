@@ -1,0 +1,4 @@
+// E0104 types of two files that hold each other have no size
+import land
+
+pub type near = struct { pub to: land.far }

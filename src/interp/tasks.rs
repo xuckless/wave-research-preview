@@ -22,8 +22,9 @@ const TURNS: usize = 64;
 const CLEANUP: i128 = 5_000_000_000;
 /// So many tasks can wait at once. Each has a thread, and the system's own limit is no kind one to reach.
 const THREADS: usize = 500;
-/// How many calls deep all waiting tasks may be together, since their stacks take memory at the same time.
-const DEPTH: usize = 3 * MAX_CALLS;
+/// So many times the `calls` of the program may all waiting tasks be deep together, since their stacks take memory at the
+/// same time.
+const DEPTH: usize = 3;
 /// Another task goes on in another thread, which takes as long as about so many steps.
 const SWITCH: usize = 200;
 /// How many hands work on a `par for`, and how many may wait for their turn at once.
@@ -689,8 +690,9 @@ impl<'a> Interp<'a> {
         if begins && self.tasks.idle.is_empty() && self.tasks.threads == THREADS {
             return full(format!("too many tasks wait at once: the interpreter has threads for {THREADS}"));
         }
-        if self.tasks.depth + self.calls.len() > DEPTH && self.tasks.stopped.is_none() {
-            return full(format!("the stacks are full: the tasks that wait are more than {DEPTH} calls deep together"));
+        let most = DEPTH * self.w.source.project.calls;
+        if self.tasks.depth + self.calls.len() > most && self.tasks.stopped.is_none() {
+            return full(format!("the stacks are full: the tasks that wait are more than {most} calls deep together"));
         }
         Ok(())
     }

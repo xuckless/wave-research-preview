@@ -1,0 +1,20 @@
+import circle_root
+import walk
+
+pub type point = struct { pub x: i64, pub y: i64 } derives show
+
+pub fn row(n: i64) -> circle_root.tree needs { alloc } {
+    var t = circle_root.tree(at: point(x: walk.further, y: 0), under: [])
+    if n > 1 {
+        push(mut t.under, row(n - 1))
+    }
+    t
+}
+
+pub fn depth(t: circle_root.tree) -> i64 {
+    var most = 0
+    for u in t.under {
+        most = max(most, depth(u))
+    }
+    most + 1
+}

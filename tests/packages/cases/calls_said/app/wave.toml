@@ -1,0 +1,10 @@
+# nothing the program says how deep its calls go, and what a dependency says of that does not count
+[package]
+name = "app"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["alloc", "io.term"]
+calls = 50_000
+
+[deps]
+deep = { path = "../deep", needs = [] }

@@ -1,0 +1,4 @@
+// E0615 constants of two files that need each other
+import land
+
+pub const near: i64 = land.far + 1

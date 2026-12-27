@@ -1,0 +1,6 @@
+import circle_root
+
+pub const step: i64 = 2
+pub const further: i64 = circle_root.base * 10
+
+pub fn odd(n: i64) -> bool { if n == 0 { false } else { circle_root.even(n - 1) } }

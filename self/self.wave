@@ -2,12 +2,13 @@
 //
 //   self dump FILE…              the tokens, the tree and the layout of each, as `wave dump` prints them
 //   self fmt FILE                the one layout
-//   self verify FILE…            checks what each pass promises to the next one, which a compiled program leaves out
+//   self verify FILE…            checks what each pass promises to the next one, in a `wave build --audit`
 //   self bench PASS TIMES FILE…  runs `lex`, `parse` or `fmt` over all files TIMES times, to be measured
 import diag
 import dump
 import files
 import fmt
+import isolate
 import lex
 import parse
 import span
@@ -15,7 +16,7 @@ import term
 
 const USAGE: string = "usage: self dump FILE… | self fmt FILE | self verify FILE… | self bench lex|parse|fmt TIMES FILE…"
 
-pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, io.clock, alloc } {
     let command = if len(args) > 1 { copy args[1] } else { "" }
     let from = if command == "bench" { 4 } else { 2 }
     if len(args) <= from {
@@ -45,11 +46,20 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc
             _ = term.write(bytes(out))
         },
         "verify" => {
+            // A build without `--audit` keeps no watch, and would find every promise kept.
+            let unwatched = catch isolate.run(mb(1), ms(10_000), broken_on_purpose, 0)
+            if unwatched is ok(_) {
+                term.print_error("nothing is checked here: build self with `wave build --audit`")
+                return 2
+            }
             var broken = 0
             for i, src in sources {
-                if verified(src) is some(what) {
-                    term.print("{args[from + i]}: {what}")
+                // Formatting goes through every pass, whose `audit` clauses hold them to their word. One that is broken
+                // ends the isolate alone, so the other files are still looked at.
+                _ = isolate.run(mb(1024), ms(600000), run_pass, "fmt", src) catch _ {
+                    term.print("{args[from + i]}: a promise is broken")
                     broken += 1
+                    0
                 }
             }
             term.print("{len(sources)} files, {broken} broken promises")
@@ -69,6 +79,13 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc
         },
     }
     0
+}
+
+// Is called with none on purpose, to see whether this build runs its `audit` clauses.
+fn broken_on_purpose(n: i64) -> i64
+    audit requires n > 0
+{
+    n
 }
 
 // The same text as `wave dump` prints for a file.
@@ -91,21 +108,6 @@ fn dumped(src: str) -> string needs { alloc } {
         refused(found) => { for d in found { dump.mistake(mut w, d) } },
     }
     replace(mut w.out, "")
-}
-
-// Which promise of a pass does not hold for this text, if one does not.
-fn verified(src: str) -> option[string] needs { alloc } {
-    let whole = span.whole(src)
-    var slips = vec.new[diag]()
-    let toks = lex.lex(src, whole, mut slips) catch _ { return none }
-    if not lex.in_order(toks, whole) { return some("tokens do not stand in order") }
-    if not lex.covers(src, whole, toks) { return some("tokens do not cover all that is no blank") }
-    let read = parse.parse(copy src)
-    if not parse.sound(read) { return some("a part of the tree does not lie in the whole") }
-    if read is parsed(t, seen) {
-        if not fmt.same_meaning(src, fmt.lay_out(t, seen)) { return some("the layout does not give the same tree again") }
-    }
-    none
 }
 
 // Gives a number that depends on the work, so that none of it is left out.

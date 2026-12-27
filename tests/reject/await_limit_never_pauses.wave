@@ -1,0 +1,4 @@
+// E0702 whether what a limit allows may pause is up to the limit, whatever the clause says
+fn once(p: fn() needs {}) needs { await p } {
+    await p()
+}

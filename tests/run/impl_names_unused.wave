@@ -1,0 +1,7 @@
+// An `impl` names a function that its interface names, also when it never calls it.
+interface run { fn go(p: self, q: fn()) -> i64 needs { q } }
+impl run for i64 { fn go(p: i64, q: fn()) -> i64 needs { q } { p } }
+
+test "the function need not be called" {
+    assert go(1, fn() { }) == 1
+}

@@ -99,7 +99,12 @@ static const char *const *wave_paths;
 
 // ---- traps
 
-enum { TRAPPED = 101, LEAKED = 99, LOST = 1, MAX_CALLS = 10000 };
+enum { TRAPPED = 101, LEAKED = 99, LOST = 1 };
+/// How deep calls may go: `calls` in `wave.toml`, which stands above all this where it says another number.
+#ifndef MAX_CALLS
+#define MAX_CALLS 10000
+#endif
+#define WAVE_SETS_CALLS "`calls` in wave.toml sets how many"
 
 #ifdef WAVE_THREADS
 /// Two threads may stop the program at the same time. Only the first gets to say why.
@@ -194,7 +199,7 @@ typedef pthread_once_t wave_first;
 #ifdef WAVE_BY_PLACE
 #include "stack.h"
 #else
-COLD static void trap_depth(const char *name, wave_at at) { wave_trap(at, "the stack is full: %d calls deep, in `%s`", MAX_CALLS, name); }
+COLD static void trap_depth(const char *name, wave_at at) { wave_trap(at, "the stack is full: %d calls deep, in `%s`; " WAVE_SETS_CALLS, MAX_CALLS, name); }
 /// How many calls deep a function is.
 typedef int wave_deep;
 #define WAVE_FULL(depth, most) ((depth) >= (most))

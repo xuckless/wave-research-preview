@@ -74,8 +74,8 @@ use std::sync::Arc;
 
 const USAGE: &str = "usage: wave check [--json] [--fix] [--mutate] [--fuzz] [--seed N] [FILE]
        wave run [--seed N] FILE [ARGS], or without FILE: wave run [--seed N] [-- ARGS]
-       wave build [FILE] [-o OUT] [--cpu NAMES] [--sanitize] [--tests]
-       wave build --lib [FILE] [-o NAME] [--cpu NAME] [--sanitize]
+       wave build [FILE] [-o OUT] [--cpu NAMES] [--sanitize] [--audit] [--tests]
+       wave build --lib [FILE] [-o NAME] [--cpu NAME] [--sanitize] [--audit]
        wave new NAME [--lib]
        wave new NAME --from PACKAGE [--example EXAMPLE]
        wave add ADDRESS [VERSION] [--accept --allow EFFECTS --trust PACKAGES]
@@ -113,7 +113,8 @@ checks what others would get, says which version it has to be at least, and make
 `facts` lists where it may trap, which checks are left, its stack, its loops, and through whom it uses each effect.
 `build` compiles with Clang; an OUT that ends in `.c` is left as C, which names what else it has to be linked with. `--cpu x86-64-v3,x86-64-v4` puts code for each into one
 program, which takes the best that the processor under it can run. `--sanitize` adds Clang's checks and counts what is
-never freed. `--tests` builds a program that runs the examples and tests.
+never freed. `--audit` has the `audit` clauses run in the program. `--tests` builds a program that runs the examples and tests,
+and those run them anyway.
 `build --lib` makes a static and a shared library of every `pub extern fn`, and a C header: libNAME.a and NAME.h, where NAME
 is that of the file unless `-o` gives another, with a folder in front if it is not to be this one.
 `cache` shows where packages and object files are kept that need not be fetched or made again, and `cache clean` empties it.";
@@ -128,7 +129,7 @@ pub const TRAPPED: u8 = 101;
 const LOST: u8 = 1;
 /// How many tokens a reply to `context` may take when nobody says.
 const BUDGET: usize = 4000;
-/// The interpreter recurses with the program, and stops it at a fixed depth before this runs out. It uses little of it.
+/// The interpreter recurses with the program, and stops it at `calls` deep, or before this runs out. It uses little of it.
 pub const STACK: usize = 4 << 30;
 
 fn main() -> ExitCode {
@@ -707,6 +708,8 @@ struct Build {
     /// The processors to hold code for, where somebody named them.
     cpu: Option<String>,
     sanitize: bool,
+    /// Whether the `audit` clauses run in what is built.
+    audit: bool,
     kind: Made,
     /// `--threads` and `--pieces` are not in the usage: they are there for the tools that compare what has to be the same.
     lowering: emit::Lowering,
@@ -728,13 +731,14 @@ impl Build {
     /// What to make, and the path of the program. Options may stand in any order, and on both sides of it.
     fn read<'a>(mut words: &[&'a str]) -> Option<(Build, Option<&'a str>)> {
         let mut file = None;
-        let mut build = Build { out: String::new(), cpu: None, sanitize: false, kind: Made::Program, lowering: emit::Lowering::Machines, cut: emit::Cut::Usual };
+        let mut build = Build { out: String::new(), cpu: None, sanitize: false, audit: false, kind: Made::Program, lowering: emit::Lowering::Machines, cut: emit::Cut::Usual };
         while let [word, rest @ ..] = words {
             words = rest;
             match (*word, rest) {
                 ("-o", [out, rest @ ..]) => (build.out, words) = (out.to_string(), rest),
                 ("--cpu", [list, rest @ ..]) => (build.cpu, words) = (Some(list.to_string()), rest),
                 ("--sanitize", _) => build.sanitize = true,
+                ("--audit", _) => build.audit = true,
                 ("--tests", _) if build.kind == Made::Program => build.kind = Made::Tests,
                 ("--lib", _) if build.kind == Made::Program => build.kind = Made::Library,
                 ("--threads", _) => build.lowering = emit::Lowering::Threads,
@@ -794,7 +798,7 @@ impl Build {
         if let Some(d) = clashes.first() {
             return Err(at(d.at, format!("{} {}", d.code, d.message)));
         }
-        let c = emit::emit(world, program, emit::Root::Library(name), self.lowering, self.cut).map_err(|refused| not_yet(world, refused))?;
+        let c = emit::emit(world, program, emit::Root::Library(name), self.lowering, self.cut, self.audit).map_err(|refused| not_yet(world, refused))?;
         if let Some((f, called)) = export::hides(program, name, &(c.c.clone() + &if c.driver { driver::text() } else { String::new() })) {
             return Err(at(f.at, format!("E0805 the export `{}` is called `{called}` in C, and the runtime has something of that name; `-o` gives the library another", f.name)));
         }
@@ -846,7 +850,7 @@ impl Build {
         };
         let cpus = cpus.map_err(|why| vec![Fault::Said(why, 2)])?;
         let root = if self.kind == Made::Tests { emit::Root::Tests } else { emit::Root::Main };
-        let done = emit::emit(world, program, root, self.lowering, self.cut).map_err(|refused| not_yet(world, refused))?;
+        let done = emit::emit(world, program, root, self.lowering, self.cut, self.audit).map_err(|refused| not_yet(world, refused))?;
         if to_c {
             return std::fs::write(&self.out, by_hand(c) + &done.c).map_err(|e| vec![Fault::io(&self.out, e)]);
         }

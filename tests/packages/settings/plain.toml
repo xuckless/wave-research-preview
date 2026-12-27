@@ -6,6 +6,7 @@ toolchain = "0.3"
 needs = ["alloc", "ffi", "io.fs"]
 public = ["kit", "kit.part"]
 withdrawn = ["1.2.0", "1.3.1"]
+calls = 1_000_000
 
 [deps]
 one = { path = "../one", version = "1.2", needs = ["alloc"], }

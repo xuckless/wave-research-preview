@@ -51,8 +51,6 @@ struct Loader<'a> {
     known: &'a Texts,
     /// The place of each file, once links are followed, and its module.
     found: HashMap<PathBuf, String>,
-    /// The modules whose imports are being read.
-    open: Vec<String>,
 }
 
 /// The last part of a module's name, which is what an importing file calls it.
@@ -82,7 +80,7 @@ pub fn whole(module: &str, own: &str) -> String {
 impl Source {
     /// Reads and parses `path` and every file it reaches, each once. What `known` holds is not read again.
     pub fn load(path: &str, known: &Texts, project: Arc<Project>) -> Source {
-        let mut l = Loader { source: Source { project, ..Source::default() }, known, found: HashMap::new(), open: Vec::new() };
+        let mut l = Loader { source: Source { project, ..Source::default() }, known, found: HashMap::new() };
         l.found.extend(paths::canonical(std::path::Path::new(path)).ok().map(|real| (real, String::new())));
         let name = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or(path);
         l.add(String::new(), name.into(), path.into(), &known[""], 0);
@@ -129,12 +127,12 @@ impl Source {
     /// What the file that `at` is in would have to write behind `import` for `part`, if it may.
     pub fn import_of(&self, part: &Part, at: Span) -> Option<String> {
         let from = &self.project.packages[self.part(at)?.package];
-        let (package, own) = (&self.project.packages[part.package], self.project.packages[part.package].own(&part.module));
+        let (package, own) = (&self.project.packages[part.package], &self.own_name(part));
         if std::ptr::eq(from, package) {
-            return Some(own.into());
+            return Some(own.clone());
         }
         let used = from.uses.iter().any(|u| u.1 == part.package) && package.opens(own);
-        used.then(|| if own == package.name { own.into() } else { format!("{}.{own}", package.name) })
+        used.then(|| if *own == package.name { own.into() } else { format!("{}.{own}", package.name) })
     }
 
     /// The numbers of the packages that have a file in the program.
@@ -172,6 +170,11 @@ impl Source {
     /// Whether `at` is in the package of the program, which alone is changed and tested here.
     pub fn own(&self, at: Span) -> bool {
         self.part(at).is_none_or(|p| p.package == 0)
+    }
+
+    /// What a message calls a module: the first file goes by its own name.
+    pub fn called<'a>(&'a self, module: &'a str) -> &'a str {
+        if module.is_empty() { &self.parts[0].name } else { module }
     }
 
     pub fn path(&self, at: Span) -> &str {
@@ -236,7 +239,6 @@ impl Loader<'_> {
         let i = self.source.parts.len();
         let imports: Vec<(Span, String)> = file.imports.iter().map(|p: &Path| (p.at, p.text())).collect();
         self.source.parts.push(Part { module: module.clone(), name, path, start, end, file, toks, names: HashMap::new(), package });
-        self.open.push(module);
         let mut seen: Vec<(Span, String)> = Vec::new();
         for (at, module) in imports {
             if let Some((first, other)) = seen.iter().find(|s| short(&s.1) == short(&module)) {
@@ -253,7 +255,6 @@ impl Loader<'_> {
                 Err(d) => self.source.refused.push(d),
             }
         }
-        self.open.pop();
     }
 
     /// The package that `wanted` is in, seen from the package `from`, and its name there.
@@ -324,16 +325,9 @@ impl Loader<'_> {
                 return bad(format!("the file is called `{inside}`, and not every system finds it by another spelling"));
             }
         }
-        let first = self.found.get(&real).cloned();
-        if let Some(i) = first.as_ref().and_then(|f| self.open.iter().position(|m| m == f)) {
-            let named = |m: &String| if m.is_empty() { self.source.parts[0].name.clone() } else { m.clone() };
-            let circle: Vec<String> = self.open[i..].iter().chain([&self.open[i]]).map(|m| format!("`{}`", named(m))).collect();
-            let mut d = Diag::new("E0901", at, format!("these modules import each other in a circle: {}", circle.join(" imports ")));
-            d.hint("move what both need into a module of its own");
-            return Err(d);
-        }
-        match first {
-            Some(first) if first == module => return Ok(Some(first)),
+        // Files may import each other in a circle, so one that was found before is not read again, the first file included.
+        match self.found.get(&real).cloned() {
+            Some(first) if first == module || first.is_empty() && own == self.source.own_name(&self.source.parts[0]) => return Ok(Some(first)),
             Some(first) => return bad(format!("`{module}` and `{first}` are the same file")),
             None => {}
         }

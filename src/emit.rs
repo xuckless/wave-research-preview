@@ -7,6 +7,7 @@ use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
 use crate::check::{impl_types, peel};
 use crate::hir::*;
 use crate::interp::{Files, Interp, Value};
+use crate::package::CALLS;
 use crate::size::Sizes;
 use crate::source::apart;
 use crate::types::{Class, DOWN, FLOAT, FnTy, INTS, ShapeTy, Sig, Ty, WAITS, World, impl_module, int_range, is_float, passed, pauses, unit, varies, width};
@@ -283,6 +284,8 @@ pub struct Emit<'a> {
     w: &'a World,
     p: &'a Program,
     root: Root<'a>,
+    /// Whether the `audit` clauses run in what is built.
+    audit: bool,
     /// Whether tasks wait for what is outside of the program. In tests files are in memory, and there is no network.
     io: bool,
     /// Whether it calls C, which may ask for the limits of its stack.
@@ -410,7 +413,7 @@ pub enum Root<'a> {
     Main,
     /// The exports, under the name of the library.
     Library(&'a str),
-    /// The examples and tests. This build checks the `audit` clauses.
+    /// The examples and tests.
     Tests,
     /// One function, in every copy that the program uses, to measure what Clang makes of it. It never runs.
     Measured(&'a Func),
@@ -454,13 +457,15 @@ fn known(hint: &str, key: &str) -> String {
 }
 
 /// The program as one C file, and in pieces, or what cannot be compiled yet.
-pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering, cut: Cut) -> Result<Emitted, Vec<(Span, String)>> {
+pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering, cut: Cut, audit: bool) -> Result<Emitted, Vec<(Span, String)>> {
+    // Tests always check the `audit` clauses, and what is built with `--audit`.
+    let audit = audit || matches!(root, Root::Tests);
     // Where work of isolates can run is known once all is written, so then it is written again.
-    let mut done = written(w, p, root, lowering, if p.isolates { None } else { Some(HashSet::new()) })?;
+    let mut done = written(w, p, root, lowering, audit, if p.isolates { None } else { Some(HashSet::new()) })?;
     if p.isolates {
         let cx = &done.0;
         let within = pieces::Parts::new(&cx.items, &cx.made, &cx.places).reached(&cx.works, &cx.pointed);
-        done = written(w, p, root, lowering, Some(within))?;
+        done = written(w, p, root, lowering, audit, Some(within))?;
     }
     let (cx, start) = done;
     let defines = match root {
@@ -470,6 +475,9 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         Root::Tests => "#define WAVE_TESTS\n#define WAVE_CHECKED\n".into(),
         Root::Measured(_) => "#define WAVE_MEASURED\n".into(),
     };
+    // The one setting of the program that the C has to know. Without it, the runtime has its own.
+    let calls = w.source.project.calls;
+    let defines = if calls == CALLS { defines } else { format!("#define MAX_CALLS {calls}\n{defines}") };
     let library = matches!(root, Root::Library(_));
     let paths: Vec<String> = w.source.parts.iter().map(|p| quoted(&p.path)).collect();
     let paths = format!("static const char *const paths[] = {{{}}};\n", paths.join(", "));
@@ -515,12 +523,13 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
 
 /// The functions and what they need, with what the program starts with. Loops look at the deadlines in the functions whose
 /// tags are `isolated`, or in all.
-fn written<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering, isolated: Option<HashSet<String>>) -> Result<(Emit<'a>, String), Vec<(Span, String)>> {
+fn written<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering, audit: bool, isolated: Option<HashSet<String>>) -> Result<(Emit<'a>, String), Vec<(Span, String)>> {
     let writer = Writer { looks: isolated.is_none(), ..Writer::of("main", None) };
     let mut cx = Emit {
         w,
         p,
         root,
+        audit,
         io: p.io && !matches!(root, Root::Tests),
         calls_c: false,
         machine: p.tasks && lowering == Lowering::Machines,
@@ -993,11 +1002,11 @@ impl<'a> Emit<'a> {
 
     /// The clauses that this build checks.
     fn requires(&self, f: &'a Func) -> Vec<&'a Ex> {
-        if matches!(self.root, Root::Tests) { f.all_requires().collect() } else { f.requires.iter().collect() }
+        if self.audit { f.all_requires().collect() } else { f.requires.iter().collect() }
     }
 
     fn ensures(&self, f: &'a Func) -> Vec<&'a Ex> {
-        if matches!(self.root, Root::Tests) { f.all_ensures().collect() } else { f.ensures.iter().collect() }
+        if self.audit { f.all_ensures().collect() } else { f.ensures.iter().collect() }
     }
 
     /// What `sig` means for these type arguments, and for functions in `args` that fail as they do.

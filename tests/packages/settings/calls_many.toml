@@ -1,0 +1,7 @@
+# E0810 calls go at most a million deep
+[package]
+name = "kit"
+version = "1.4.0"
+toolchain = "0.3"
+needs = []
+calls = 1_000_001
