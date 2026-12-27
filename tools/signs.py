@@ -71,7 +71,7 @@ VALUES = {
     "u8": ("u8(x + 10)", r"\d\d"),
     "string": ('"s{x}"', r"s\d+"),
     "bool": ("(x > 0)", "true|false"),
-    "pair": ('pair(a: x, b: "p{x}")', r"pair\(a: \d+, b: p\d+\)"),
+    "pair": ('pair(a: x, b: "p{x}")', r'pair\(a: \d+, b: "p\d+"\)'),
 }
 # How a value of a type that is left open gets out of what makes it. `{a}` is of the type `{o}` and may be of another one than `{b}`,
 # which is of type `{t}`, and then the program must be refused.
