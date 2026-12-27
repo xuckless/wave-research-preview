@@ -1,0 +1,13 @@
+[package]
+name = "shared"
+version = "1.0.0"
+toolchain = "0.3"
+needs = ["alloc", "par", "suspend", "ffi", "io.term"]
+
+[c]
+library = "shared"
+headers = ["shared.h"]
+sources = ["shared.c"]
+vouches = true
+# It only reads the gate, and two calls have to be there at once.
+shared = ["gate_meet"]

@@ -93,7 +93,7 @@ fn settings_are_read_by_every_command() {
 /// passed.
 #[test]
 fn real_c_finds_what_it_expects() {
-    all_of(&["absent", "hook", "layout", "modules", "owned", "pointers", "stack"].iter().flat_map(|n| [(n, &["--sanitize"][..]), (n, &[]), (n, &["--sanitize", "--pieces"])]).collect::<Vec<_>>(), |(name, how)| {
+    all_of(&["absent", "hook", "layout", "modules", "owned", "pointers", "shared", "stack"].iter().flat_map(|n| [(n, &["--sanitize"][..]), (n, &[]), (n, &["--sanitize", "--pieces"])]).collect::<Vec<_>>(), |(name, how)| {
         let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", how.len()));
         let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(wave(&format!("tests/c/{name}/{name}"))).arg("-o").arg(&out).args(*how));
         if !ok {
