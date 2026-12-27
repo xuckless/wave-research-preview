@@ -100,7 +100,7 @@ def prog : Tree → Read Prog
 def off : List Rules :=
   [{ handed := false }, { written := false }, { boxed := false }, { moved := false }, { branch := false }, { exact := false }, { early := false },
    { handedM := false }, { oneName := false }, { decided := false }, { noDyn := false }, { oneTag := false }, { openTag := false },
-   { allTags := false }, { asked := false }]
+   { allTags := false }, { asked := false }, { kept := false }]
 def bit (b : Bool) : String := if b then "1" else "0"
 def judge (P : Prog) : String :=
   let r := P.run 40
