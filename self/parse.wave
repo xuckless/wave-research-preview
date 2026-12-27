@@ -256,6 +256,9 @@ fn clause_expr(p: mut cursor.parser) -> tree.expr_id fails diag needs { alloc } 
     whole
 }
 
+// What a result may come from. `const` is a word of the language that also stands here.
+fn lender(p: mut cursor.parser) -> tree.path fails diag needs { alloc } { try cursor.path_or(mut p, "const") }
+
 fn head(p: mut cursor.parser) -> tree.head fails diag needs { alloc } {
     _ = try eat(mut p, "fn")
     let called = try name(mut p)
@@ -273,7 +276,7 @@ fn head(p: mut cursor.parser) -> tree.head fails diag needs { alloc } {
         var roots = vec.new[tree.path]()
         if name_is(p, 0, "from") {
             p.i += 1
-            roots = try chain(mut p, ",", cursor.path)
+            roots = try chain(mut p, ",", lender)
             if is(p, "[") or is(p, "(") { fail diag.syntax(at(p), "`from` names a path of fields, with no index and no call") }
         }
         ret = some(tree.ret(at: whole, mutable: mutable, ty: ty, optional: optional, from: move roots))

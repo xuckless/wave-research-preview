@@ -69,6 +69,8 @@ TIMES = [-1, 0, 1, 1, 2, 2, 3, 5]
 # What only one task has at a time.
 HALVES = ("reading", "writing")
 LENT = ("conn", "listener", *HALVES)
+# How many places a nursery has: most grow, and some have so few that `spawn` waits.
+PLACES = [None, None, None, 1, 2, 3]
 LEAVES = ("fail", "return", "break", "continue")
 # How often 13 bytes are sent at once, and how many are asked for. One direction has room for 65,536.
 SENT = [0, 1, 1, 2, 3, 20, 5000, 6000]
@@ -78,9 +80,34 @@ PORTS = [0, 0, 1, 1, 2]
 CALLED = [1, 1, 2, 3, 49152, 49152, 49153]
 
 
+class Sized(str):
+    """The name of a nursery, with how many places it has, if it has so many."""
+    def __new__(cls, name, size):
+        sized = super().__new__(cls, name)
+        sized.size = size
+        return sized
+
+
+def opens(name):
+    """How a nursery with this name is opened, and how a task is started in it."""
+    return f"nursery{f'[{name.size}]' if name.size else ''} {name}", f"{'await ' if name.size else ''}spawn({name}, "
+
+
 def inside(s):
     """The blocks directly inside a statement."""
     return {"loop": s[2:], "each": s[3:], "either": s[4:], "defer": s[2:], "nursery": [b for b in s[3:] if b is not None], "spawn": s[3:4], "listen": s[4:], "connect": s[4:], "accept": s[4:], "serve": s[5:], "halves": s[4:], "gives": s[4:]}.get(s[0], ())
+
+
+def ends(s):
+    """Whether nothing can follow this statement, so that the checker would refuse what does."""
+    if s[0] in LEAVES: return True
+    if s[0] == "gives": return stops(s[4]) and stops(s[5])
+    if s[0] == "halves": return stops(s[4])
+    return s[0] == "nursery" and stops(s[3]) and (s[4] is None or stops(s[4]))
+
+
+def stops(block):
+    return any(ends(s) for s in block)
 
 
 def fails(block, name=None):
@@ -111,7 +138,7 @@ class Program:
         rest = self.block(seen, 6, [], {"fail", "return"}, 0)
         if self.net: rest = self.network(seen) + rest
         # Most of them get stuck somewhere, which a deadline turns into a cancellation.
-        self.body += [("nursery", self.name("n"), 40, rest, [])] if self.r.random() < 0.7 else rest
+        self.body += [("nursery", Sized(self.name("n"), None), 40, rest, [])] if self.r.random() < 0.7 else rest
         self.lines = []
         self.write(self.body, 1)
         fallible = fails(self.body)
@@ -122,6 +149,9 @@ class Program:
         self.count += 1
         return f"{stem}{self.count}"
 
+    def places(self):
+        return Sized(self.name("n"), self.r.choice(PLACES))
+
     # ---- making one up
 
     def channels(self, n):
@@ -129,12 +159,12 @@ class Program:
 
     def network(self, seen):
         """Some who listen and some who call them."""
-        n, outer, tasks = self.name("n"), list(seen), []
+        n, outer, tasks = Sized(self.name("n"), None), list(seen), []
         for _ in range(self.r.randrange(1, 3)):
-            l, inner = self.name("l"), self.name("n")
+            l, inner = self.name("l"), self.places()
             rounds = [self.serve(l, inner, seen) for _ in range(self.r.randrange(1, 3))]
             some = self.block([*seen, ("listener", l)], 2, [(inner, list(seen))], {"break", "continue"}, 2) if self.r.random() < 0.3 else []
-            serving = ("nursery", inner, None, [("loop", self.r.randrange(1, 4), some + rounds)], None)
+            serving = ("nursery", inner, None, [("loop", self.r.randrange(1, 4), some if stops(some) else some + rounds)], None)
             if can_fail(serving): serving = (*serving[:4], [])
             tasks.append(("spawn", n, [], [("listen", self.name("listen "), l, self.r.choice(PORTS), [serving])], ()))
         for _ in range(self.r.randrange(1, 5)):
@@ -157,7 +187,7 @@ class Program:
 
     def halves(self, c, seen, size, depth, deferred):
         """Two tasks, each with a half of `c`, which nobody else has until both have ended."""
-        n, r, w = self.name("n"), self.name("r"), self.name("w")
+        n, r, w = self.places(), self.name("r"), self.name("w")
         rest = [v for v in seen if v[0] not in LENT]
         tasks = [self.spawn(n, [], [], size + 2, depth, [(kind, x)], rest) for kind, x in zip(HALVES, (r, w))]
         s = ("nursery", n, self.r.choice(TIMES) if self.r.random() < 0.4 else None, self.r.sample(tasks, 2) + self.block(rest, 1, [], (), depth + 2, deferred), None)
@@ -170,6 +200,7 @@ class Program:
             found = [v[at] for v in seen if v[0] == kind]
             return self.r.choice(found) if found else None
         for _ in range(self.r.randrange(1, size + 2)):
+            if stops(out): break
             reads, writes = (any_of("conn", 1) or any_of(half, 1) for half in HALVES)
             kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "poll", "each", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave", "halves", "read", "read_all", "write", "finish", "listen", "connect", "accept", "serve", "either", "gives"],
                                   [3, 6, 3, 1, 2, 3, 5, 2, 5, 3, 4, 3, 2, 2, 1, 3 * (not deferred), 5 * (depth < 5), 8 * bool(open), 1 * (depth > 1 and bool(ways)),
@@ -210,7 +241,7 @@ class Program:
                 takers = lambda some: [v for v in some if v[0] != "tx"]
                 body = self.block(takers(seen), small, [(n, takers(theirs)) for n, theirs in open], {*ways, "break", "continue"}, depth + 1, deferred)
                 # Most end before the senders do.
-                if not (body and body[-1][0] in LEAVES) and self.r.random() < 0.5: body.append(("break", None))
+                if not stops(body) and self.r.random() < 0.5: body.append(("break", None))
                 out.append(("each", self.name("each "), rx, body))
             elif kind == "notify" and sig: out.append(("notify", sig))
             elif kind == "wait" and sig: out.append(("wait", sig))
@@ -225,14 +256,17 @@ class Program:
                 out.append(("gives", self.r.choice(["if", "else", "match"]), self.r.random() < 0.5, x, [away, *some(rest, ())], some(seen, ways) if self.r.random() < 0.8 else []))
                 seen = rest
             elif kind == "spin": out.append(("spin", self.r.choice([3, 30, 64, 70])))
-            elif kind == "defer": out.append(("defer", self.r.random() < 0.3, self.block(seen, 2, [], (), depth + 2, True)))
+            elif kind == "defer":
+                out.append(("defer", self.r.random() < 0.3, self.block(seen, 2, [], (), depth + 2, True)))
+                # What it uses is still there when the block ends.
+                own = [x for x in own if repr(x[1]) not in repr(out[-1])]
             elif kind == "nursery" and open and not deferred and self.r.random() < 0.3:
                 out.append(self.cut_off(seen, open, ways, depth))
             elif kind == "nursery":
-                n = self.name("n")
+                n = self.places()
                 # Its tasks refer only to what is declared outside of it.
                 body = self.block(seen, small + 2, [*open, (n, list(seen))], {*ways, "fail"}, depth + 1, deferred)
-                for _ in range(self.r.randrange(1, 4)): body.insert(self.r.randrange(len(body) + 1) if self.r.random() < 0.3 else 0, self.spawn(n, seen, seen, small + 1, depth))
+                for _ in range(self.r.randrange(1, 4)): body.insert(self.r.randrange(len(body) + 1 - stops(body)) if self.r.random() < 0.3 else 0, self.spawn(n, seen, seen, small + 1, depth))
                 within = self.r.choice(TIMES) if self.r.random() < 0.3 else None
                 s = ("nursery", n, within, body, None)
                 if can_fail(s) and ("fail" not in ways or self.r.random() < 0.7): s = (*s[:4], self.block(seen, 1, open, ways, depth + 2, deferred))
@@ -259,7 +293,7 @@ class Program:
             elif kind == "leave":
                 out.append((self.r.choice(sorted(ways)), self.r.choice(ERRORS)))
                 return out if not last else out[:-1] + last
-        return out + last
+        return out if stops(out) else out + last
 
     def cut_off(self, seen, open, ways, depth):
         """A nursery whose time is up while it has room in a channel and ends of others, and tasks outside wait for those."""
@@ -275,7 +309,7 @@ class Program:
                 tasks.append(("spawn", outside, [(x, tx)], [("send", self.name("send "), x, 0, self.r.random() < 0.5, False)], ()))
             if self.r.random() < 0.3: ends.append(("defer", False, [("drain", self.name("drain "), rx, None)]))
         holds = ("send", self.name("send "), ends[0][1], time + 1, True, False)
-        return ("nursery", self.name("n"), time, [*ends, *self.r.sample(tasks, len(tasks)), holds], self.block(seen, 1, open, ways, depth + 2))
+        return ("nursery", Sized(self.name("n"), None), time, [*ends, *self.r.sample(tasks, len(tasks)), holds], self.block(seen, 1, open, ways, depth + 2))
 
     def spawn(self, n, theirs, seen, size, depth, gives=(), also=()):
         """A task, which sometimes gets a sender of its own, and all that its parent `gives` away."""
@@ -323,7 +357,7 @@ class Program:
                 put(f"    ok({new}) => {{")
                 put(f'        term.print("{s[1]} done")')
                 at = depth + 2
-                if kind == "serve": self.lines.append("    " * at + f"spawn({s[4]}, fn[move {new}]() {{"); at += 1
+                if kind == "serve": self.lines.append("    " * at + f"{opens(s[4])[1]}fn[move {new}]() {{"); at += 1
                 self.lines += ["    " * at + f"var {x} = move {new}", "    " * at + f"defer await net.close(move {x})"]
                 self.write(s[-1], at)
                 if kind == "serve": self.lines.append("    " * (at - 1) + "})")
@@ -340,7 +374,7 @@ class Program:
                 # Two patterns bind the name, and it outlasts the waits of the arm.
                 x, y = self.name("x"), self.name("y")
                 put(f'let {x} = {"left(" if s[2] else "right(3, "}"{s[1]}")')
-                braces(f"match {'move ' if s[3] else ''}{x} {{ left({y}) | right(_, {y}) =>", s[4], f"    term.print({y})")
+                braces(f"match {'move ' if s[3] else ''}{x} {{ left({y}) | right(_, {y}) =>", s[4], "" if stops(s[4]) else f"    term.print({y})")
                 put("}, nobody => { } }")
             elif kind == "gives":
                 _, how, first, _, away, kept = s
@@ -358,10 +392,10 @@ class Program:
             elif kind == "spawn":
                 for x, of in s[2]: put(f"let {x} = copy {of}")
                 takes = ", ".join([f"move {x}" for x, _ in s[2]] + [f"{'mut' if what in HALVES else 'move'} {x}" for what, x in s[4]])
-                braces(f"spawn({s[1]}, fn{f'[{takes}]' if takes else ''}()", s[3], "})")
+                braces(f"{opens(s[1])[1]}fn{f'[{takes}]' if takes else ''}()", s[3], "})")
             elif kind == "nursery":
                 _, name, within, body, handler = s
-                head = f"{'try ' if can_fail(s) and handler is None else ''}await nursery {name}{'' if within is None else f' within ms({within})'}"
+                head = f"{'try ' if can_fail(s) and handler is None else ''}await {opens(name)[0]}{'' if within is None else f' within ms({within})'}"
                 if handler is None: braces(head, body)
                 else:
                     e = self.name("e")
@@ -397,7 +431,7 @@ class Task:
 
 
 class Nursery:
-    def __init__(self, owner): self.owner, self.live, self.error, self.timed, self.joining = owner, 0, None, False, False
+    def __init__(self, owner, size=None): self.owner, self.live, self.error, self.timed, self.joining, self.free = owner, 0, None, False, False, size or float("inf")
 
 
 class Channel:
@@ -489,7 +523,8 @@ class Run:
         for task in [n.owner, *self.under(n.owner, n.owner.around.index(n))]:
             if task.line is None: continue
             self.in_cleanup(task)
-            if task.line != "tasks" and self.called_back(task):
+            # Who waits for a place in a nursery, this one or another, goes on waiting.
+            if task.line != "tasks" and not isinstance(task.line, Nursery) and self.called_back(task):
                 if isinstance(task.line, list): task.line.remove(task)
                 self.alarms = [a for a in self.alarms if a[2] is not task]
                 self.wake(task, "cancel")
@@ -766,7 +801,7 @@ class Run:
                 c, env[x] = env[x], None
                 self.lose(what, c)
         elif kind == "defer": later.append(s[1:])
-        elif kind == "spawn": self.spawn(s, env)
+        elif kind == "spawn": yield from self.spawn(s, env, me)
         elif kind == "halves":
             env[s[2]] = env[s[3]] = env[s[1]]
             yield from self.block(s[4], env, me, [])
@@ -785,7 +820,7 @@ class Run:
             if isinstance(new, str): return
             # It is closed as by a `defer` at the start of the block.
             body = [("close", x), *s[-1]]
-            if kind == "serve": self.spawn(("spawn", s[4], [], body, []), {**env, x: new})
+            if kind == "serve": yield from self.spawn(("spawn", s[4], [], body, []), {**env, x: new}, me)
             else: yield from self.block(body, {**env, x: new}, me, [])
         elif kind == "close": later.append((False, [("closes", s[1])]))
         elif kind == "closes":
@@ -803,7 +838,7 @@ class Run:
             self.alarm(self.clock + d, me, lambda: self.wake(me))
             yield from self.wait(me, "timer")
 
-    def spawn(self, s, env):
+    def spawn(self, s, env, me):
         _, name, takes, body, gives = s
         n, outside = env[name], env
         task, env = Task(n, n.around + [n]), dict(env)
@@ -812,6 +847,13 @@ class Run:
         for x, of in takes:
             env[x] = env[of]
             env[x].senders += 1
+        sized = n.free != float("inf")
+        if not n.free:
+            # No cancel ends this wait, since every task starts.
+            yield from self.wait(me, n)
+        else:
+            n.free -= 1
+            if sized: yield from self.happened(me)
         n.live += 1
         def life():
             error = None
@@ -820,10 +862,14 @@ class Run:
             if error: self.cancel(n, error)
             n.live -= 1
             task.ended = True
+            # The place passes on to the `spawn` that waits for it.
+            if n.owner.line is n: return self.wake(n.owner)
+            n.free += 1
             if not n.live and n.joining: self.wake(n.owner, self.joined(n))
         task.steps = life()
         self.tasks.append(task)
         self.ready.append(task)
+        if sized and self.called_back(me): raise Leave("cancel")
 
     def joined(self, n):
         """All has ended, and here it is settled how: a failure of its own goes before a cancel from outside."""
@@ -833,7 +879,7 @@ class Run:
 
     def nursery(self, s, env, me):
         _, name, within, body, handler = s
-        n, left = Nursery(me), None
+        n, left = Nursery(me, name.size), None
         n.around = list(me.around)
         if within is not None: self.alarm(self.clock + max(within, 0), n, lambda: self.cancel(n, "timed_out"))
         me.around.append(n)

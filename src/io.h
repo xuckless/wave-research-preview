@@ -364,7 +364,7 @@ static void wave_net_next(wave_net *n, int result) {
 #ifdef WAVE_PROC
     case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN: case IN_ASKED:
 #endif
-    case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN: case IN_C: case IN_FILE: case IN_LISTEN:
+    case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN: case IN_PLACE: case IN_C: case IN_FILE: case IN_LISTEN:
 #ifdef WAVE_ACROSS
     case IN_PARTS:
 #endif
@@ -503,7 +503,7 @@ static void wave_net_begin(wave_net *n) {
 #ifdef WAVE_PROC
     case IN_START: case IN_PIECE: case IN_END: case IN_STOP: case IN_RUN: case IN_ASKED:
 #endif
-    case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN: case IN_C: case IN_FILE:
+    case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN: case IN_PLACE: case IN_C: case IN_FILE:
 #ifdef WAVE_ACROSS
     case IN_PARTS:
 #endif

@@ -115,7 +115,7 @@ impl Cx<'_> {
         self.room_for_each([&task]);
         let spawn = Ex { at, ty: unit(), kind: ExKind::Spawn { nursery: name, task: Box::new(task), wait: Wait::No, times: hir::HANDS } };
         let certain = fails.is_empty();
-        let run = Ex { at, ty: unit(), kind: ExKind::Nursery { name, within: None, body: block(StKind::Do(spawn)), fails } };
+        let run = Ex { at, ty: unit(), kind: ExKind::Nursery { name, size: None, within: None, body: block(StKind::Do(spawn)), fails } };
         if certain { run } else { Ex { at, ty: unit(), kind: ExKind::Try(Box::new(run)) } }
     }
 

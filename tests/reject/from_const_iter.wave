@@ -1,0 +1,2 @@
+// E0306 an `iter fn` lends while its body runs
+iter fn f() -> str from const { yield "a" }

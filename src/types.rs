@@ -262,6 +262,10 @@ pub struct Reach {
     pub written: String,
 }
 
+/// The `Reach::param` of `from const`: no parameter, since none can have a word of the language for its name. What lies
+/// there lasts as long as the program, so no caller holds anything.
+pub const LASTING: &str = "const";
+
 #[derive(Debug, Clone)]
 pub struct Sig {
     pub kind: FnKind,
@@ -279,6 +283,10 @@ pub struct Sig {
 }
 
 impl Sig {
+    pub fn lasting(&self) -> bool {
+        self.from.iter().any(|r| r.param == LASTING)
+    }
+
     /// Whether `need` stands for what something does that this is given: a function `f`, or the method `t.get` of a type.
     pub fn given(&self, need: &str) -> bool {
         match passed(need).split_once('.') {
@@ -1549,6 +1557,9 @@ impl World {
             // What is moved in dies with the call, and a small value has no part to point at.
             let could = |p: &&(String, Mode, Ty)| p.1 != Mode::Move && self.class(&p.2) != Class::Copy && (p.1 == Mode::Mut || !matches!(lends, Some((true, _))));
             let could: Vec<_> = params.iter().filter(could).collect();
+            if could.is_empty() && !matches!(lends, Some((true, _))) && !kind.opens() {
+                d.fix(Fixer::Semantic, "write `from const` if it is a literal, a constant or a part of one", vec![Edit::after(h.ret.as_ref().unwrap().at, " from const")]);
+            }
             let own = h.ret.as_ref().filter(|r| r.optional && !r.mutable);
             let class = if could.len() == 1 && own.is_none() { Fixer::Mechanical } else { Fixer::Semantic };
             for (name, ..) in could {
@@ -1559,8 +1570,24 @@ impl World {
             }
             diags.push(d);
         }
+        let alone = from.len() == 1;
         let from: Vec<Reach> = from.iter().filter_map(|path| {
             let name = &path.parts[0];
+            if name == LASTING {
+                let refused = [
+                    (matches!(lends, Some((true, _))), "nothing changes what lasts as long as the program, so `from const` gives no `mut`", None),
+                    (kind.opens(), "an `access fn` and an `iter fn` lend while their body runs, so neither takes `from const`", None),
+                    (!alone, "`const` stands alone in a `from`", Some("a result that comes from a parameter may be a literal as it is, so leave `const` out")),
+                ];
+                for (_, why, hint) in refused.into_iter().filter(|r| r.0) {
+                    let mut d = Diag::new("E0306", path.at, why.into());
+                    if let Some(hint) = hint {
+                        d.hint(hint);
+                    }
+                    diags.push(d);
+                }
+                return Some(Reach { param: LASTING.into(), fields: vec![], written: LASTING.into() });
+            }
             let Some(i) = params.iter().position(|p| p.0 == *name) else {
                 diags.push(Diag::new("E0101", path.at, format!("there is no parameter `{name}`")));
                 return None;
@@ -1690,7 +1717,8 @@ impl World {
             // Each place that it may lend from is one that the interface names, or lies in one, whatever the parameter is
             // called here.
             let of = |s: &Sig, r: &Reach| s.params.iter().position(|p| p.0 == r.param);
-            let within = sig.from.iter().all(|r| want.from.iter().any(|w| of(want, w) == of(&sig, r) && r.fields.starts_with(&w.fields)));
+            // What lasts as long as the program is less than any place.
+            let within = sig.from.iter().all(|r| r.param == LASTING || want.from.iter().any(|w| of(want, w) == of(&sig, r) && r.fields.starts_with(&w.fields)));
             let asks = |g: &Generic| g.bounds.iter().map(Path::text).collect::<Vec<_>>();
             let own = |s: &Sig| s.generics.iter().filter(|g| g.name.text != "self" && !generics.iter().any(|h| h.name.text == g.name.text)).map(asks).collect::<Vec<_>>();
             let same = sig.params.len() == want.params.len()

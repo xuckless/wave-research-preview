@@ -286,7 +286,7 @@ static bool wave_is_alone(const task *t) {
   const scope *own = t->scope;
   // In a `defer` there is no other task.
   while (own->kind == SHIELD) own = own->up;
-  if (!n || own != &n->s || !n->join) return false;
+  if (!n || own != &n->s || !n->block) return false;
   // On another thread that is the task which keeps the hands, and on that of the caller the main task.
   const task *guest = x->visits.s.first;
   if (guest ? guest->next || n->s.owner != guest || n->s.up != &x->visits.s : n->s.owner != &x->main || n->s.up != &x->top) return false;
