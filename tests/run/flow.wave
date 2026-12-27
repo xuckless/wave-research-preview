@@ -177,3 +177,29 @@ test "a copy that leaves is made before what runs afterwards" {
     let row = with mut x = row_of(mut g) { x }
     assert row[0] == 1 and g.row[0] == 9
 }
+
+type duo = struct { kept: array[i64, 2], then: i64 }
+
+fn bumped(x: mut array[i64, 2]) -> i64 {
+    x[0] += 1
+    0
+}
+fn stepped(i: mut i64) -> i64 {
+    i += 1
+    0
+}
+fn nth(s: str, n: i64) -> i64 { len(s) + n }
+
+test "an operand is worth what it was at its turn" {
+    var v = vec.new[i64]()
+    push(mut v, len(v))
+    push(mut v, len(v))
+    assert v[1] == 1
+    var x = [5, 6]
+    let made = duo(kept: x, then: bumped(mut x))
+    let both = [x, [bumped(mut x), 0]]
+    assert made.kept[0] == 5 and both[0][0] == 6 and x[0] == 7
+    let words = ["ab", "cde"]
+    var i = 0
+    assert nth(words[i], stepped(mut i)) == 2 and i == 1
+}

@@ -114,7 +114,7 @@ The mode is written in the signature and repeated at the call.
 
 ### Second-class values
 
-References, views (`str`, `slice[t]`), closures, iterators and lock guards are second-class. One rule covers them all: they may be passed down and bound to a name, but never stored in a field, placed in a container, used as a type argument, reassigned, captured by `move`, or sent to another isolate. A function type may not return one. A value that holds a view is a view, however it was built and whether or not its type was written, so `ok(name)` beside a caught view refers into `name`. A structure that must remember a piece of text stores a `span { start, len }`. The one exception is a constant, whose texts are literals and whose files lie in the program, so that they live as long as it does (see Compile-time evaluation).
+References, views (`str`, `slice[t]`), closures, iterators and lock guards are second-class. One rule covers them all: they may be passed down and bound to a name, but never stored in a field, placed in a container, used as a type argument, reassigned, captured by `move`, or sent to another isolate. A function type may not return one. A value that holds a view is a view, however it was built and whether or not its type was written: a list written in place, such as `[name, rest]`, the result of `catch` on a call that lends a view, and `ok` of one. `array[t, n]` and `result[t, e]` alone may be written with a view for `t`, and such a value has every rule of a view: nothing stores it, no function gives it back, and no `move` closure takes it. Besides these, only `some`, written where a C function takes a view that may be absent, puts a view into a container, and it lasts as long as the call. A structure that must remember a piece of text stores a `span { start, len }`. The one exception is a constant, whose texts are literals and whose files lie in the program, so that they live as long as it does (see Compile-time evaluation).
 
 ### The hold rule
 
@@ -148,7 +148,7 @@ So `append(mut s, trim(s))` is an error because `s` is held twice, and `for word
 
 ### Evaluation order
 
-1. All value operands, including index expressions and the right side of an assignment, are evaluated left to right. An operand whose value is second-class holds its roots from the moment it is evaluated. So does what a call lends in front of an index: `row(v)[clear_all(mut v)]` is refused.
+1. All value operands, including index expressions and the right side of an assignment, are evaluated left to right. An operand whose value is second-class holds its roots from the moment it is evaluated. So does what a call lends in front of an index: `row(v)[clear_all(mut v)]` is refused. The arguments of a call are worked out from left to right, and each is worth what it was at its turn: what is copied anyway is a copy, and what is lent stays lent until the call. A later argument may read it, as in `push(mut v, len(v))`, and may not change it, so `f(x, bump(mut x))` is refused (`E0312`).
 2. Then places are resolved left to right. Bounds, stale-handle and moved-value checks happen here.
 3. Then the remaining holds begin and the call or assignment runs.
 
@@ -156,7 +156,7 @@ Once an operand has moved or produced a linear value, no later operand of that e
 
 4. `a <= x < b` is `a <= x and x < b` with `x` worked out once: `a`, then `x`, then `b`, and `b` only where the first comparison holds. Only two comparisons chain, and both go one way, with `<` or `<=`, or with `>` or `>=`. Any other row of them is refused (`E0002`).
 
-So `push(mut v, len(v))` is fine, and in `f(mut v[0], clear(mut v))` the bounds check sees the cleared vector and traps.
+So `v[0] = take_all(mut v)` traps, since the bounds check sees what `take_all` left.
 
 ### Returned references
 
@@ -1116,7 +1116,7 @@ fn insert_sorted(v: mut vec[i64], x: i64) needs { alloc }
 - `changes a.balance` lists all that a function may change in its `mut` parameters. The compiler checks it against the body, so it costs nothing at run time. Without it, any part of a `mut` parameter may change. For a public function whose `ensures` speak of a `mut` parameter, `check` then lists each field of it that the body changes and no clause mentions: those claim to tell how the call leaves it, and leave that out. Where no `ensures` speaks of the parameter, `mut` in the signature has said that it changes.
 - Arithmetic on integers inside a clause is done in 128 bits, so `ensures result == min(a + b, max_i64)` means what it says even when `a + b` does not fit. A clause that needs more than 128 bits traps.
 - Contract expressions may not fail or need anything but `alloc`. They run with a step limit. Contracts are not checked while another contract is being evaluated, so a spec may mention its own function.
-- An `invariant` may mention only private fields, since everyone could break one about a `pub` field (`E0608`). It is checked when a public function of the module builds the type, returns it, or finishes with `mut` access to it, on success, failure and cancellation.
+- An `invariant` may mention only private fields, since everyone could break one about a `pub` field (`E0608`). It is checked when a public function of the module builds the type, returns it, or finishes with `mut` access to it, on success, failure and cancellation: after the cleanup of a cancelled call, what it had as `mut` is looked at as after a failure. What it hands back or had `mut` access to is looked through: structs and enums, so also `option`, at any depth; not the items of arrays, lists, maps and pools, nor what a `box` holds, which `--audit` and tests look through. A check whose cost grew in silence with a size in a type is what this language does not do. What a `mutex` or a `dyn` holds is not looked at.
 - `example` and `traps` lines run on every check. They are allowed on functions that are effect-free apart from `alloc`.
 - Stateful tests go in `test "name" { }` blocks, and run on a simulated runtime with a virtual clock, seeded randomness, files in memory, see Files in a `test`, and a loopback network. They may use any effect.
 - **A test that calls C** runs only compiled. `check` leaves it out and says how many there are, in one line that is no error, and as `calls_c` in records. It never starts C, since C may do anything on the machine of somebody who only asked for a check. `wave ci` runs these tests, and so does a program that `wave build --tests` makes. What Wave does in them is on simulated time and in memory all the same. An `example` calls C only where a package answers for it, see C in a package, and is then left out and run in the same way.
@@ -3168,6 +3168,9 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `type big[t] = struct { next: option[box[big[vec[t]]]] }` | `wave build` did not end | `E0126` |
 | Sixty types that each hold two of the next | Nothing unsafe, but `wave check` did not end | Each type is looked into once |
 | `ok(s)` of a view, which a caught view gave its type, as in `if c { caught } else { ok(s) }` | The `result` held nothing, so `s` could be changed or freed while it was looked at | `E0312` |
+| A public function that handed back a broken value inside a struct or an `option`, had one there as `mut`, or, interpreted, was generic over its type | The invariant was not looked at, and code that trusted it went on with a value that broke it | A trap |
+| A public function that was cancelled while what it had as `mut` was broken | It handed the broken value back to code that trusts it | A trap |
+| `f(x, bump(mut x))`, where `x` is lent and `bump` changes it | `f` saw what `bump` left, and not what stood there | `E0312` |
 | `x == y` and `x < y` on errors of two types that look alike, such as two ids or two structs | Interpreted they could be equal, or stopped the interpreter, and compiled they were not | They differ, and go by the names of their types |
 | An `errdefer` that takes a value which was moved before it | The value was freed twice | `E0214` |
 | An `invariant` about a `pub` field | A caller broke it, and nobody noticed before the next public function | `E0608` |

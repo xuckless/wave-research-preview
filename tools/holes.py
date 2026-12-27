@@ -23,7 +23,7 @@ One in six changes what was matched inside the arm. `patterns.py` knows what eac
 of the changes a checker has to refuse. Those that pass run, and one in four of them also compiled with the sanitizers.
 
 The last one in six puts views into what is built of them and then changes a text, which `views.py` knows whether the value
-holds. They run in the same way.
+holds, or changes an argument of a call by a later one. They run in the same way.
 
 One program in three of each kind is read again with its declarations in another order, imports included. That may change
 where things are, and which test, example or constant comes first. The errors are the same, and so is all that `main` says.

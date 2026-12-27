@@ -1,0 +1,8 @@
+// E0203 a list of views is a view, and no struct stores it.
+type err = enum { no }
+type holder[t] = struct { v: t }
+fn view_of(s: str) -> str from s fails err { s }
+
+fn f(s: str) {
+    _ = holder(v: [s, s])
+}

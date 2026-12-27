@@ -1,10 +1,32 @@
-"""Programs for `holes.py` that put views into what is built of them: `catch`, the `ok` that a caught view gives its type,
-lists, and branches between these. One text is then changed while the value is still there. That is refused exactly when
-the value holds that text, so a value that holds too little is an accepted program that reads what was freed."""
+"""Programs for `holes.py` that put views into what is built of them: `catch`, the `ok` that a caught view or a written
+type gives its type, lists, and branches between these. One text is then changed while the value is still there. That is
+refused exactly when the value holds that text, so a value that holds too little is an accepted program that reads what
+was freed.
+
+Some change an argument of a call by a later one instead, which is refused exactly when the argument is lent."""
 import random
 
 TEXTS = 3
 DEPTH = 3
+# What a call may be given and a later argument change: the type of the parameter, how it is made and lent, the change,
+# what reads it, and whether it is lent, which no copy is.
+ARGUMENTS = [
+    ("i64", "5", "x", "x += 1", "a", False),
+    ("small", "small(n: 5)", "x", "x.n += 1", "a.n", False),
+    ("array[i64, 2]", "[5, 6]", "x", "x[0] += 1", "a[0]", True),
+    ("large", "large(at: [5, 6])", "x", "x.at[0] += 1", "a.at[0]", True),
+    ("string", '"a text {5}"', "x", 'for i in 0..50 {{ append(mut x, "more and more {{i}}") }}', "len(a)", True),
+    ("str", '"a text {5}"', "x", 'for i in 0..50 {{ append(mut x, "more and more {{i}}") }}', "len(a)", True),
+    ("str", '"a text {5}"', "x[2..]", 'for i in 0..50 {{ append(mut x, "more and more {{i}}") }}', "len(a)", True),
+    ("vec[i64]", "vec.new[i64]()", "x", "for i in 0..50 {{ push(mut x, i) }}", "len(a)", True),
+    ("mut vec[i64]", "vec.new[i64]()", "mut x", "for i in 0..50 {{ push(mut x, i) }}", "len(a)", True),
+]
+# The type as it is written, by the kind.
+WRITTEN = {"str": "str", "result": "result[str, err]"}
+
+
+def written(kind):
+    return WRITTEN[kind] if isinstance(kind, str) else f"array[{written(kind[1])}, 2]"
 
 
 class Program:
@@ -12,8 +34,12 @@ class Program:
         self.r = random.Random(seed)
         self.sources = set()
         self.count = 0
+        if self.r.random() < 0.25:
+            self.argument()
+            return
         kind = self.r.choice(["result", ("list", "result"), ("list", "str"), ("list", ("list", "result"))])
-        value = self.value(kind, DEPTH, False)
+        typed = self.r.random() < 0.3
+        value = self.value(kind, DEPTH, typed)
         changed = self.r.randrange(TEXTS)
         self.pries = changed in self.sources
         texts = [f'    var t{i} = "a text that is long enough for the heap {i}"' for i in range(TEXTS)]
@@ -25,11 +51,29 @@ class Program:
             *texts,
             "    var n = 0",
             f"    for round in 0..2 {{",
-            f"        let v = {value}",
+            f"        let v{': ' + written(kind) if typed else ''} = {value}",
             f'        for i in 0..50 {{ append(mut t{changed}, "more and more {{i}}") }}',
             *("        " + line for line in self.read(kind, "v")),
             "    }",
             '    term.print("{n}")',
+            "}",
+            "",
+        ])
+
+    def argument(self):
+        ty, made, lent, change, read, self.pries = self.r.choice(ARGUMENTS)
+        self.text = "\n".join([
+            "import term",
+            "type small = copy struct { n: i64 }",
+            "type large = copy struct { at: array[i64, 2] }",
+            f"fn changed(x: mut {'string' if ty == 'str' else ty.removeprefix('mut ')}) -> i64 needs {{ alloc }} {{",
+            "    " + change.format(),
+            "    0",
+            "}",
+            f"fn taken(a: {ty}, n: i64) -> i64 {{ {read} + n }}",
+            "fn main() needs { io.term, alloc } {",
+            f"    var x = {made}",
+            f'    term.print("{{taken({lent}, changed(mut x))}}")',
             "}",
             "",
         ])

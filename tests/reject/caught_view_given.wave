@@ -1,0 +1,8 @@
+// E0203 a caught view is a view, and a generic function might keep it.
+type err = enum { no }
+fn view_of(s: str) -> str from s fails err { s }
+
+fn id[t](x: move t) -> t { move x }
+fn f(s: str) {
+    _ = id(catch view_of(s))
+}

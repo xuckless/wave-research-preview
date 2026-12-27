@@ -1,0 +1,12 @@
+// E0312 an argument is worth what it was at its turn, so no later one changes what is lent
+fn bump(x: mut array[i64, 2]) -> i64 {
+    x[0] += 1
+    0
+}
+
+fn first(a: array[i64, 2], n: i64) -> i64 { a[0] + n }
+
+fn f() {
+    var x = [5, 6]
+    _ = first(x, bump(mut x))
+}

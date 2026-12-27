@@ -122,10 +122,10 @@ fn made_then_moved_on(s: mut string) needs { alloc } {
     append(mut s, "{p}{moved(mut p)}{p}")
 }
 
-// The place is looked at after the pieces, and is another one by then.
+// The index of a place is what it was at its turn, whatever the pieces make of it.
 fn after_the_pieces(s: mut vec[string]) needs { alloc } {
     var i = 0
-    append(mut s[i], "{bump(mut i)}{i}{change(mut s[0])}")
+    append(mut s[i], "{bump(mut i)}{i}")
 }
 
 // ---- printed
@@ -259,10 +259,10 @@ test "pieces that look at the text or change each other" {
     assert p.lines[0] == r#"asecond["a", "second"]"#
 }
 
-test "the place comes after the pieces" {
+test "an index is taken before the pieces" {
     var v = collect(split("a,b", ","))
     after_the_pieces(mut v)
-    assert v == collect(split("a!112,b", ",")) or v == collect(split("a!,b112", ","))
+    assert v == collect(split("a11,b", ","))
 }
 
 test "printed" {

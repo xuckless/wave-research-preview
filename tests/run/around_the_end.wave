@@ -34,8 +34,10 @@ fn main() needs { alloc, io.term } {
             for i in 0..n { assert r[i] == plain[i] and other.ring[i] == "{plain[i]}!" }
             if n == 5 {
                 // Full, and a turn round leaves the last in front.
-                push_front(mut r, pop_back(mut r))
-                insert_at(mut plain, 0, pop(mut plain))
+                let last = pop_back(mut r)
+                push_front(mut r, move last)
+                let end = pop(mut plain)
+                insert_at(mut plain, 0, move end)
             }
             var i = 0
             drain(move r, fn[mut i, mut seen](s: move string) {

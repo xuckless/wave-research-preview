@@ -314,6 +314,20 @@ pub enum Meaning {
     Value,
 }
 
+/// The types of the library that keep values of their type arguments: which arguments, and whether only a build with
+/// `--audit` looks into them, since there may be any number.
+const KEEPERS: &[(&str, &[usize], bool)] = &[
+    ("array", &[0], true),
+    ("box", &[0], true),
+    ("vec", &[0], true),
+    ("buf", &[0], true),
+    ("ringbuf", &[0], true),
+    ("slice", &[0], true),
+    ("store", &[1], true),
+    ("map", &[0, 1], true),
+    ("pool", &[0], true),
+];
+
 #[derive(Default)]
 pub struct World {
     pub types: Table<String, TypeInfo>,
@@ -1390,7 +1404,10 @@ impl World {
                     }
                 }
                 let table = self.in_constant && self.may_keep_texts(&name);
-                for a in args.iter().filter(|a| self.class(a) == Class::View && !["items", "slice.two", "map.view"].contains(&name.as_str()) && !(table && self.is_text(a))) {
+                // A list and a caught value may hold views, and are then views themselves.
+                // The first so many of them may be views.
+                let holds = [("items", 1), ("slice.two", 1), ("map.view", 2), ("array", 1), ("result", 1)].iter().find(|h| h.0 == name).map_or(0, |h| h.1);
+                for a in args.iter().skip(holds).filter(|a| self.class(a) == Class::View && !(table && self.is_text(a))) {
                     let mut d = Diag::new("E0201", t.at, format!("`{a}` is a reference and cannot be a type argument"));
                     if name == "option" {
                         let whole = if let Ty::Named(n, of) = a && n == "slice" { Ty::Named("vec".into(), of.clone()) } else { Ty::Named("string".into(), Vec::new()) };
@@ -1510,6 +1527,9 @@ impl World {
         let lends = h.ret.as_ref().filter(|r| r.mutable || r.optional || !r.from.is_empty()).map(|r| (r.mutable, r.optional));
         if matches!(&ret, Ty::Fn(f) if !f.pointer) {
             diags.push(Diag::new("E0201", h.name.at, "a closure is only passed down, so no function returns one".into()));
+        }
+        if ["array", "result"].iter().any(|n| ret.is(n)) && self.class(&ret) == Class::View {
+            diags.push(Diag::new("E0201", h.name.at, format!("`{ret}` holds references, and no function gives one back")));
         }
         let from: &[Path] = h.ret.as_ref().map_or(&[], |r| &r.from);
         if kind != FnKind::C && from.is_empty() && (lends.is_some() || self.class(&ret) == Class::View) {
@@ -1754,6 +1774,20 @@ impl World {
     pub fn keeps_texts(&self, ty: &Ty) -> bool {
         let Ty::Named(name, args) = ty else { return false };
         self.may_keep_texts(name) && self.class(ty) == Class::View && args.iter().all(|a| self.class(a) != Class::View || self.is_text(a))
+    }
+
+    /// The types of the values that a value of `ty` holds. One of the library's that may hold any number of them holds
+    /// them only where `all` says so.
+    pub fn contents(&self, ty: &Ty, all: bool) -> Vec<Ty> {
+        let Ty::Named(name, args) = ty else { return Vec::new() };
+        if name == "one_of" {
+            return args.clone();
+        }
+        if let Some((_, kept, far)) = KEEPERS.iter().find(|k| k.0 == name) {
+            return if all || !far { kept.iter().map(|i| args[*i].clone()).collect() } else { Vec::new() };
+        }
+        let fields = self.fields(ty).into_iter().flatten().map(|f| f.1);
+        fields.chain(self.variants(ty).into_iter().flat_map(|v| v.3)).collect()
     }
 
     pub fn fields(&self, ty: &Ty) -> Option<Vec<(String, Ty)>> {
