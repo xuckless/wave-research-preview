@@ -1,0 +1,14 @@
+// E0312 what holds views holds all that its parts refer into, however deep they lie.
+type err = enum { no }
+
+fn view_of(s: str) -> str from s fails err { s }
+
+fn f() needs { alloc } {
+    var t = "number {1}"
+    let kept = [catch view_of("lit"), ok(t[0..])]
+    append(mut t, "more")
+    match kept[1] {
+        ok(s) => { _ = len(s) },
+        err(_) => { },
+    }
+}

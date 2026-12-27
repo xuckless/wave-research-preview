@@ -114,7 +114,7 @@ The mode is written in the signature and repeated at the call.
 
 ### Second-class values
 
-References, views (`str`, `slice[t]`), closures, iterators and lock guards are second-class. One rule covers them all: they may be passed down and bound to a name, but never stored in a field, placed in a container, used as a type argument, reassigned, captured by `move`, or sent to another isolate. A function type may not return one. A structure that must remember a piece of text stores a `span { start, len }`. The one exception is a constant, whose texts are literals and whose files lie in the program, so that they live as long as it does (see Compile-time evaluation).
+References, views (`str`, `slice[t]`), closures, iterators and lock guards are second-class. One rule covers them all: they may be passed down and bound to a name, but never stored in a field, placed in a container, used as a type argument, reassigned, captured by `move`, or sent to another isolate. A function type may not return one. A value that holds a view is a view, however it was built and whether or not its type was written, so `ok(name)` beside a caught view refers into `name`. A structure that must remember a piece of text stores a `span { start, len }`. The one exception is a constant, whose texts are literals and whose files lie in the program, so that they live as long as it does (see Compile-time evaluation).
 
 ### The hold rule
 
@@ -3132,6 +3132,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `type a = struct { w: option[wrap[a]] }`, where a `wrap[t]` holds a `t` | The type has no size, and `wave build` did not end | `E0104` |
 | `type big[t] = struct { next: option[box[big[vec[t]]]] }` | `wave build` did not end | `E0126` |
 | Sixty types that each hold two of the next | Nothing unsafe, but `wave check` did not end | Each type is looked into once |
+| `ok(s)` of a view, which a caught view gave its type, as in `if c { caught } else { ok(s) }` | The `result` held nothing, so `s` could be changed or freed while it was looked at | `E0312` |
 | `x == y` and `x < y` on errors of two types that look alike, such as two ids or two structs | Interpreted they could be equal, or stopped the interpreter, and compiled they were not | They differ, and go by the names of their types |
 | An `errdefer` that takes a value which was moved before it | The value was freed twice | `E0214` |
 | An `invariant` about a `pub` field | A caller broke it, and nobody noticed before the next public function | `E0608` |

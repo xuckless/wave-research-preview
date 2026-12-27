@@ -53,6 +53,28 @@ Nothing here is proved; "held" means the programs that were written did not get 
 | memcmp and padding, hashing | only plain numbers | read only | f57f0462 |
 | room made before a loop (room.rs) | no more than before | read only | f57f0462 |
 
+## Every kind of expression, and where the roots of a view of that kind come from
+
+Since 2026-12-27 the class of the type decides: what is a view refers into all that its parts do. Every build stops
+with an internal error where a view holds nothing though a part of it holds something.
+
+- Found before that: `ok(s)` typed by a caught view held nothing, and the text could be freed under it. `E0312` now.
+- `Int`, `Float`, `Bool`, `Str`, `File`, `Const`, `FnName`, `NoRef`, `End`, `Bad`: no roots, it lasts as long as the program.
+- `Local`: the variable.
+- `Field`, `Index`: what they are a part of.
+- `Struct`, `Variant` (`some`, `ok`, `err`), `Array`: all parts.
+- `Call`: the arguments that `from` names, or all of them for an `access fn` or `iter fn`. A function value and a C
+  function return no view (not attacked further).
+- `Closure`: what it captures.
+- `SomeRef`, `MutRef`: the place.
+- `Move`: the place, or what it moves.
+- `Try`, `CatchResult`: what the call gave. `CatchBlock`: that, and its block.
+- `Block`, `If`, `Match`, `With`, `Nursery`: every arm. A `let` or a binding stands for its own roots when it leaves.
+- `Lock`: the mutexes.
+- `Old`: read on entry, where only clauses look at it.
+- `Range`, `Binary`, `Join`, `Neg`, `Not`, `BitNot`, `Convert`, `Truncate`, `Box`, `Dyn`, `Copy`, `Spawn`, `Quant`,
+  `Return`, `Fail`, `Break`, `Continue`: never a view. The compiler stops if one is.
+
 ## Open, for the owner to decide
 
 1. SPEC says an invariant "is checked when a public function of the module builds the type, returns it, or finishes with
