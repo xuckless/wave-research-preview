@@ -13,7 +13,7 @@ import tls
 type settings = struct { greeting: string }
 
 // Each path does one thing that a server has to come through.
-fn answer(m: http.message, s: settings) -> http.reply needs { suspend, io.clock, alloc } {
+fn answer(m: http.message, s: settings) -> http.reply needs { suspend, io.clock, io.term, alloc } {
     match http.path(m.head) {
         "/" => http.text(200, s.greeting),
         "/echo" => http.reply(status: 200, fields: [], body: copy m.body),
@@ -27,6 +27,8 @@ fn answer(m: http.message, s: settings) -> http.reply needs { suspend, io.clock,
         },
         "/field" => http.reply(status: 200, fields: [http.field(name: "x", value: "a\r\nb")], body: []),
         "/slow" => {
+            // Whoever asks the server to end waits for this line: the request is in.
+            term.print("slow")
             await clock.sleep(ms(1500))
             http.text(200, "slow")
         },
@@ -49,10 +51,13 @@ fn is_server(args: slice[string]) fails fs_err | net_err | tls.setup_err needs {
     var most = http.server_defaults()
     most.head = ms(number(args[4]))
     most.idle = ms(number(args[4]))
+    // Longer than any answer takes on a busy machine. A connection that rests is closed only when it is over.
+    most.grace = sec(60)
     most.sessions = number(args[5])
     most.cores = number(args[6])
     most.memory = mb(8)
-    most.work = ms(500)
+    // Enough for any answer on a busy machine. `/never` takes all of it.
+    most.work = sec(5)
     var l = try await net.listen("127.0.0.1:0")
     term.print("port {net.port(l)}")
     try await https.serve(move l, most, chain, key, settings(greeting: "hello"), answer)

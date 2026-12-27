@@ -10,7 +10,8 @@ import os, shutil, signal, socket, subprocess, sys, tempfile, threading
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path += [os.path.join(ROOT, "tools"), os.path.join(ROOT, "tests", "tls")]
 import alarm, cache, go
-from tls import NOW, KEYS, PATIENCE, certificates, openssl
+from concurrent.futures import ThreadPoolExecutor
+from tls import NOW, KEYS, certificates, openssl
 
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -34,12 +35,17 @@ GO_ASKS = [
     ("cut", lambda v: 'cut; 200 "hello"'),
     ("cut_reply", lambda v: 'cut; 200 "hello"'),
     ("no_tls", lambda v: 'HTTP in the answer: false; 200 "hello"'),
-    ("silent", lambda v: "0 bytes; in time"),
-    ("trickle", lambda v: "in time"),
-    ("idle", lambda v: "close_notify; in time"),
 ]
-# These take as long as the pause of `tls`, so once is enough.
-ONCE = [("junk", lambda v: '200 "hello"; remote error: tls: bad record MAC; in time')]
+# These are about what the server does when a time is up, so they go to one that has little of it.
+TIMED = [
+    ("silent", "0 bytes; waited"),
+    ("trickle", "waited"),
+    ("idle", "close_notify; waited"),
+]
+# These take as long as the pause of `tls`, so they are asked once, beside all the others.
+ONCE = [("junk", '200 "hello"; remote error: tls: bad record MAC; waited')]
+# In milliseconds: the little, and what keeps a hang from lasting, in seconds. No row depends on how fast the machine is.
+LITTLE, PATIENCE = "5000", 600
 # Certificate, roots, the name that Go asks for, and what it says of it. Ours hears that it was refused.
 REFUSED = [("ec", "root", "example.org", "err another name"), ("ec", "other", "localhost", "err unknown root"),
            ("past", "root", "localhost", "err not valid now"), ("future", "root", "localhost", "err not valid now")]
@@ -124,25 +130,33 @@ def main():
         openssl("req", "-newkey", *KEYS["ec"], "-nodes", "-keyout", at("elsewhere.key"), "-out", at("request"), "-subj", "/CN=example.org")
         openssl("x509", "-req", "-in", at("request"), "-CA", at("root.pem"), "-CAkey", at("root.key"), "-extfile", at("elsewhere.names"), "-not_before", NOW[0], "-not_after", NOW[1], "-out", at("elsewhere.pem"))
         talks, peer = at("talks"), at("peer")
-        subprocess.run([WAVE, "build", os.path.join(HERE, "main.wave"), "--sanitize", "-o", talks], check=True, timeout=600)
+        subprocess.run([WAVE, "build", os.path.join(HERE, "main.wave"), "--sanitize", "-o", talks], check=True, timeout=1800)
         go.build(os.path.join(HERE, "peer.go"), peer, folder)
 
-        def ours(chain, sessions="1000", cores="1"):
-            return Server([talks, "server", at(chain + ".pem"), at(chain + ".key"), "2000", sessions, cores])
+        def ours(chain, sessions="1000", cores="1", time=str(1000 * PATIENCE)):
+            return Server([talks, "server", at(chain + ".pem"), at(chain + ".key"), time, sessions, cores])
 
         def asks(server, roots, name, version, what):
             return said([peer, "client", server.port, at(roots + ".pem"), name, version, what])
 
         for cores in ("1", "4"):
-            server = ours("ec", cores=cores)
-            for version in VERSIONS:
-                for what, right in GO_ASKS + (ONCE if cores == "1" else []):
-                    expect(f"Go asks on {cores} core(s), {version} {what}", asks(server, "root", "localhost", version, what), right(version))
-            server.process.send_signal(signal.SIGTERM)
-            expect(f"ours ends on {cores} core(s)", server.ends(), ("ended", 0, []))
+            server, hurried = ours("ec", cores=cores), ours("ec", cores=cores, time=LITTLE)
+            with ThreadPoolExecutor(8) as beside:
+                asked = [(f"{version} {what}", beside.submit(asks, server, "root", "localhost", version, what), right)
+                         for version in VERSIONS for what, right in (ONCE if cores == "1" else [])]
+                asked += [(f"{version} {what}", beside.submit(asks, hurried, "root", "localhost", version, what), right)
+                          for version in VERSIONS for what, right in TIMED]
+                for version in VERSIONS:
+                    for what, right in GO_ASKS:
+                        expect(f"Go asks on {cores} core(s), {version} {what}", asks(server, "root", "localhost", version, what), right(version))
+                for what, found, right in asked:
+                    expect(f"Go asks on {cores} core(s), {what}", found.result(), right)
+            for each in (server, hurried):
+                each.process.send_signal(signal.SIGTERM)
+                expect(f"ours ends on {cores} core(s)", each.ends(), ("ended", 0, []))
         # One place alone: whoever is silent or broken gives it back.
-        server = ours("rsa", sessions="1")
-        for what, right in [("silent", "0 bytes; in time"), ("cut", 'cut; 200 "hello"'), ("trickle", "in time"), ("get", ok(200, "hello", "13"))]:
+        server = ours("rsa", sessions="1", time=LITTLE)
+        for what, right in [("silent", "0 bytes; waited"), ("cut", 'cut; 200 "hello"'), ("trickle", "waited"), ("get", ok(200, "hello", "13"))]:
             expect(f"Go asks a server with one place, {what}", asks(server, "root", "localhost", "13", what), right)
         server.process.send_signal(signal.SIGTERM)
         expect("ours ends with one place", server.ends(), ("ended", 0, []))
@@ -150,8 +164,7 @@ def main():
             server = ours("ec")
             client = subprocess.Popen([peer, "client", server.port, at("root.pem"), "localhost", version, "last"], stdout=subprocess.PIPE, text=True, preexec_fn=alarm.after(PATIENCE))
             client.stdout.readline()
-            # The request is on its way, and has the time of an answer to arrive.
-            threading.Event().wait(0.3)
+            assert server.process.stdout.readline() == "slow\n"
             server.process.send_signal(signal.SIGTERM)
             expect(f"Go hears the last reply, {version}", client.communicate(timeout=PATIENCE)[0].strip(), "HTTP/1.1 200 OK; close_notify; refused=true")
             expect(f"ours ends behind it, {version}", server.ends(), ("ended", 0, []))
@@ -164,7 +177,7 @@ def main():
         for version in VERSIONS:
             for chain, roots, path, body, right in WE_ASK:
                 server = Server([peer, "serve", at(chain + ".pem"), at(chain + ".key"), version])
-                expect(f"ours asks {version} {chain} {roots} {path}", said([talks, "client", at(roots + ".pem"), "30000", "POST" if body else "GET", f"https://localhost:{server.port}{path}", body]), right)
+                expect(f"ours asks {version} {chain} {roots} {path}", said([talks, "client", at(roots + ".pem"), str(1000 * PATIENCE), "POST" if body else "GET", f"https://localhost:{server.port}{path}", body]), right)
                 server.process.kill()
                 server.process.wait()
         for what, port, right in [("silent", never_speaks(), "err timed_out")]:

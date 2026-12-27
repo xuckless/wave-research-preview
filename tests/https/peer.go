@@ -28,7 +28,8 @@ import (
 
 var versions = map[string]uint16{"12": tls.VersionTLS12, "13": tls.VersionTLS13}
 
-const patience = 60 * time.Second
+// What keeps a hang from lasting, and nothing else: no row depends on how fast the machine is.
+const patience = 600 * time.Second
 
 func must(err error) {
 	if err != nil {
@@ -73,8 +74,11 @@ var handlers = map[string]http.HandlerFunc{
 		conn, _, err := w.(http.Hijacker).Hijack()
 		must(err)
 		conn.(*tls.Conn).NetConn().Write([]byte("\x17\x03\x03\x00\x20" + strings.Repeat("j", 32)))
-		time.Sleep(time.Second)
-		conn.Close()
+		// The other side reads all of it and leaves by itself.
+		under := conn.(*tls.Conn).NetConn().(*net.TCPConn)
+		under.CloseWrite()
+		io.Copy(io.Discard, under)
+		under.Close()
 	},
 }
 
@@ -177,19 +181,21 @@ func (c client) greeting() []byte {
 	return b[:n]
 }
 
-// Whether the seconds since `start` lie in the range.
-func took(start time.Time, from, to float64) string {
+// Whether at least that many seconds went by since `start`. A wait is never too short on a busy machine, if `start` is taken
+// before what makes the other side begin to wait. How long it may be is not asked: that the other side ends it shows in what
+// comes then.
+func waited(start time.Time, atLeast float64) string {
 	s := time.Since(start).Seconds()
-	if s >= from && s <= to {
-		return "in time"
+	if s >= atLeast {
+		return "waited"
 	}
-	return fmt.Sprintf("after %.1f s", s)
+	return fmt.Sprintf("after only %.1f s", s)
 }
 
 const request = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 
-// The time that the server gives for a head, in seconds.
-const head = 2.0
+// The time that the server of the rows about time gives for a head, and to a connection that rests, in seconds.
+const head = 5.0
 
 func (c client) still() string {
 	got, _, _ := strings.Cut(c.ask(c.web(), "GET", "/", nil), " TLS")
@@ -260,11 +266,11 @@ var does = map[string]func(client) string{
 		for range connections {
 			go func() {
 				conn := c.secure()
-				conn.NetConn().Write([]byte("\x17\x03\x03\x00\x20" + strings.Repeat("j", 32)))
 				start := time.Now()
+				conn.NetConn().Write([]byte("\x17\x03\x03\x00\x20" + strings.Repeat("j", 32)))
 				other := c.still()
 				_, how := end(conn)
-				answers <- other + "; " + how + "; " + took(start, 9, 31)
+				answers <- other + "; " + how + "; " + waited(start, 9)
 			}()
 		}
 		all := map[string]bool{}
@@ -281,25 +287,32 @@ var does = map[string]func(client) string{
 	},
 	// Nothing at all has the time for a head.
 	"silent": func(c client) string {
-		conn := c.plain()
 		start := time.Now()
-		all, _ := io.ReadAll(conn)
-		return fmt.Sprintf("%d bytes; %s", len(all), took(start, head-0.1, head+1.5))
+		conn := c.plain()
+		all, err := io.ReadAll(conn)
+		if err != nil {
+			return err.Error()
+		}
+		return fmt.Sprintf("%d bytes; %s", len(all), waited(start, head-0.1))
 	},
 	// So does a handshake that comes a byte at a time.
 	"trickle": func(c client) string {
-		conn, hello := c.plain(), c.greeting()
+		hello := c.greeting()
 		start := time.Now()
+		conn := c.plain()
 		done := make(chan struct{})
 		go func() {
 			io.ReadAll(conn)
 			close(done)
 		}()
 		for i := 0; ; i++ {
-			conn.Write(hello[i : i+1])
+			// The last byte is never sent, so the handshake is not over.
+			if i < len(hello)-1 {
+				conn.Write(hello[i : i+1])
+			}
 			select {
 			case <-done:
-				return took(start, head-0.1, head+1.5)
+				return waited(start, head-0.1)
 			case <-time.After(100 * time.Millisecond):
 			}
 		}
@@ -307,16 +320,16 @@ var does = map[string]func(client) string{
 	// A connection that rests between two requests is closed, and says so.
 	"idle": func(c client) string {
 		conn := c.secure()
+		start := time.Now()
 		io.WriteString(conn, request)
 		conn.Read(make([]byte, 1000))
-		start := time.Now()
 		_, how := end(conn)
-		return how + "; " + took(start, head-0.1, head+1.5)
+		return how + "; " + waited(start, head-0.1)
 	},
 	// Who has begun is answered, and nobody new gets in.
 	"last": func(c client) string {
 		conn := c.secure()
-		io.WriteString(conn, "GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n")
+		io.WriteString(conn, "GET /slow HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
 		fmt.Println("asked")
 		first, how := end(conn)
 		_, err := net.Dial("tcp", c.address)

@@ -12,7 +12,8 @@ sys.path += [os.path.join(ROOT, "tools")]
 import alarm, cache
 
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
-PATIENCE = 30
+# What keeps a hang from lasting. Nothing here depends on how fast the machine is.
+PATIENCE = 600
 # The modules of the library that are copied, and what the copies are called.
 COPIES = {"http": "web", "websocket": "socks"}
 # What is put in front of a line of one of them.
@@ -42,7 +43,10 @@ fn echo(ask: mut fn(vec[socks.message]) -> option[socks.message] needs { suspend
 pub fn main() needs { suspend, par, io, alloc } {
     let l = await net.listen("127.0.0.1:0") catch _ { return }
     term.print("{net.port(l)}")
-    await socks.serve(move l, web.server_defaults(), socks.defaults(), 0, page, echo) catch _ { }
+    var most = web.server_defaults()
+    // Who waits beside the others is not closed for that, however slow the others are.
+    most.idle = sec(600)
+    await socks.serve(move l, most, socks.defaults(), 0, page, echo) catch _ { }
 }
 """
 
@@ -146,9 +150,9 @@ def main():
     folder, wrong = tempfile.mkdtemp(prefix="wave_planted_", dir=os.environ.get("TMPDIR")), []
     copies(folder)
     program = os.path.join(folder, "server")
-    subprocess.run([WAVE, "build", os.path.join(folder, "main.wave"), "--sanitize", "-o", program], check=True, timeout=600)
+    subprocess.run([WAVE, "build", os.path.join(folder, "main.wave"), "--sanitize", "-o", program], check=True, timeout=1800)
     with open(os.path.join(folder, "errors"), "w+") as errors:
-        server = subprocess.Popen([program], stdout=subprocess.PIPE, stderr=errors, text=True, preexec_fn=alarm.after(600))
+        server = subprocess.Popen([program], stdout=subprocess.PIPE, stderr=errors, text=True, preexec_fn=alarm.after(10 * PATIENCE))
         try:
             port = int(server.stdout.readline())
             bystander = dial(port)

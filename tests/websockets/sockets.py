@@ -13,7 +13,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path += [os.path.join(ROOT, "tools"), os.path.join(ROOT, "tests", "tls"), os.path.join(ROOT, "tests", "https")]
 import alarm, cache
 from https import Server, said
-from tls import PATIENCE, certificates
+from tls import certificates
+from https import PATIENCE
 
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
 MAGIC = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -99,6 +100,23 @@ def closes(c):
         got.append((first, payload))
 
 
+def queued(path, here, there):
+    """The bytes that lie unread for the socket from port `there` to port `here`, by the list of the system."""
+    with open(path) as f:
+        for line in f.readlines()[1:]:
+            local, remote, _, queues = line.split()[1:5]
+            if local.endswith(f":{here:04X}") and remote.endswith(f":{there:04X}"):
+                return int(queues.split(":")[1], 16)
+    return 0
+
+
+def taken(c):
+    """Waits until the server has read all that was sent, so that what comes next comes to it by itself. A system that keeps no
+    list of its sockets gives no way to tell, and there parts may arrive together."""
+    while os.path.exists("/proc/net/tcp") and queued("/proc/net/tcp", c.getpeername()[1], c.getsockname()[1]):
+        os.sched_yield()
+
+
 def broken(port):
     """Each broken frame, sent in two parts that are cut at each byte, and byte by byte."""
     wrong, count = [], 0
@@ -109,7 +127,7 @@ def broken(port):
             with c:
                 for part in parts:
                     c.sendall(part)
-                    threading.Event().wait(0.002)
+                    taken(c)
                 got = closes(c)
                 count += 1
                 if got != ([], code):
@@ -197,7 +215,7 @@ def main():
     try:
         certificates(folder)
         sockets = at("sockets")
-        subprocess.run([WAVE, "build", os.path.join(HERE, "main.wave"), "--sanitize", "-o", sockets], check=True, timeout=600)
+        subprocess.run([WAVE, "build", os.path.join(HERE, "main.wave"), "--sanitize", "-o", sockets], check=True, timeout=1800)
         secure = [sockets, "secure", at("ec.pem"), at("ec.key")]
         # The clients of others against ours, with a long rest so that a slow machine is not pinged.
         for name, tool in (("node", NODE), ("bun", BUN)):
@@ -205,16 +223,21 @@ def main():
                 left_out.append(name)
                 continue
             for scheme, start in (("ws", [sockets, "server"]), ("wss", secure)):
-                server = Server([*start, "1000", "20000"])
+                server = Server([*start, "1000", str(1000 * PATIENCE)])
                 done = subprocess.run([tool, os.path.join(HERE, "client.mjs"), f"{scheme}://localhost:{server.port}", at("root.pem")], capture_output=True, text=True, timeout=5 * PATIENCE,
                                       env={**os.environ, "NODE_EXTRA_CA_CERTS": at("root.pem")})
                 expect(f"{name} over {scheme}", done.stdout.split("\n")[:-1], SPOKEN)
                 server.process.send_signal(signal.SIGTERM)
                 expect(f"ours ends after {name} over {scheme}", server.ends(), ("ended", 0, []))
-        server = Server([sockets, "server", "500", "700"])
+        # No ping comes between the parts of a broken frame, however long they take.
+        server = Server([sockets, "server", "500", str(1000 * PATIENCE)])
         rows, found = broken(server.port)
         count += rows
         wrong += found
+        server.process.send_signal(signal.SIGTERM)
+        expect("ours ends after the broken frames", server.ends(), ("ended", 0, []))
+        # This one pings who rests, and a client has that long to answer it.
+        server = Server([sockets, "server", "500", "5000"])
         for what, got, right in by_hand(server.port):
             expect(what, got, right)
         # Whoever is there when it is asked to end hears that.

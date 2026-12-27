@@ -15,7 +15,7 @@ import alarm, cache
 from tls import certificates
 
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
-CORES, CLIENTS, ROUNDS, PATIENCE = 4, 12, 6, 120
+CORES, CLIENTS, ROUNDS, PATIENCE = 4, 12, 6, 600
 
 
 def built(folder, program, name):
@@ -166,6 +166,10 @@ def room(port):
         while not member.hears().endswith(f"hello {n}"):
             pass
         members.append(member)
+    # Nothing of the hellos still waits for anybody when the rounds begin.
+    for member in members[:-1]:
+        while not member.hears().endswith(f"hello {len(members) - 1}"):
+            pass
 
     def heard(member, word):
         got = set()
