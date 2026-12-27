@@ -54,11 +54,29 @@ pub fn typed(l: load.loaded) -> string needs { alloc } {
                 for f in found { line(mut p, 1, "error {f.code} {path} {places(f.at)}") }
             },
             done_tree(made) => {
-                for one in made { definition(mut p, checked.w.kinds, one) }
+                for one in made {
+                    let lowered_text = tree_text(checked.w.kinds, one)
+                    append(mut p.out, lowered_text)
+                }
             },
         }
     }
     replace(mut p.out, "")
+}
+
+// A definition that is neither refused nor unbuilt has no expression that stands for something refused. The passes
+// behind this one take that for granted. A store cannot be walked, so the lines are read.
+fn tree_text(k: kinds, d: check.lowered) -> string needs { alloc }
+    audit ensures no_bad(result)
+{
+    var p = printer(out: "")
+    definition(mut p, k, d)
+    replace(mut p.out, "")
+}
+
+fn no_bad(text: str) -> bool {
+    for line in lines(text) { if starts_with(trim(line), "bad : ") { return false } }
+    true
 }
 
 fn definition(p: mut printer, k: kinds, d: check.lowered) needs { alloc } {

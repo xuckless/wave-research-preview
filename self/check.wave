@@ -89,7 +89,10 @@ pub fn check(p: program) -> checked needs { alloc } {
             var found: vec[world.finding] = []
             var i = before
             while i < len(c.w.found) {
-                if not starts_with(c.w.found[i].code, "E08") {
+                // What stands between Wave and C is for step 3, and leaves a tree with a hole in it.
+                if starts_with(c.w.found[i].code, "E08") {
+                    context.missing(mut c, "c")
+                } else {
                     push(mut found, world.finding(part: c.w.found[i].part, code: copy c.w.found[i].code, at: c.w.found[i].at))
                 }
                 i = i + 1
