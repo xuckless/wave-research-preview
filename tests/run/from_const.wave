@@ -1,0 +1,64 @@
+// `from const`: a result that lives as long as the program, so that no caller holds anything for it.
+import term
+
+type kind = copy enum { one, two }
+type box_of = struct { name: string }
+
+const table: array[u32, 3] = [7, 8, 9]
+const names: array[str, 2] = ["x", "y"]
+const title: str = "title"
+
+fn word(k: kind) -> str from const {
+    match k { one => "one", two => "two" }
+}
+
+fn named(i: i64) -> str from const {
+    if i == 0 { return names[i] }
+    if i == 1 { return title[0..2] }
+    let w = word(one)
+    w
+}
+
+fn all_of() -> array[u32, 3] from const { table }
+fn rest() -> slice[u32] from const { table[1..] }
+fn part(i: i64) -> u32 from const { table[i] }
+fn whole() -> string from const { "text" }
+fn maybe(i: i64) -> str? from const { if i == 0 { some("some") } else { none } }
+
+// What was lent is free again at once: nothing of it is in the result.
+fn held(x: mut string) -> str from const needs { alloc } {
+    append(mut x, "!")
+    word(one)
+}
+
+// An implementation may promise more than its interface.
+interface labelled { fn label(x: self) -> str from x }
+interface fixed { fn tag(x: self) -> str from const }
+
+impl labelled for box_of { fn label(x: box_of) -> str from const { "box" } }
+
+impl fixed for box_of { fn tag(x: box_of) -> str from const { "tag" } }
+
+fn tag_of(x: dyn[fixed]) -> str from const { tag(x) }
+
+fn kept() -> str from const needs { alloc } {
+    let b = box_of(name: "n")
+    label(b)
+}
+
+fn main() needs { io.term, alloc } {
+    var s: string = "s"
+    let w = held(mut s)
+    append(mut s, w)
+    term.print("{w} {s}")
+    term.print("{named(0)} {named(1)} {named(2)}")
+    term.print("{len(all_of())} {len(rest())} {part(2)} {whole()} {kept()}")
+    let b = dyn[fixed](box_of(name: "n"))
+    term.print("{tag_of(b)}")
+    with m = maybe(0) { term.print(m) } else { }
+    with m = maybe(1) { term.print(m) } else { term.print("none") }
+}
+
+test "a result that lasts" {
+    assert word(two) == "two"
+}

@@ -180,11 +180,13 @@ fn tally_line(counts: mut map[string, u32], line: str) needs { alloc } {
 ```
 
 - `from` is always written, and may name several read or `mut` parameters: `from a, b` holds both. It may not name a `move` parameter, which dies with the call.
+- `from const` says that the result lives as long as the program, so the caller holds nothing for it: `fn word(k: kind) -> str from const { match k { a => "one", b => "two" } }`. What may be given is a literal, a constant or a part of one, and what another `from const` function gives. Anything that leads back to a parameter, to a local of the function or to a value without a name is refused (`E0306`). A small value that is copied is no reference, so under `from const` as under `from a` it may be computed. A table of texts is returned by no function, as before (see Compile-time evaluation).
+- `const` stands alone and takes no `mut`. `from a, const` is refused (`E0306`): what comes from `a` may be a literal as it is. An `access fn` and an `iter fn` lend while their body runs, so neither takes it.
 - A read-only result leaves its source readable, even one passed by `mut`: after `let w = word(mut r)`, `len(r.text)` is fine and `skip(mut r)` is not. The function that changed `r` is over, and nothing can change through `w`. The shared types, which do change through a read reference, lend what they hold only in a `lock` block.
 - `from` may also name a place inside a parameter, by a path of fields: `fn text_at(p: parser, i: i64) -> str from p.tree.src`. Then only that place is held, by the rules for disjoint parts, so `p.i += 1` is fine while the text is in use, and changing, moving or lending as `mut` `p`, `p.tree` or `p.tree.src` is not. A path has no index and no call (`E0002`), and goes through the fields of structs, also of one in a `box` (`E0117`). Several may each be a path, as in `from p.a, p.b`.
 - What a function gives back lies in the place that `from` names, and nowhere wider (`E0306`). Where it passes on what another function gave, the two paths are put together: `inner(p.tree)` with `from t.src` gives `p.tree.src`. That holds where the argument is a place, such as a variable, a field of it or a `let` that names one. What a call gave, passed straight on, lies only somewhere in what it came from, and no path is added. The same holds for a `let` of a range, whose items are counted anew.
 - On a `pub` function, and on a method of a `pub` interface and its `impl`, each field on the path is one that callers can see, so that no private field becomes a promise (`E0305`).
-- A method in an `impl` may promise what its interface does or less: each place it names is one that the interface names, or lies in one (`E0108`).
+- A method in an `impl` may promise what its interface does or less: each place it names is one that the interface names, or lies in one (`E0108`). `from const` names no place, so it may stand where the interface says `from x`, and not the other way round.
 - The result of an `access fn` or `iter fn` is lent while its body runs, so a caller holds all of its arguments as before. A path says there what it may yield.
 - The path is part of the signature: `spec.lock` and `context` show it.
 - The body is checked against its own clause. The caller sees only the clause.
@@ -1897,7 +1899,8 @@ method   = head { clause } block
 head     = "fn" name [ generics ] "(" [ param { "," param } ] ")" [ "->" ret ]
            [ "fails" fail { "|" fail } ] [ needs ]
 param    = name ":" [ "mut" | "move" ] type
-ret      = [ "mut" ] type [ "?" ] [ "from" path { "," path } ]
+ret      = [ "mut" ] type [ "?" ] [ "from" lender { "," lender } ]
+lender   = path | "const"
 fail     = path
 needs    = "needs" "{" [ effect { "," effect } ] "}"
 effect   = [ "await" ] path | "par"

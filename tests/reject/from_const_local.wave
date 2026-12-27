@@ -1,0 +1,5 @@
+// E0306 a `string` of the function's own ends with it
+fn f() -> str from const needs { alloc } {
+    let s: string = "abc"
+    s
+}

@@ -1,0 +1,2 @@
+// E0306 what a parameter lends ends with the caller's hold, not with the program
+fn f(s: str) -> str from const { s[0..1] }

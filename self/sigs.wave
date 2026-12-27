@@ -100,6 +100,15 @@ pub fn sig(p: program, w: mut world, part: i64, kind: tree.fn_kind, front: slice
     if kind != fn_c and len(written_from) == 0 and lent { say(mut w, "E0301", part, head.name.at) }
     for path in written_from {
         let name = "{names.shown(program.tree_of(p, part).names, path.parts[0])}"
+        if name == "const" {
+            var mutable = false
+            if lends is some(how) { mutable = how.mutable }
+            if mutable { say(mut w, "E0306", part, path.at) }
+            if kind == fn_access or kind == fn_iter { say(mut w, "E0306", part, path.at) }
+            if len(written_from) > 1 { say(mut w, "E0306", part, path.at) }
+            push(mut from, world.reach(param: copy name, fields: [], written: copy name))
+            continue
+        }
         var found: option[i64] = none
         for i, x in params {
             if x.name == name {

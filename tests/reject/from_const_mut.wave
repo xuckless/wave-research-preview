@@ -1,0 +1,2 @@
+// E0306 nothing changes what lasts as long as the program
+fn f() -> mut u32 from const { 1 }
