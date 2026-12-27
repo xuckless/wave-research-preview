@@ -1,0 +1,7 @@
+// E0205 what was only lent to this function may be in C already, for another task that it was lent to
+type db = linear extern struct {}
+extern "c" fn db_query(d: cptr[db]) -> c_int needs { ffi, suspend }
+
+fn ask(d: cptr[db]) needs { suspend, ffi } {
+    _ = await db_query(d)
+}
