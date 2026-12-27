@@ -1459,7 +1459,7 @@ fn programs_as_shipped_print_the_same() {
 
 /// What `tests/run/module_traps` says on the way out when it is given a word, each `@` followed by a place in `geo/steps.wave`.
 const PLACES: &[(&str, &str)] = &[
-    ("over", "@:7:5: 200\n@:4:33: trap: 200 + 100 does not fit in `u8`\n"),
+    ("over", "@:7:5: 200\n@:4:24: trap: 200 + 100 does not fit in `u8`\n"),
     ("down", "@:17:4: trap: the stack is full: 10000 calls deep, in `deeper`\n"),
     ("contract", "@:12:14: trap: this `requires` of `half` is false: the sides are 3 and 3\n"),
     ("here", "#:9:29: trap: 4 + 9223372036854775807 does not fit in `i64`\n"),

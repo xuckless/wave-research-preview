@@ -72,7 +72,7 @@ impl World {
         self.write(&format!("{name}/wave.toml"), &self.settings(name, version, "", deps));
         let imports: String = deps.iter().map(|(dep, _)| format!("import {}\n", dep.split_once(' ').unwrap().0)).collect();
         let calls: String = deps.iter().map(|(dep, _)| format!(" + {}.which()", dep.split_once(' ').unwrap().0)).collect();
-        self.write(&format!("{name}/{name}.wave"), &format!("{imports}\npub fn which() -> i64 needs {{}} {{\n    return {which}{calls}\n}}\n"));
+        self.write(&format!("{name}/{name}.wave"), &format!("{imports}\npub fn which() -> i64 {{\n    return {which}{calls}\n}}\n"));
         self.tag(name, version);
     }
 
@@ -157,7 +157,7 @@ fn what_is_locked_stays_and_needs_no_network() {
     may.set_readonly(false);
     holds(&world.wave("app", &["vendor"]), true, &["2 packages are in `vendor/`"]);
     std::fs::set_permissions(&kept, may).unwrap();
-    std::fs::write(&kept, "pub fn which() -> i64 needs {} {\n    return 666\n}\n").unwrap();
+    std::fs::write(&kept, "pub fn which() -> i64 {\n    return 666\n}\n").unwrap();
     runs(&world);
     std::fs::rename(world.0.join("app/vendor"), world.0.join("vendor_away")).unwrap();
     holds(&world.wave("app", &["check"]), false, &["E0810 there is no version 1.0.0"]);
@@ -207,7 +207,7 @@ fn dependencies_are_added_and_removed() {
     world.write("low/low.wave", "import fs\n\npub fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {\n    var f = try await fs.open(path)\n    try await fs.read_all(mut f)\n}\n");
     world.tag("low", "1.2.0");
     world.write("one/wave.toml", &world.settings("one", "1.0.0", "\"alloc\"", &[("low 1.2", "\"alloc\", \"suspend\", \"io.fs.read\"")]));
-    world.write("one/one.wave", "import low\n\npub fn twice(n: i64) -> i64 needs {} {\n    return 2 * n\n}\n");
+    world.write("one/one.wave", "import low\n\npub fn twice(n: i64) -> i64 {\n    return 2 * n\n}\n");
     world.tag("one", "1.0.0");
     world.write("app/wave.toml", "[package]\nname = \"app\"\nversion = \"1.0.0\"\ntoolchain = \"0.3\"\nneeds = [\"io.term\", \"alloc\"] # mine\n\n# and this\n");
     world.write("app/main.wave", "import term\n\nfn main() needs { alloc, io.term } {\n    term.print(\"hi\")\n}\n");
@@ -245,7 +245,7 @@ fn a_path_counts_for_the_package_itself_only() {
     world.release("one", "1.0.0", &[("low 1.0", "")]);
     // The copy of the owner gives another number.
     copy_all(&world.0.join("low"), &world.0.join("mine"));
-    world.write("mine/low.wave", "pub fn which() -> i64 needs {} {\n    return 7\n}\n");
+    world.write("mine/low.wave", "pub fn which() -> i64 {\n    return 7\n}\n");
     world.program(&["one 1.0", "low 1.0"]);
     let with_path = |folder: &str, dep: &str| {
         let settings = format!("{folder}/wave.toml");

@@ -25,7 +25,7 @@ pub type tally = struct {
 }
     invariant seen >= more
 
-pub fn add(t: mut tally, n: i64) needs {}
+pub fn add(t: mut tally, n: i64)
     changes t.seen
 {
     t.seen = max(n, t.more)
@@ -37,22 +37,22 @@ pub type spot = extern struct {
 }
 
 pub interface sized {
-    fn size(self: self) -> i64 needs {}
+    fn size(self: self) -> i64
 }
 
 impl sized for pair {
-    fn size(self: pair) -> i64 needs {} {
+    fn size(self: pair) -> i64 {
         return self.left + self.right
     }
 }
 
 pub const most: i64 = 10
 
-fn fair(n: i64) -> bool needs {} {
+fn fair(n: i64) -> bool {
     return deeper(n)
 }
 
-fn deeper(n: i64) -> bool needs {} {
+fn deeper(n: i64) -> bool {
     return n >= 0
 }
 
@@ -65,12 +65,12 @@ pub fn half(n: i64) -> i64 fails wrong needs { alloc }
     return n / 2
 }
 
-pub fn plain(p: pair) -> i64 needs {} {
+pub fn plain(p: pair) -> i64 {
     // It says so little.
     return p.left
 }
 
-fn own(n: i64) -> i64 needs {} {
+fn own(n: i64) -> i64 {
     return n
 }
 "#;
@@ -88,8 +88,8 @@ const CHANGES: &[(&str, &str, &[&str])] = &[
     ("    seen: i64,\n    more: i64,\n}\n    invariant seen >= more\n", "    seen: i64,\n}\n", &[]),
     ("changes t.seen", "changes t.seen, t.more", &[]),
     // More than before.
-    ("pub fn plain(p: pair) -> i64 needs {} {", "pub fn plain(p: pair) -> i64 needs {}\n    ensures result == p.left\n{", &["strengthened kit.plain ensures `result == p.left` is new"]),
-    ("pub fn plain(p: pair) -> i64 needs {} {", "pub fn plain(p: pair) -> i64 needs {}\n    example plain(pair(left: 1, right: 2)) == 1\n{", &["strengthened kit.plain example `plain(pair(left: 1, right: 2)) == 1` is new"]),
+    ("pub fn plain(p: pair) -> i64 {", "pub fn plain(p: pair) -> i64\n    ensures result == p.left\n{", &["strengthened kit.plain ensures `result == p.left` is new"]),
+    ("pub fn plain(p: pair) -> i64 {", "pub fn plain(p: pair) -> i64\n    example plain(pair(left: 1, right: 2)) == 1\n{", &["strengthened kit.plain example `plain(pair(left: 1, right: 2)) == 1` is new"]),
     ("needs { alloc }", "needs {}", &["strengthened kit.half needs `alloc` no longer"]),
     ("fn own(", "pub fn own(", &["strengthened kit.own is new"]),
     // Less, or something that others have to follow.
@@ -97,13 +97,13 @@ const CHANGES: &[(&str, &str, &[&str])] = &[
     ("    ensures result <= n\n", "", &["weakened kit.half ensures `result <= n` no longer"]),
     ("    example (catch half(4)) == ok(2)\n", "", &["weakened kit.half example `(catch half(4)) == ok(2)` no longer"]),
     ("    ensures result <= n\n", "    requires n < 1000\n    ensures result <= n\n", &["weakened kit.half requires `n < 1000` is new"]),
-    ("pub fn plain(p: pair) -> i64 needs {} {", "pub fn plain(p: pair) -> i64 needs { alloc } {", &["weakened kit.plain needs `alloc` is new"]),
+    ("pub fn plain(p: pair) -> i64 {", "pub fn plain(p: pair) -> i64 needs { alloc } {", &["weakened kit.plain needs `alloc` is new"]),
     ("plain(p: pair) -> i64", "plain(p: pair, n: i64) -> i64", &["weakened kit.plain `fn(p: kit.pair, n: i64) -> i64`, and before `fn(p: kit.pair) -> i64`"]),
-    ("plain(p: pair) -> i64 needs {} {\n    // It says so little.\n    return p", "plain(q: pair) -> i64 needs {} {\n    return q", &["weakened kit.plain `fn(q: kit.pair)"]),
+    ("plain(p: pair) -> i64 {\n    // It says so little.\n    return p", "plain(q: pair) -> i64 {\n    return q", &["weakened kit.plain `fn(q: kit.pair)"]),
     ("    low,\n", "    low,\n    odd,\n", &["weakened kit.wrong `variant odd()` is new"]),
     ("    pub right: i64,\n", "    pub right: i64,\n    more: bool,\n", &["weakened kit.pair `plain owned type with private fields`"]),
     ("    x: i32,\n    y: i32,\n", "    y: i32,\n    x: i32,\n", &["weakened kit.spot has the same parts in another order"]),
-    ("fn size(self: self) -> i64 needs {}\n", "fn size(self: self) -> i64 needs { alloc }\n", &["weakened kit.sized `fn size("]),
+    ("fn size(self: self) -> i64\n", "fn size(self: self) -> i64 needs { alloc }\n", &["weakened kit.sized `fn size("]),
     // Nothing public changed, and yet nobody may take one into an isolate any more.
     ("inside: i64", "inside: blob", &["weakened kit.hidden stays `out of isolates` is new"]),
     // Only a person can tell.
