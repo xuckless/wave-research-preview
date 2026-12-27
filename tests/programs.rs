@@ -1170,7 +1170,7 @@ fn nothing_here_fills_the_users_cache() {
             } else if path.extension().is_some_and(|e| e == "py") {
                 let text = std::fs::read_to_string(&path).unwrap();
                 // Whoever has `WAVE` from another script imports what that one does.
-                if (text.contains("\nWAVE = ") || text.contains("\"debug\" / \"wave\"")) && text.contains("\"build\"") && !text.lines().any(|l| l.starts_with("import cache")) {
+                if (text.contains("\nWAVE = ") || text.contains("\"debug\" / \"wave\"")) && text.contains("\"build\"") && !text.lines().any(|l| l.strip_prefix("import ").is_some_and(|all| all.split(", ").any(|m| m == "cache"))) {
                     wrong.push(path.display().to_string());
                 }
             }
