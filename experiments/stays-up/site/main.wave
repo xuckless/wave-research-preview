@@ -1,0 +1,132 @@
+// The small site that stays up: pages from templates with values, files from a folder and a planted trap.
+//
+//     site FOLDER                serves FOLDER over HTTP until it is asked to end
+//     site FOLDER CHAIN KEY      the same over HTTPS
+//
+// FOLDER holds `templates/`, `values.json` and `files/`. Everything is read anew for each request.
+import files
+import folders
+import fs
+import http
+import https
+import json
+import net
+import paths
+import template
+import term
+import text
+import tls
+import url
+
+type settings = struct { folder: string }
+
+// As in examples/pages: each file with `.html` at its end is a template by its name without that.
+fn templates_in(folder: str) -> template fails folders_err | files_err | fs_err | template_err needs { suspend, io.fs.read, alloc } {
+    var sources: vec[template.source] = []
+    var w = folders.new_walk(folder)
+    while true {
+        let e = match try await folders.next(mut w) { some(e) => e, none => break }
+        if not ends_with(e.path, ".html") { continue }
+        push(mut sources, template.source(name: copy text.without_end(paths.name(e.path), ".html"), text: try await files.read_text(e.path)))
+    }
+    try template.read(html, sources)
+}
+
+fn filled(folder: str, name: str, values: json) -> http.reply needs { suspend, io.fs.read, alloc } {
+    let pages = await templates_in("{folder}/templates") catch _ { return http.text(500, "no templates\n") }
+    let page = template.fill(pages, name, values) catch _ { return http.text(404, "no such page\n") }
+    http.reply(status: 200, fields: [http.field(name: "Content-Type", value: "text/html; charset=utf-8")], body: copy bytes(page))
+}
+
+// The page with the values of the site.
+fn page(folder: str, name: str) -> http.reply needs { suspend, io.fs.read, alloc } {
+    let written = await files.read_text("{folder}/values.json") catch _ { return http.text(500, "no values\n") }
+    let read = json.parse(move written) catch _ { return http.text(500, "broken values\n") }
+    await filled(folder, name, json.copied(read, json.top(read)))
+}
+
+// The search page, filled with what the one who asks has sent.
+fn search(folder: str, u: url) -> http.reply needs { suspend, io.fs.read, alloc } {
+    var asked = ""
+    let pairs = url.pairs(u) catch _ { return http.text(400, "a broken query\n") }
+    for p in pairs { if p.name == "q" { asked = copy p.value } }
+    await filled(folder, "search", object([json.member(name: "asked", value: text(move asked)), json.member(name: "found", value: list([]))]))
+}
+
+fn whole(root: str, name: str) -> vec[u8] fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open_under(root, name)
+    defer await fs.close(move f)
+    var got: vec[u8] = []
+    while true {
+        let part = try await fs.read(mut f, 65536)
+        if len(part) == 0 { break }
+        append(mut got, part)
+    }
+    got
+}
+
+fn file(folder: str, name: str) -> http.reply needs { suspend, io.fs.read, alloc } {
+    match catch await whole("{folder}/files", name) {
+        ok(body) => http.reply(status: 200, fields: [http.field(name: "Content-Type", value: "application/octet-stream")], body: move body),
+        err(not_found) => http.text(404, "no such file\n"),
+        err(_) => http.text(403, "not to be had\n"),
+    }
+}
+
+fn answer(m: http.message, s: settings) -> http.reply needs { suspend, io.fs.read, alloc } {
+    let u = url.read("http://site{http.target(m.head)}") catch _ { return http.text(400, "no address\n") }
+    let parts = url.segments(u) catch _ { return http.text(400, "no address\n") }
+    if len(parts) == 0 { return http.text(200, "the site that stays up\n") }
+    match copy parts[0] {
+        "page" => await page(s.folder, join(parts[1..], "/")),
+        "search" => await search(s.folder, u),
+        "files" => await file(s.folder, join(parts[1..], "/")),
+        // The planted trap: without a body this divides by zero.
+        "trap" => http.text(200, "{1 / len(m.body)}"),
+        _ => http.text(404, "there is nothing here\n"),
+    }
+}
+
+// Times are short enough that slow and silent clients are sent away many times an hour. `work` is time on the clock, so it is
+// wide: a busy machine is no mistake of a session.
+fn limits() -> http.server_limits {
+    var most = http.server_defaults()
+    most.head = sec(20)
+    most.body = sec(20)
+    most.reply = sec(30)
+    most.idle = sec(20)
+    most.sessions = 64
+    most.memory = mb(16)
+    most.work = sec(60)
+    most
+}
+
+fn read_bytes(path: str) -> vec[u8] fails files_err | fs_err needs { suspend, io.fs.read, alloc } {
+    try await files.read_bytes(path)
+}
+
+fn serves(args: slice[string]) fails net_err | files_err | fs_err | tls.setup_err needs { suspend, par, io.fs.read, io.net.listen, io.clock, io.proc, io.rand, io.term, alloc } {
+    let said = settings(folder: copy args[1])
+    var chain: vec[u8] = []
+    var key: vec[u8] = []
+    if len(args) == 4 {
+        chain = try await read_bytes(args[2])
+        key = try await read_bytes(args[3])
+    }
+    var l = try await net.listen("127.0.0.1:0")
+    term.print("port {net.port(l)}")
+    if len(args) == 4 {
+        try await https.serve(move l, limits(), chain, key, said, answer)
+    } else {
+        try await http.serve(move l, limits(), said, answer)
+    }
+    term.print("ended")
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, par, io.fs.read, io.env, io.net.listen, io.clock, io.proc, io.rand, io.term, alloc } {
+    await serves(args) catch e {
+        term.print_error("no server: {e}")
+        return 1
+    }
+    0
+}
