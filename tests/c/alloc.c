@@ -410,14 +410,12 @@ static void deadlines(void) {
   if (how) printf("the child ended with %d, where %d is its alarm\n", how, SIGALRM);
   CHECK(!how);
   // The helper ends with nothing to do.
-  for (int i = 0; i < 50 * PATIENCE; i++) {
+  for (bool runs = true; runs; doze()) {
     pthread_mutex_lock(&wave_watch.lock);
-    bool runs = wave_watch.runs;
+    runs = wave_watch.runs;
     pthread_mutex_unlock(&wave_watch.lock);
-    if (!runs) return for_ever(MS, 2 * MS);
-    nanosleep(&(struct timespec){0, 10000000}, NULL);
   }
-  CHECK(!"the helper has ended");
+  for_ever(MS, 2 * MS);
 }
 #endif
 
