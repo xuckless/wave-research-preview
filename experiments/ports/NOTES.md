@@ -75,6 +75,10 @@ handling of lines that are not JSON, and of lines over 64 KiB, follows that summ
 | Later findings | E0613 5, E0002 3, E0402 1 | E0201 1 |
 | Lines that only turn JSON or XML into values and back (without blank and comment lines) | about 125 (31 out, 94 in) | about 210 (30 JSON in, 180 XML out) |
 
+Do not read the last row as a third that a derive would save. Most of the 125 lines of the REST service imitate Go: its words for
+errors, names of fields in letters of any size, and three states for a field. Reading a type with six fields, a list and an option
+among them, takes 19 lines in plain Wave.
+
 Examples. rest, out: `member("user_id", json.from_i64(a.user_id)),`; in: `c.title = try text_field(d, m.value, "title")`.
 junit, XML out: `attribute(mut out, "failures", "{n.failures}")`; JSON in:
 `unwrapped(pkg: try event_text(d, "Package"), text: try event_text(d, "Output"))`.
