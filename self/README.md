@@ -1,7 +1,9 @@
 # self: a compiler of Wave in Wave
 
 So far it lexes, parses, formats, loads a program of several files, collects its names, types and signatures, and checks
-the bodies of what calls nothing generic. The rest of the bodies, ownership and effects come next, then the C backend. The compiler in Rust stays the one that people use, and the judge of
+and checks
+bodies, generic calls and methods too. Closures, function values, contracts and tasks, then ownership and effects come
+next, then the C backend. The compiler in Rust stays the one that people use, and the judge of
 this one.
 
 ## Layout
@@ -31,6 +33,7 @@ Each file imports only files above it, but for `statements`, `expressions` and `
 | `infer.wave`, `literals.wave`, `operators.wave`, `forms.wave` | Expressions |
 | `fit.wave` | Whether a type fits, and how a value is taken or changed |
 | `calls.wave`, `namespaces.wave`, `constructors.wave`, `through.wave`, `lookup.wave` | Which function a call means, and its arguments |
+| `solving.wave`, `requirements.wave` | Type parameters, their bounds, and what a call does through one |
 | `matches.wave`, `coverage.wave` | `match`, and whether its arms cover every case |
 | `typedump.wave` | The typed tree, in the form that `wave dump --typed` prints too |
 
@@ -68,10 +71,9 @@ out of the folder, which Wave cannot see. Then `self typed` and `wave dump --typ
 place, or the codes and places of the mistakes. What `self/` does not check yet has a reason, and each reason a row of
 `UNBUILT`, with the folders where it must not come up. `WHOLE` names the folders whose files the Rust compiler refuses
 only when it looks at the program as a whole.
-The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,415 definitions in 2,114 files, 4,027 were
-checked and agreed, and 5,388 were not checked, by the first reason met: a generic call 2,531, a contract 939, C 707, a
-function value 479, a nursery 217, `par for` 122, `yield` 97, a type argument 80, `isolate` 74, an invariant 60, a closure
-35, `dyn` 25, a channel 14, `for in move` 8.
+The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,439 definitions in 2,114 files, 6,234 were
+checked and agreed, and 3,205 were not checked, by the first reason met: a contract 939, C 722, a function value 694, a
+nursery 339, `par for` 160, `yield` 138, `isolate` 86, an invariant 60, a closure 42, a channel 16, `for in move` 9.
 
 Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`). By hand:
 
@@ -121,6 +123,20 @@ run, milliseconds for one round, the middle of 9 runs and the least and most:
 
 The same machine, with a load of 7 to 27, which the spread of `jq` shows. Rust also checks what stands between Wave and C,
 and `self/` does not, so the two again do not do quite the same work.
+
+`typed` does what `names` does and then checks the bodies, so the difference of the two is the time of that part. Built
+without `--audit`, 100 rounds in each run, the middle of 9 runs with all four taking turns, milliseconds for one round:
+
+| Input | Rust `names` | Rust `typed` | self/ `names` | self/ `typed` | The bodies, self/ by Rust |
+|---|---|---|---|---|---|
+| `src/std/json.wave` | 7.19 (7.17-7.24) | 18.32 (18.16-18.90) | 5.16 (5.13-5.19) | 8.53 (8.50-8.61) | 0.30 |
+| `examples/jq.wave` | 11.57 (11.51-11.65) | 32.00 (31.88-32.37) | 8.23 (8.20-8.28) | 14.34 (14.29-14.45) | 0.30 |
+| `examples/server.wave` | 11.08 (11.02-23.85) | 29.35 (29.00-34.24) | 7.92 (7.84-9.66) | 13.71 (13.65-21.64) | 0.32 |
+| `examples/pages/pages.wave` | 17.21 (17.06-18.31) | 48.13 (47.84-75.56) | 11.97 (11.92-12.67) | 21.24 (21.19-21.79) | 0.30 |
+| `self/self.wave` | 40.48 (38.43-46.16) | 141.16 (132.67-167.46) | 30.44 (26.04-32.16) | 62.57 (53.88-65.18) | 0.32 |
+
+The load was 4 to 10. Again the two do not do the same work: Rust also looks at each program as a whole, and `self/` does
+not check all of every body.
 
 `self/` is not slower, so nothing was profiled. That it is faster is no statement about the languages: the two do not do
 the same work. A token of `self/` is its kind and place, while the Rust lexer owns a `String` for each name and copies

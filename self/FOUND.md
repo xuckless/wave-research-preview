@@ -29,14 +29,83 @@ The places in the code of part 2a (2,300 lines) where each would have been used.
 | Names for what a variant carries | 60 | Matched and built by position: `i_impl(_, of, target, fns)`, `y_named(name, args)` |
 | `for` over a store, and a walk over the parts of a value | 1 and 3 | `resolved` goes through the map of signatures; `known`, `inside` and `filled` each write the walk over a type again |
 
-The same in the code of 2b, first cut (4,900 lines).
+The same in the code of 2b after its second cut (`hir.wave` to `requirements.wave`):
 
 | Wish | Places | What was written instead |
 |---|---|---|
-| `is` inside a larger condition, or as a `bool` | about 40 | `let is_fn = if t is y_fn(_) { true } else { false }`, a `var` that is set behind `if x is p`, a function such as `is_lent` |
 | A function that gives back a literal as `str` | 3 | `-> string needs { alloc }` for the words of an operator, a mode and a wait |
-| Names for what a variant carries | about 480 lines | Variants of the typed tree are built and matched by position: `x_match(mode, value, arms)` |
-| `for` over a store, and a walk over the parts of a value | 1 and 3 | The contract that no expression is `bad` reads the printed tree; three walks over a type, each written out |
+| `for` over a store, and a walk over the parts of a value | 1 and 6 | The contract that no expression is `bad` reads the printed tree; six walks over a type, each written out |
+
+## Two wishes, split
+
+Counted by a script over the code as it is after the second cut of 2b, which reads shapes and not meaning, so take the
+numbers as near. The examples were read.
+
+### Names for what a variant carries
+
+| | 2a | 2b |
+|---|---|---|
+| Lines that match or build a variant by position | 126 | 519 |
+| of these, with two or more values | 52 | 187 |
+| of these, with two values of one type side by side, where a mix-up compiles | 0 | 36 |
+
+The 36 are mostly the two expressions of `x_binary`, `e_binary`, `x_index` and `x_range`, and the two strings of `to_fn` and
+`to_method`, which are a module and a name.
+
+### `is`
+
+Places where a wish about `is` would be used. A plain `if x is p {` is not counted.
+
+| | 2a | 2b |
+|---|---|---|
+| `a and x is p`, or `x is p and a`: written as an `if` in an `if`, or a flag that is then combined | 13 | 87 |
+| Only as a `bool`, no name bound | 5 | 24 |
+| The rest: a name is bound and its value taken out | 14 | 19 |
+
+`a and x is p`:
+
+```wave
+// self/bodies.wave:326
+if c.frames[last].yields is some(t) { if context.is_a(c, t, "maybe") { maybe = some(t) } }
+if c.frames[last].yields is some(t) and context.is_a(c, t, "maybe") { maybe = some(t) }
+
+// self/infer.wave:69
+if want is some(w) { if is_whole(c, w) { ty = w } }
+if want is some(w) and is_whole(c, w) { ty = w }
+
+// self/calls.wave:310, inside `if n == "some" and len(args) == 1 {`
+if want is some(w) { if context.is_a(c, w, "maybe") { return some_ref(p, mut c, args[0], w, at) } }
+if n == "some" and len(args) == 1 and want is some(w) and context.is_a(c, w, "maybe") { return some_ref(p, mut c, args[0], w, at) }
+```
+
+Only as a `bool`:
+
+```wave
+// self/through.wave:45
+let is_struct = if found.make is mk_struct { true } else { false }
+let is_struct = found.make is mk_struct
+
+// self/fit.wave:149
+let is_fn = if c.w.kinds.types[ty] is y_fn(_) { true } else { false }
+let is_fn = c.w.kinds.types[ty] is y_fn(_)
+
+// self/requirements.wave:30
+let is_param = if c.w.kinds.types[ty] is y_param(_) { true } else { false }
+let is_param = c.w.kinds.types[ty] is y_param(_)
+```
+
+The rest stays as it is under either wish:
+
+```wave
+// self/context.wave:154
+if c.w.kinds.types[t] is y_named(n, _) { copy n } else { "" }
+
+// self/typedump.wave:337
+if other is some(e) { push(mut inside, e) }
+
+// self/bodies.wave:241
+if c.w.kinds.types[of] is y_named(n, _) { name = copy n }
+```
 
 ## Questions about the language
 
@@ -122,6 +191,9 @@ by printing the tree and reading the lines back (`dump.nested`). Each later pass
 - **A module may not be called like one that is there.** The checker's files of statements, expressions and patterns have
   the names of the parser's in mind and are `bodies`, `infer` and `matches`. Nothing warns where a file is written over.
 - **More words of the language** in 2b: `changes`, `requires`, `ensures`, `traps`, `example`, `test`.
+
+- **`split` gives pieces that can only be looped over**: the second part of `g.method` is had by `collect` first.
+- **A value from a map** is taken out by `with` into a `var` of `option`. A function is written for it (`solving.found_in`).
 
 ## Slow
 
