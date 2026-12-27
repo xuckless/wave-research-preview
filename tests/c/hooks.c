@@ -5,14 +5,17 @@
 #define WAVE_BY_PLACE
 #define WAVE_THREADS
 #include "runtime.h"
-/// What another thread does just before an exchange.
+/// What another thread does just before an exchange. So too before a sum into `word`, which a mistake may put in its place.
 static void (*meanwhile)(void);
+static void *word;
 static void do_that(void) {
   void (*it)(void) = meanwhile;
   if (it) meanwhile = NULL, it();
 }
 #undef atomic_compare_exchange_weak_explicit
 #define atomic_compare_exchange_weak_explicit(at, was, now, good, bad) (do_that(), __c11_atomic_compare_exchange_weak(at, was, now, good, bad))
+#undef atomic_fetch_add
+#define atomic_fetch_add(at, by) ((void *)(at) == word ? do_that() : (void)0, __c11_atomic_fetch_add(at, by, __ATOMIC_SEQ_CST))
 #include "hook.h"
 #include "crash.h"
 
@@ -183,6 +186,18 @@ static void crowded(void) {
   all_are_gone();
 }
 
+/// It is closed, and its place taken again, between the look of one who comes and its coming in.
+static uint64_t looked_at, taken;
+static void close_it(void) { wave_hook_shut(looked_at), taken = state_new(); }
+static void between(void) {
+  looked_at = state_new();
+  meanwhile = close_it, word = &wave_hook_at(HOOK_SLOT(looked_at))->word;
+  CHECK(!wave_hook_enter(looked_at, TOGETHER));
+  CHECK(taken && HOOK_SLOT(taken) == HOOK_SLOT(looked_at));
+  wave_hook_shut(taken);
+  all_are_gone();
+}
+
 /// After its last generation a place is used no more, since a number would come again.
 static void worn_out(void) {
   uint64_t first = state_new();
@@ -315,7 +330,7 @@ static void lent_other(void) { uses(wave_lent_open(&on_stack, KIND + 1)); }
 static void made_up(void) { uses((void *)UINT64_C(0x123456789)); }
 
 static const struct { const char *name; void (*run)(void); } rows[] = {
-  {"in_turn", in_turn}, {"many", many}, {"at_once", at_once}, {"crowded", crowded}, {"worn_out", worn_out}, {"swapped", swapped}, {"forked", forked}, {"copied", copied}, {"late", late}, {"never", never},
+  {"in_turn", in_turn}, {"between", between}, {"many", many}, {"at_once", at_once}, {"crowded", crowded}, {"worn_out", worn_out}, {"swapped", swapped}, {"forked", forked}, {"copied", copied}, {"late", late}, {"never", never},
   {"lent_well", lent_well}, {"lent_late", lent_late}, {"lent_twice", lent_twice}, {"lent_elsewhere", lent_elsewhere}, {"lent_kept", lent_kept}, {"lent_other", lent_other}, {"made_up", made_up},
 };
 int main(int count, char **args) {
