@@ -37,6 +37,8 @@
   - `bad[i64]` and `bad[string]` in one union, also when no pattern names `bad`;
   - the call of a function that is still in a `box`, and a type parameter that nobody declared.
   The core refuses, and the checker does not:
+  - a clause that names a parameter whose type has a limit. The checker counts what is given there, and the core the
+    whole limit, so this rule of the checker is tested and not proved;
   - a clause that names a `mut` parameter, which adds nothing to what its type says;
   - `fails q` in an `impl` whose interface does not say it, since nobody then gives it a `q` that fails;
   - a pattern of an enum without type parameters beside an error `e` that is a type parameter;

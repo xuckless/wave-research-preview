@@ -3245,7 +3245,8 @@ impl Cx<'_> {
             // One that may not pause here is reported where it is passed.
             let does = self.borrowed(sig, like, &done, &solved).1;
             shares |= like.contains('.') && does.iter().any(|x| x == "alloc" || passed(x).ends_with(&like[like.find('.').unwrap()..]));
-            needs.extend(does.into_iter().filter(|x| n.starts_with(WAITS) || !pauses(x)));
+            // `await g` stays: it also stands for all else that `g` does.
+            needs.extend(does.into_iter().filter(|x| n.starts_with(WAITS) || x != "suspend"));
         }
         for n in &sig.fails_like {
             for f in self.borrowed(sig, n, &done, &solved).0 {
@@ -3403,7 +3404,9 @@ impl Cx<'_> {
         if i >= self.params || !self.frames[0].needs.contains(&own) {
             return limit.clone();
         }
-        limit.iter().filter(|n| pauses(n)).cloned().chain([own]).collect()
+        let paused: Vec<String> = limit.iter().filter(|n| pauses(n)).cloned().collect();
+        let own = if paused.is_empty() { passed(&own).to_string() } else { own };
+        paused.into_iter().chain([own]).collect()
     }
 
     /// What a parameter that `need` names may do at most, if its type says so.

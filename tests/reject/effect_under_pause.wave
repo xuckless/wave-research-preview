@@ -1,0 +1,7 @@
+// E0503 a parameter that only says it pauses does not take along what `await g` does besides
+fn takes(p: fn() needs { suspend, io.term }) needs { suspend, p } { await p() }
+fn quiet(c: fn() needs { suspend }) needs { suspend } { await c() }
+
+fn middle(g: fn() needs { suspend, io.term }) needs { suspend, await g } {
+    await quiet(fn() { await takes(g) })
+}
