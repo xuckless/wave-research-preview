@@ -3,7 +3,7 @@ name = "https"
 version = "0.1.0"
 toolchain = "0.3"
 trust = ["tls"]
-needs = ["alloc", "io.clock", "io.net", "io.proc", "io.rand", "par", "suspend"]
+needs = ["alloc", "io.clock", "io.env", "io.fs.read", "io.net", "io.proc", "io.rand", "par", "suspend"]
 
 [deps]
 tls = { path = "../tls", needs = ["alloc", "io.clock", "io.env", "io.fs.read", "io.rand", "suspend"] }
