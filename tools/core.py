@@ -1077,9 +1077,19 @@ def with_limits(p):
             f["needs"] = tuple(sorted(m))
 
 
+def without_limits(p):
+    """The limit of a named parameter has only what the clause says too. This reaches into closures, and only makes the core
+    ask more of what is passed."""
+    for f in p["fns"]:
+        for j, a in enumerate((f["p"], f["q"])):
+            if a["type"][0] == "fn" and not a["open"] and named(f["needs"], j) is not None:
+                a["type"] = (*a["type"][:6], tuple(n for n in a["type"][6] if n in f["needs"]))
+
+
 # What only the core refuses: once the program says it in the way of the core, all rules accept it.
 LOOSER = [
     ("a parameter with a limit that the clause names costs what is given, and the core counts the whole limit", with_limits),
+    ("a parameter with a limit that the clause names costs what is given, and the core counts the whole limit", without_limits),
     ("a clause names a variable that the function is lent, whose type says all it does", without_lent),
     ("an `impl` says `fails q` and its interface does not, so nobody gives it a `q` that fails", without_unsaid),
     ("an `impl` says `fails q` and its interface does not, so nobody gives it a `q` that fails", with_unsaid),
