@@ -64,6 +64,8 @@ const STAYS: &str = "a deferred statement cannot leave, declare or defer";
 pub(crate) const IN_TESTS: &[(&str, &str)] = &[("env", "pretend"), ("proc", "pretend"), ("proc", "pretend_asked"), ("clock", "pretend")];
 
 /// How a task is started, for whoever wrote it another way.
+/// The most that a nursery of a fixed size has room for. Its tasks lie in the frame of one function.
+const PLACES: i128 = 1024;
 const SPAWN: &str = "`await nursery n { spawn(n, fn[…]() { … }) }`";
 
 /// Library functions whose time grows with their input. The rest take the same time whatever they are given.
@@ -2014,6 +2016,12 @@ impl Cx<'_> {
         if !sig.generics.is_empty() || sig.kind.opens() || sig.lends.is_some() || !sig.fails_like.is_empty() {
             return Some(self.bad("E0116", at, format!("`{n}` is generic or lends its result, so it cannot be used as a value; wrap it in a closure")));
         }
+        // Its type as a value would not say that a call holds them.
+        if sig.params.iter().any(|p| p.1 == Mode::Read && self.w.held_by_c(&(module.into(), n.into()), &p.2)) {
+            let d = self.bad("E0806", at, format!("`{n}` waits in C and holds what it is lent, so it is no value"));
+            self.diags.last_mut().unwrap().hint("call it by its name, or pass a function that takes the object as `mut` and calls it");
+            return Some(d);
+        }
         let mut params: Vec<_> = sig.params.iter().map(|p| (p.1, p.2.clone())).collect();
         // C has the number of the hook where the handler has its state.
         if let (FnKind::Handler, Some(state)) = (sig.kind, params.first_mut()) {
@@ -2651,9 +2659,12 @@ impl Cx<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn nursery(&mut self, name: &Name, size: Option<i128>, within: Option<Box<Ex>>, body: &ast::Block, want: Option<&Ty>, at: Span, marks: Marks) -> Ex {
-        if size == Some(0) {
-            self.say("E0106", at, "a nursery has room for at least one task".into());
-        }
+        let size = size.map(|n| {
+            if !(1..=PLACES).contains(&n) {
+                self.say("E0106", at, format!("a nursery of a fixed size has room for 1 to {PLACES} tasks, and not {n}")).hint("its tasks lie in the frame of the function; for any number of them write `nursery n`, which needs `alloc`");
+            }
+            n.clamp(1, PLACES) as usize
+        });
         self.scopes.push(Vec::new());
         let local = self.declare(name, Ty::named("nursery"), Origin::Ref { mutable: false });
         self.nurseries.push(Nursery { local, grows: size.is_none(), fails: Vec::new() });
@@ -2683,10 +2694,7 @@ impl Cx<'_> {
             let why = fails.iter().map(Ty::to_string).collect::<Vec<_>>().join(" | ");
             self.unhandled(at, marks.front, format!("this nursery can fail with `{why}`"));
         }
-        if size.is_some() {
-            self.diags.push(Diag::unbuilt(at, "a nursery of a fixed size"));
-        }
-        let e = Ex { at, ty: body.ty.clone(), kind: ExKind::Nursery { name: local, within, body, fails } };
+        let e = Ex { at, ty: body.ty.clone(), kind: ExKind::Nursery { name: local, size, within, body, fails } };
         self.kept(&e);
         e
     }
@@ -3399,7 +3407,17 @@ impl Cx<'_> {
                     let ExKind::Move(inner) = &e.kind else { unreachable!() };
                     self.say("E0211", e.at, format!("`{name}` only reads this argument, so it takes no `move`")).fix(Fixer::Mechanical, "leave the `move` out", vec![Edit::up_to(e.at, inner.at, "")]);
                 }
-                (Mode::Read, false) => {}
+                (Mode::Read, false) => {
+                    if let Make::Fn(m) = &make
+                        && self.w.held_by_c(&(m.to_string(), name.to_string()), &ty)
+                    {
+                        let before = self.diags.len();
+                        self.writable(&e);
+                        if let Some(d) = self.diags.get_mut(before) {
+                            d.message.push_str(&format!(": `{name}` waits in C, and holds what it is lent as if it changed it"));
+                        }
+                    }
+                }
             }
             debug_assert!(!stores || *mode == Mode::Move);
             out.push((*mode, e));

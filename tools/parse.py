@@ -229,8 +229,9 @@ class Parser:
         if self.opt("->"):
             m = self.opt("mut"); t = self.type(); q = self.opt("?"); fr = []
             if self.cur[0] == "name" and self.cur[1] == "from":
-                self.adv(); fr.append(self.path())
-                while self.opt(","): fr.append(self.path())
+                self.adv(); lent = lambda: self.opt("const") or self.path()
+                fr.append(lent())
+                while self.opt(","): fr.append(lent())
                 if self.at("[") or self.at("("): self.err("no index and no call")
             r = (m, t, q, fr)
         return (n, g, ps, r, self.fails(), self.needs())

@@ -1,0 +1,2 @@
+// E0306 `from a` allows a literal already
+fn f(a: str) -> str from a, const { a }

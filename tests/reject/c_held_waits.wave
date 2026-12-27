@@ -1,0 +1,14 @@
+// E0206 two tasks would be in C with one object, since a call that waits holds it
+type db = linear extern struct {}
+extern "c" fn db_open() -> cptr[db] needs { ffi }
+extern "c" fn db_close(d: move cptr[db]) needs { ffi }
+extern "c" fn db_query(d: cptr[db]) -> c_int needs { ffi, suspend }
+
+fn both() needs { suspend, ffi, alloc } {
+    var d = db_open()
+    defer db_close(move d)
+    await nursery n {
+        spawn(n, fn { _ = await db_query(d) })
+        spawn(n, fn { _ = await db_query(d) })
+    }
+}

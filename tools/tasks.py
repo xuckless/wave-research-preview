@@ -11,6 +11,8 @@ and cancelled at other places, and stops at the first of these:
 """
 import random
 
+from turns import PLACES, Sized, opens
+
 LIBRARY = """import clock
 
 type tok = linear struct { n: i64 }
@@ -123,7 +125,7 @@ class Program:
         return [("use", "move", x) for x, kind, _ in own if kind == "tok" and self.r.random() < 0.9]
 
     def nursery(self, seen, size, ways, depth):
-        name = self.name("n")
+        name = Sized(self.name("n"), self.r.choice(PLACES))
         body = self.block(seen, size, [name], {*ways, "fail"}, depth + 1)
         for _ in range(self.r.randrange(1, 3)):
             body.insert(self.r.randrange(len(body) + 1) if self.r.random() < 0.3 else 0, self.spawn(seen, name, depth))
@@ -214,10 +216,10 @@ class Program:
                 put(f"{'errdefer' if s[1] else 'defer'} {{"); self.write(s[2], depth + 1); put("}")
             elif s[0] == "spawn":
                 takes = ", ".join(f"{how} {x}" for x, how in s[2].items() if how != "read")
-                put(f"spawn({s[1]}, fn{f'[{takes}]' if takes else ''}() {{"); self.write(s[3], depth + 1); put("})")
+                put(f"{opens(s[1])[1]}fn{f'[{takes}]' if takes else ''}() {{"); self.write(s[3], depth + 1); put("})")
             elif s[0] == "nursery":
                 _, name, within, body, handler = s
-                put(f"{'try ' if can_fail(s) and handler is None else ''}await nursery {name}{' within ms(1)' if within else ''} {{")
+                put(f"{'try ' if can_fail(s) and handler is None else ''}await {opens(name)[0]}{' within ms(1)' if within else ''} {{")
                 self.write(body, depth + 1)
                 if handler is None: put("}")
                 else:
@@ -253,8 +255,8 @@ class Cell:
 
 class Nursery:
     """Also stands for the whole program, which can only be cancelled."""
-    def __init__(self, can_fail=False, within=False):
-        self.live, self.can_fail, self.within, self.cancelled = 0, can_fail, within, False
+    def __init__(self, can_fail=False, within=False, size=None):
+        self.live, self.can_fail, self.within, self.cancelled, self.size = 0, can_fail, within, False, size
 
 
 class Task:
@@ -354,7 +356,7 @@ class Run:
                 # Only a move that comes later switches it off.
                 if env[x][0].state != "live": raise Wrong(f"an `errdefer` uses up `{x}`, which was {env[x][0].state} before it")
             later.append(s[1:])
-        elif kind == "spawn": self.spawn(s, env, me)
+        elif kind == "spawn": yield from self.spawn(s, env, me)
         elif kind == "nursery": yield from self.nursery(s, env, me, scopes)
 
     def spawn(self, s, env, me):
@@ -369,6 +371,8 @@ class Run:
             else:
                 cell.held.append((task, how == "mut"))
             mine[x] = (cell, how != "read")
+        # It waits for a place whether or not it is cancelled, and only then notices a cancel.
+        while nursery.size and nursery.live >= nursery.size: yield
         nursery.live += 1
         def life():
             try:
@@ -379,10 +383,11 @@ class Run:
                 if how != "move": env[x][0].held.remove((task, how == "mut"))
             nursery.live -= 1
         self.ready.append(life())
+        if nursery.size: yield from self.pause(env[name][1])
 
     def nursery(self, s, env, me, scopes):
         _, name, within, body, handler = s
-        n = Nursery(can_fail(s), within)
+        n = Nursery(can_fail(s), within, name.size)
         if within: self.timed.append(n)
         left = None
         try:

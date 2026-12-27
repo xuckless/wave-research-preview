@@ -180,11 +180,13 @@ fn tally_line(counts: mut map[string, u32], line: str) needs { alloc } {
 ```
 
 - `from` is always written, and may name several read or `mut` parameters: `from a, b` holds both. It may not name a `move` parameter, which dies with the call.
+- `from const` says that the result lives as long as the program, so the caller holds nothing for it: `fn word(k: kind) -> str from const { match k { a => "one", b => "two" } }`. What may be given is a literal, a constant or a part of one, and what another `from const` function gives. Anything that leads back to a parameter, to a local of the function or to a value without a name is refused (`E0306`). A small value that is copied is no reference, so under `from const` as under `from a` it may be computed. A table of texts is returned by no function, as before (see Compile-time evaluation).
+- `const` stands alone and takes no `mut`. `from a, const` is refused (`E0306`): what comes from `a` may be a literal as it is. An `access fn` and an `iter fn` lend while their body runs, so neither takes it.
 - A read-only result leaves its source readable, even one passed by `mut`: after `let w = word(mut r)`, `len(r.text)` is fine and `skip(mut r)` is not. The function that changed `r` is over, and nothing can change through `w`. The shared types, which do change through a read reference, lend what they hold only in a `lock` block.
 - `from` may also name a place inside a parameter, by a path of fields: `fn text_at(p: parser, i: i64) -> str from p.tree.src`. Then only that place is held, by the rules for disjoint parts, so `p.i += 1` is fine while the text is in use, and changing, moving or lending as `mut` `p`, `p.tree` or `p.tree.src` is not. A path has no index and no call (`E0002`), and goes through the fields of structs, also of one in a `box` (`E0117`). Several may each be a path, as in `from p.a, p.b`.
 - What a function gives back lies in the place that `from` names, and nowhere wider (`E0306`). Where it passes on what another function gave, the two paths are put together: `inner(p.tree)` with `from t.src` gives `p.tree.src`. That holds where the argument is a place, such as a variable, a field of it or a `let` that names one. What a call gave, passed straight on, lies only somewhere in what it came from, and no path is added. The same holds for a `let` of a range, whose items are counted anew.
 - On a `pub` function, and on a method of a `pub` interface and its `impl`, each field on the path is one that callers can see, so that no private field becomes a promise (`E0305`).
-- A method in an `impl` may promise what its interface does or less: each place it names is one that the interface names, or lies in one (`E0108`).
+- A method in an `impl` may promise what its interface does or less: each place it names is one that the interface names, or lies in one (`E0108`). `from const` names no place, so it may stand where the interface says `from x`, and not the other way round.
 - The result of an `access fn` or `iter fn` is lent while its body runs, so a caller holds all of its arguments as before. A path says there what it may yield.
 - The path is part of the signature: `spec.lock` and `context` show it.
 - The body is checked against its own clause. The caller sees only the clause.
@@ -637,14 +639,17 @@ This is about frames. The runtime keeps its timers, and the operations of the sy
 ### Nurseries
 
 - The tasks of a nursery take turns on the thread that opened it, so `spawn` does not need `par`. Only `par for` uses other cores.
-- `nursery n` grows on the heap, so its `spawn` needs `alloc`. Not built yet (`E0001`): `nursery[4] n`, which has four slots and needs no heap, and whose `await spawn(…)` waits for a free one.
+- `nursery n` grows on the heap, so its `spawn` needs `alloc`. `nursery[4] n` has four slots and needs no heap; `await spawn(…)` waits for a free one.
+- The slots of `nursery[k] n` lie in the frame of the function that opens it, each as large as the largest of its tasks' frames, and `facts` shows what that makes the frame. So `k` is a number that is written there, from 1 to 1024 (`E0106`). Every frame has a known size: one that leads back to the function needs `box` (`E0703`), and then that frame comes from the heap, which needs `alloc` as ever.
+- `spawn` without `await` is refused there (`E0701`), since it may wait. A task gives its place back when it ends, however it ends: done, failed or cancelled, and after its cleanup. The place goes to the `spawn` that waits for it.
+- No task can name its own nursery, so the one that waits is the block of the nursery, or of a nursery written within that block. If the tasks wait for something that it does only after its `spawn`, that is a deadlock, and the trap lists it as waiting in `spawn` for a place.
 - A task may capture by reference only variables declared outside the nursery block. Anything else is moved in.
 - A captured variable stays held until the nursery ends, for the parent and its `defer`s too. A captured view must have been bound outside the nursery block.
 - `spawn` takes a closure written on the spot, not a function's name or a closure held in a variable. It may name an outer nursery, but not from a `defer`.
 - A task spawned inside a loop may not capture by `mut`. Its read captures are held for the whole loop, including the condition and the statements before the `spawn`.
 - A nursery's name is not a value. It cannot be passed, stored or captured by a closure.
 - A nursery's value may not be linear, and a linear value may not be returned from inside one.
-- Every spawned task starts, even under cancellation, so moved-in linear values reach their cleanup. A cancelled `await spawn` still waits for its slot and starts the task.
+- Every spawned task starts, even under cancellation, so moved-in linear values reach their cleanup. A cancelled `await spawn` still waits for its slot and starts the task, and then the one that called it ends. So what a task takes along is always dropped or used up by that task. A cancel of the caller alone, such as by a `within` of a nursery around it, does not shorten the wait for a place.
 - Leaving the block waits for the tasks, also by `return` or `break`. The block's own `defer`s run before that wait.
 - When a task ends in a failure, its siblings are cancelled and waited for, and the nursery fails with the first error. The block counts as a task here. A failure also wins over a `return` or `break` with which the block ended.
 - The block's `defer`s and `errdefer`s run when the block ends, before the wait for the tasks. A task that fails after that sets off no `errdefer` of the block.
@@ -668,7 +673,7 @@ This is about frames. The runtime keeps its timers, and the operations of the sy
 The tasks of a thread share one queue, and each runs until it must wait or ends.
 
 - `spawn` puts the new task at the end of the queue, and the parent goes on. A task whose wait is over goes to the end too.
-- An awaited operation that need not wait goes on at once, and counts as a turn, as does going on after a wait. `put`, `offer`, `poll`, `notify` and `spawn` are not turns. At the 64th turn the runtime looks at io and timers, and then a task that is still running goes to the end.
+- An awaited operation that need not wait goes on at once, and counts as a turn, as does going on after a wait. `put`, `offer`, `poll`, `notify` and `spawn` in a nursery that grows are not turns; `await spawn` is one, taken before the new task joins the queue. At the 64th turn the runtime looks at io and timers, and then a task that is still running goes to the end.
 - Timers fire by due time, and by age when that is the same. All that are due fire before any task goes on. A task that ends at the moment its nursery's `within` fires is too late.
 - Items and room in a channel go to whoever has waited longest. An item put after the receiver is gone is dropped.
 - A signal remembers one `notify`, and each `notify` ends one `wait`.
@@ -1321,6 +1326,7 @@ extern "c" fn sqlite3_finalize(s: move option[cptr[sqlite3_stmt]]) -> c_int need
 - **Text from C** is not a `string`: it may be null, may not be UTF-8, and belongs to C. `string.from_c(at, limit)` copies the text that `at` points to into an `option[string]`. It gives `none` if the bytes are no UTF-8, or if there is no end within `limit` bytes, and never reads past the first zero or more than one byte behind the limit. Null cannot get there, because a `cptr` is never null. That there is text at all, and that it is still there, is what C promises, so the call needs `ffi`. The build checks that the pointer leads to a `char` or `unsigned char` in C.
 - **What an extern may not say.** It has no `fails`, `from` or `changes`, since nothing could check them. Its only type parameter is the `s` that ties a function to what C hands back to it, and it has no bound.
 - **C that waits.** An extern that needs `suspend` is called with `await` and runs on a helper thread, so it cannot stall other tasks. There are at most 64 of those, and further calls queue for one. A call that has begun cannot be cancelled: the task waits until it returns, and what it lent to C stays in place. The `core` profile has no spare thread, so such an extern is an error there.
+  - **It holds C's objects as if it changed them.** Calls that wait can run at the same time, and nothing says that C may have one object in two of them. So where an argument is a `cptr` that is owned once, or has one inside, such a call wants what a `mut` parameter wants: a `var`, a `mut` or your own (`E0205`, in a closure `E0206`), and nothing else holds it until the call is back (`E0312`). Such an extern is no value, since the type would not say this (`E0806`). Plain bytes and text that are lent to be read are no objects of C and can be in several calls. A `cptr` that is not linear is copied freely, and the rule does not follow the copies: that is for whoever binds the library, who binds such a library with a `linear extern struct`. It makes no other promise about C: two objects may share something inside C. A package that knows that a call only reads says so, see `shared`.
 - **C that keeps a pointer** after the call breaks the rules. Nothing can detect that, so it is the binding author's duty.
 
 ### Callbacks during a call
@@ -1517,7 +1523,7 @@ An `extern fn` without `pub` is for callbacks: C can call it only if it is passe
 - Clang is the only supported C compiler. The output is C11 plus its overflow built-ins. A chip Clang cannot target is not supported.
 - Mutable arguments never overlap anything else, so they are emitted as `restrict`.
 - Checks come before the operation they guard. Order is fixed through temporaries.
-- C is compiled with `-fno-strict-aliasing`, `-ffp-contract=off`, `-fno-finite-loops` and, where it is not to be checked, `-fwrapv`. Without the last one, Clang deleted an endless loop and returned a wrong answer.
+- C is compiled with `-fno-strict-aliasing`, `-ffp-contract=off`, `-fno-finite-loops` and, where it is not to be checked, `-fwrapv`. Without `-fno-finite-loops`, Clang deleted an endless loop and returned a wrong answer.
 - Any function that can recurse, directly or through a function value or `dyn`, checks a stack limit on entry, on every target. Guard pages are a second line of defence where an OS provides them.
 - The task context is passed as a parameter, not kept in thread-local storage.
 - **Memory.** Whoever frees a block says how large it was made, so nothing stands in front of it. Up to 1 KB there are 24 sizes, cut from slabs of 64 KB that all threads share. A thread keeps free blocks of each size for itself, at most 8 KB at first and 256 KB once it has often come for more, and gives them back when it ends, so it does not matter which thread frees a block. Empty slabs go back to the system, all but as many as are in use, or 4 MB. Larger blocks come from the system's heap, and on Linux start on a cache line, but for a list that grew past 1 MB in place. On macOS one of 4 MB or more moves whenever it grows, since the system would keep the pages of those that `realloc` has made longer: 1 GB of them was seen. Memory that C allocated or will free is never among these.
@@ -1775,6 +1781,7 @@ A package brings in a C library in one of three ways:
   - **A function as a value says it.** `fnptr` and closures that get to C have `ffi` in their type, so they do not go where a type allows only `alloc`. They do go where it is open, to `needs { f }`, and there count for the caller like a direct call. An `impl` of an interface whose method does not say `ffi` may not get to C either (`E0503`), since who calls it by the interface, or as a `dyn`, would not learn of it. That is refused at the `impl`.
   - **An example that gets to C** is run as a test that calls C is: `check` counts it, and `wave ci` runs it. A constant or a clause that gets there is refused (`E0502`), and such a function is not effect-free: nothing keeps its results, and `--fuzz` leaves it out.
   - **`threads = true`** says that different objects of the library may be used on different threads at once. Then the body of a `par for` may call it, but not with an object from outside the loop (`E0710`), which all items would share. Without it, that is `E0712`, with the path. A function that calls its `f` inside a `par for` has to say in the type of `f` what is allowed there, so one that gets to C is refused where it is given, with the path.
+  - **`shared = ["name", …]`** names externs that wait and only read the C objects that they are lent, so that several calls may have the same one. Like `threads`, it needs `vouches = true`.
   - **`abandon = true` is not built yet,** and refused by name (`E0001`). It is to say that between two calls the library holds no lock and has nothing shared half changed, and that what is never freed is only memory. An isolate could then use it. The package `tls` does not need it: its sessions stay outside, with whoever has the connection. Two things have to be said first. C takes its memory outside of the isolate, so the limit does not count it and a trap does not give it back, unless the C takes our allocator, which Brotli can. And no time limit stops C in the middle, so it ends only after the call. A crash inside C ends the process in any case.
   - **A patch of the C** is then a patch of the package: as long as `spec.lock` stays the same, its version is one, and the program takes it with `wave update brotli --accept`.
 - **Sources that would run code before `main`** are refused, and so are those that tell the linker what to do, as `#pragma comment(lib, "z")` does on Linux and `.linker_option` on macOS: a library or a framework that is needed stands in `wave.toml`, where people see it. `wave build` looks for both in the objects that Clang made, so it does not matter how the source asks for it. A library of the system is not looked at.
@@ -1899,7 +1906,8 @@ method   = head { clause } block
 head     = "fn" name [ generics ] "(" [ param { "," param } ] ")" [ "->" ret ]
            [ "fails" fail { "|" fail } ] [ needs ]
 param    = name ":" [ "mut" | "move" ] type
-ret      = [ "mut" ] type [ "?" ] [ "from" path { "," path } ]
+ret      = [ "mut" ] type [ "?" ] [ "from" lender { "," lender } ]
+lender   = path | "const"
 fail     = path
 needs    = "needs" "{" [ effect { "," effect } ] "}"
 effect   = [ "await" ] path | "par"
@@ -3126,6 +3134,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 
 | What was accepted | What could happen | Now |
 |---|---|---|
+| Two tasks that each `await` a call of C that waits, with one `cptr` of C between them | C had one object, such as a connection, on two threads at once | `E0206`, `E0205`, `E0312` or `E0806`, for a `cptr` that is owned once or inside what is. A `cptr` that is copied still gets past: binding such a library with a linear type is for whoever binds it |
 | `match move r` where `r` is only lent | The compiled program used or freed memory twice | `E0213` |
 | `defer { if b { return 7 } }`, a `return` or `break` nested in a deferred statement | It replaced the function's result | `E0114` |
 | An unhandled failure of a given function in a `defer` | The interpreter stopped with an internal error | `E0122` |
@@ -3393,6 +3402,12 @@ let v = json.value_of(a)
 - **Open:** a name that differs from the field's, or is a word of the language, such as `type`. It needs new syntax at the field, perhaps `kind: string as "type"`, and no other derive has any. Without it the derive is of little use for JSON of others.
 - **For:** about two lines less for each field, and ten more for a type with lists or options. **Against:** the syntax for names, and by estimate 200 to 300 lines in the compiler and as many in `self/`, if it is made as source text for each type and checked like any other. By hand, reading a type with six fields, one a list and one an `option`, takes 19 lines.
 - **Decided by:** the first real program with many types of JSON that others have shaped.
+
+**The name of a constant where a number stands in a type.** `const SLOTS: i64 = 64`, then `array[u8, SLOTS]`, `digest[SLOTS]` and `nursery[SLOTS] n`, by one rule for all three. Today it is the number itself or a parameter such as `[n: int]` (`E0101`).
+
+- **For:** a limit has one place where it is said and changed, and a name that says what it is for.
+- **Against:** two things that are plain today need an answer. Two types are the same when their numbers are, so `array[u8, SLOTS]` and `array[u8, 64]` are one type until `SLOTS` changes, and a mistake then shows far from the constant. And what a `pub` signature promises would change with a constant that is perhaps not `pub`, so `spec.lock` has to hold its value and `publish` has to see the change.
+- **Decided by:** how often `self/` and the ports repeat such a number. So far seldom: the ports write one, once, and of those in `self/` about half stand in `tables.wave`, which is generated.
 
 ### The evaluation that could kill it
 

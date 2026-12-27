@@ -595,7 +595,7 @@ impl<'a> Emit<'a> {
             ExKind::Bad => unreachable!("only checked programs are compiled"),
             ExKind::File(_) => unreachable!("it is the value of a constant, which is data"),
             ExKind::Spawn { nursery, task, times, .. } => {
-                let ((), code) = self.nested(|cx| cx.spawn(*nursery, task));
+                let ((), code) = self.nested(|cx| cx.spawn(*nursery, task, e.at));
                 if *times == 1 || self.across { self.line(code) } else { self.braces(&format!("for (int times = 0; times < {times}; times++) "), code) }
                 small("0".into(), ty)
             }
@@ -1369,7 +1369,7 @@ impl<'a> Emit<'a> {
     /// Writes the block of a nursery where it stands. Every way out of it leads to the wait for the tasks, and goes on from
     /// there unless the nursery failed or was cut off.
     fn nursery(&mut self, e: &'a Ex) -> Done {
-        let ExKind::Nursery { name, within, body, fails, .. } = &e.kind else { unreachable!("only a nursery") };
+        let ExKind::Nursery { name, size, within, body, fails } = &e.kind else { unreachable!("only a nursery") };
         let (ty, err) = (self.real(&e.ty), union(fails.iter().map(|f| self.real(f)).collect()));
         let how = if self.is_view(&ty) { How::Lend(false) } else { How::Own };
         let limit = within.as_ref().map(|d| self.value(d, &self.real(&d.ty), How::Own));
@@ -1381,7 +1381,7 @@ impl<'a> Emit<'a> {
         self.writer.count += 1;
         let (id, at, before) = (self.writer.count, self.at(e.at), self.state.clone());
         let ways = Ways { left: format!("left${id}"), exits: vec![] };
-        let gate = Gate { name: *name, id, owner: self.bodies.len() - 1, err: err.clone(), rooms: vec![], ways, failed: None };
+        let gate = Gate { name: *name, id, owner: self.bodies.len() - 1, err: err.clone(), fixed: size.is_some(), rooms: vec![], ways, failed: None };
         self.scopes.push(Scope { kind: Kind::Nursery(gate), slots: vec![], defers: vec![], held: None, ahead: String::new() });
         let ((), code) = self.nested(|cx| cx.inside(body, &ty, how, &result));
         let Kind::Nursery(Gate { rooms, ways, failed, .. }) = self.scopes.pop().unwrap().kind else { unreachable!("it was just opened") };
@@ -1390,6 +1390,15 @@ impl<'a> Emit<'a> {
         let room = if rooms.is_empty() { "0".into() } else { format!("sizeof(union {{ {} }})", rooms.iter().enumerate().map(|(i, c)| format!("{c} v{i};")).collect::<String>()) };
         let (declared, left) = (self.declare("nursery", &format!("nursery${id}")), self.declare("int", &format!("left${id}")));
         self.line(format!("{declared}; wave_nursery_open(t, &nursery${id}, {room}, {at}); {left} = 0;"));
+        // A place is laid out for 16, the alignment of `task`, and no type of Wave asks for more.
+        for c in &rooms {
+            self.line(format!("_Static_assert(_Alignof({c}) <= 16, \"a task keeps what a place is not laid out for\");"));
+        }
+        if let Some(count) = *size {
+            let places = self.places(&rooms, &room, count);
+            let declared = self.declare(&places, &format!("places${id}"));
+            self.line(format!("{declared}; wave_add_slots(&nursery${id}, (char *)&places${id}, {count});"));
+        }
         if let Some(d) = limit {
             self.line(format!("wave_within(&nursery${id}, {d});"));
         }
@@ -1464,15 +1473,26 @@ impl<'a> Emit<'a> {
         Done { got: self.seen(result, ty, how), failed: can_fail.then(|| (format!("nursery${id}.end != OPEN"), format!("error${id}"), err)), ends }
     }
 
+    /// The type of the slots of a nursery of a fixed size, which lie in the frame of the function that opens it. It comes
+    /// after the frames of the tasks, whose sizes it takes.
+    fn places(&mut self, rooms: &[String], room: &str, count: usize) -> String {
+        let name = self.part_name("places");
+        let after = rooms.iter().map(|c| c.strip_suffix("_frame").unwrap_or(c).to_string()).collect();
+        let text = format!("typedef struct {{ _Alignas(16) char slot[sizeof(task) + (({room} + 15) & ~(size_t)15)]; }} {name}[{count}];\n");
+        self.items.push(Item { part: Part::Frames, name: name.clone(), text, after: Some(after) });
+        self.part_of_home(&name);
+        name
+    }
+
     /// Starts a closure as a task. What it takes along lies with the task, and so does the way to the error of the nursery.
-    fn spawn(&mut self, nursery: usize, task: &'a Ex) {
+    fn spawn(&mut self, nursery: usize, task: &'a Ex, waits_at: Span) {
         let ExKind::Closure { captures, params, body, .. } = &task.kind else { unreachable!("`spawn` takes a closure") };
         let Ty::Fn(f) = self.real(&task.ty) else { unreachable!("a closure is a function") };
         if self.state.dead {
             return;
         }
-        let known = |s: &Scope| if let Kind::Nursery(g) = &s.kind && g.name == nursery { Some((g.id, g.owner, g.err.clone())) } else { None };
-        let (id, owner, err) = self.scopes.iter().rev().find_map(known).expect("the nursery is open");
+        let known = |s: &Scope| if let Kind::Nursery(g) = &s.kind && g.name == nursery { Some((g.id, g.owner, g.err.clone(), g.fixed)) } else { None };
+        let (id, owner, err, fixed) = self.scopes.iter().rev().find_map(known).expect("the nursery is open");
         let (name, at) = (self.part_name("task"), self.at(task.at));
         let sig = Signature { waits: self.machine, ..Signature::of_type(&f) };
         let ret = self.out_type(&sig);
@@ -1537,7 +1557,15 @@ impl<'a> Emit<'a> {
             }
         };
         let n = self.reach(self.bodies.len() - 1, owner, &format!("nursery${id}"), "nursery");
-        self.line(format!("{c} *{name}_here = wave_spawn(t, &{n}, {name}, {at});"));
+        if fixed {
+            // `await spawn` waits for a place, under any cancel, since every spawned task starts.
+            let (wait, stands) = (self.waiter("wave_wait", "wait", &[]), self.at(waits_at));
+            let place = self.pause("wave_wait", &wait, &format!("wave_take_place(t, &{wait}, &{n}, {stands})"));
+            self.line(place);
+            self.line(format!("{c} *{name}_here = wave_spawn_in(t, &{n}, {wait}.into, {name}, {at});"));
+        } else {
+            self.line(format!("{c} *{name}_here = wave_spawn(t, &{n}, {name}, {at});"));
+        }
         self.line(begun);
         for i in params {
             let place = format!("{name}_here->{place}{}_{i}", self.locals[*i].name);
@@ -1546,6 +1574,11 @@ impl<'a> Emit<'a> {
         }
         let gate = self.scopes.iter_mut().rev().find_map(|s| if let Kind::Nursery(g) = &mut s.kind && g.id == id { Some(g) } else { None });
         gate.expect("found above").rooms.push(c);
+        // The task has started, and now the cancel of this one counts.
+        if fixed {
+            self.line("t->gone = t->scope->cancelled;".into());
+            self.cut("t->gone");
+        }
     }
 
     // ---- `access fn` and `iter fn`

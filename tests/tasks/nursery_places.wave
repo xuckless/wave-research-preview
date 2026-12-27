@@ -1,0 +1,178 @@
+// `nursery[n]`: room for so many tasks, and no heap for them. `await spawn` waits for a place, and a task gives its
+// place back however it ends.
+import clock
+import term
+
+type stop = enum { boom }
+
+// Must be used up, so a task that did not start would lose it.
+type token = linear struct { at: i64 }
+
+fn end(t: move token, log: channel.sender[i64]) needs { par, alloc } {
+    let token(at) = move t
+    _ = offer(log, 1000 + at)
+}
+
+// `i` as it begins, and `-i` as it ends, which it does in its cleanup whatever ends it.
+fn work(log: channel.sender[i64], i: i64, rest: i64) needs { suspend, par, io.clock, alloc } {
+    _ = offer(log, i)
+    defer { _ = offer(log, -i) }
+    await clock.sleep(ms(rest))
+}
+
+fn told(log: move channel.receiver[i64]) -> vec[i64] needs { suspend, alloc } {
+    var out = vec.new[i64]()
+    for await n in log { push(mut out, n) }
+    out
+}
+
+// Five tasks in two places, the later ones shorter.
+fn done(log: move channel.sender[i64]) needs { suspend, par, io.clock, alloc } {
+    await nursery[2] n {
+        for i in 1..6 {
+            let mine = copy log
+            let at = 100 + i
+            await spawn(n, fn[move mine, move i]() { await work(mine, i, 10 - i) })
+            _ = offer(log, at)
+        }
+    }
+}
+
+test "a place is free again when its task is done" {
+    let channel(log, seen) = channel.new[i64](64)
+    await done(move log)
+    let got = await told(move seen)
+    assert got == [101, 102, 1, 2, -2, 103, 3, -1, 104, 4, -3, -4, 105, 5, -5]
+}
+
+// The second task fails. The block is waiting for a place for the third, which starts all the same, and there is no fourth.
+fn failing(log: move channel.sender[i64]) fails stop needs { suspend, par, io.clock, alloc } {
+    try await nursery[2] n {
+        for i in 1..6 {
+            let mine = copy log
+            let at = 100 + i
+            await spawn(n, fn[move mine, move i]() {
+                await work(mine, i, 10 + i)
+                if i == 2 { fail boom }
+            })
+            _ = offer(log, at)
+        }
+    }
+}
+
+test "a task that fails gives its place back, and so does one that is cancelled" {
+    let channel(log, seen) = channel.new[i64](64)
+    var failed = false
+    await failing(move log) catch _ { failed = true }
+    assert failed
+    let got = await told(move seen)
+    assert got == [101, 102, 1, 2, -1, 103, 3, -2, -3, 4, -4]
+}
+
+// The time runs out while the block waits. The task whose `spawn` waited starts and cleans up what it was given.
+fn late(log: move channel.sender[i64]) fails timed_out needs { suspend, par, io.clock, alloc } {
+    try await nursery[2] n within ms(5) {
+        for i in 1..6 {
+            let mine = copy log
+            let owed = token(at: i)
+            let at = 100 + i
+            await spawn(n, fn[move mine, move i, move owed]() {
+                defer end(move owed, mine)
+                await work(mine, i, 100)
+            })
+            _ = offer(log, at)
+        }
+    }
+}
+
+test "a cancelled `spawn` still waits for its place and starts the task" {
+    let channel(log, seen) = channel.new[i64](64)
+    var timed = false
+    await late(move log) catch _ { timed = true }
+    assert timed
+    let got = await told(move seen)
+    assert got == [101, 102, 1, 2, -1, 1001, -2, 1002, 3, -3, 1003]
+}
+
+// The block of the inner nursery waits for a place in the outer one, and only the inner one is cancelled. It goes on waiting,
+// since the task is to start, and ends after that.
+fn alone(log: move channel.sender[i64]) needs { suspend, par, io.clock, alloc } {
+    await nursery[1] outer {
+        let first = copy log
+        await spawn(outer, fn[move first]() { await work(first, 1, 50) })
+        await nursery inner within ms(5) {
+            let second = copy log
+            await spawn(outer, fn[move second]() { await work(second, 2, 1) })
+            _ = offer(log, 100)
+        } catch _ { _ = offer(log, 200) }
+    }
+}
+
+test "only the one that spawns is cancelled" {
+    let channel(log, seen) = channel.new[i64](64)
+    await alone(move log)
+    let got = await told(move seen)
+    assert got == [1, -1, 200, 2, -2]
+}
+
+// Every round takes a place, and nothing else in the loop could notice the time.
+fn forever(log: move channel.sender[i64]) fails timed_out needs { suspend, par, io.clock, alloc } {
+    try await nursery[3] n within ms(25) {
+        var i = 0
+        while true {
+            i += 1
+            let k = i
+            let mine = copy log
+            await spawn(n, fn[move mine, move k]() { await work(mine, k, 10) })
+        }
+    }
+}
+
+test "a loop that only spawns ends with its nursery" {
+    let channel(log, seen) = channel.new[i64](64)
+    await forever(move log) catch _ { }
+    var begun = 0
+    var ended = 0
+    let got = await told(move seen)
+    for n in got {
+        if n > 0 { begun += 1 } else { ended += 1 }
+    }
+    assert begun == 10 and ended == 10
+}
+
+// Frames of what a task calls lie in its place, also those of another nursery of a fixed size, and of a recursion by `box`.
+fn deep(log: channel.sender[i64], level: i64) needs { suspend, par, io.clock, alloc } {
+    await nursery[2] n {
+        for i in 0..3 {
+            let mine = copy log
+            await spawn(n, fn[move mine, move i]() {
+                var big = array.filled[i64, 100](i)
+                await work(mine, level * 10 + i + 1, i)
+                big[99] += 1
+                if level > 0 { await box deep(mine, level - 1) }
+                _ = offer(mine, big[99])
+            })
+        }
+    }
+}
+
+fn nested(log: move channel.sender[i64]) needs { suspend, par, io.clock, alloc } { await deep(log, 2) }
+
+test "nurseries within one another" {
+    let channel(log, seen) = channel.new[i64](1000)
+    await nested(move log)
+    let got = await told(move seen)
+    assert len(got) == 39 * 3
+}
+
+pub fn main() needs { suspend, par, io.term, io.clock, alloc } {
+    let channel(log, seen) = channel.new[i64](1000)
+    await done(copy log)
+    await failing(copy log) catch _ { term.print("failed") }
+    await late(copy log) catch _ { term.print("late") }
+    await alone(copy log)
+    await forever(copy log) catch _ { term.print("over") }
+    await nested(move log)
+    let got = await told(move seen)
+    term.print("{got}")
+}

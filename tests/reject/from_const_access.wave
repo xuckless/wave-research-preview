@@ -1,0 +1,2 @@
+// E0306 an `access fn` lends while its body runs
+access fn f() -> u32 from const { yield 1 }

@@ -7,7 +7,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: windows-${{ github.ref }}
+  # Each commit on main has a group of its own, so no run of main is ever cancelled by the next push.
+  group: windows-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 jobs:
   test:

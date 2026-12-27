@@ -117,6 +117,8 @@ pub(super) enum Wait {
     Signal(usize),
     Drain(usize),
     Tasks(usize),
+    /// A place in a nursery of a fixed size.
+    Place(usize),
     /// A function of `net`.
     Net(&'static str),
     /// One of `proc`, with its module.
@@ -132,6 +134,7 @@ impl Wait {
             Wait::Signal(_) => "`wait`".into(),
             Wait::Drain(_) => "`drain`".into(),
             Wait::Tasks(_) => "a nursery for its tasks".into(),
+            Wait::Place(_) => "`spawn` for a place in a nursery".into(),
             Wait::Net(name) => format!("`net.{name}`"),
             Wait::Proc(name) => format!("`{name}`"),
         }
@@ -188,6 +191,8 @@ struct Nursery {
     owner: usize,
     /// Its tasks that have not ended.
     live: BTreeSet<usize>,
+    /// How many more tasks it has room for. One that grows never runs out.
+    free: usize,
     /// What it fails with. It is cancelled from then on.
     error: Option<Value>,
     cleanup: Cleanup,
@@ -522,6 +527,8 @@ impl Tasks<'_> {
                 Wait::Drain(_) => unreachable!("`drain` is shielded"),
                 // Its tasks are called back themselves, and it still needs them to end.
                 Wait::Tasks(_) => continue,
+                // Every spawned task starts, so its `spawn` waits for a place under any cancel.
+                Wait::Place(_) => continue,
                 Wait::Net(_) => self.asked.retain(|a| a.task != task),
                 Wait::Proc(_) => {
                     // On simulated time there is only a timer.
@@ -843,10 +850,10 @@ impl<'a> Interp<'a> {
 
     // ---- nurseries
 
-    pub(super) fn nursery(&mut self, name: usize, within: Option<&Ex>, body: &Block, at: Span) -> Run<Result<Value, Value>> {
+    pub(super) fn nursery(&mut self, name: usize, size: Option<usize>, within: Option<&Ex>, body: &Block, at: Span) -> Run<Result<Value, Value>> {
         let within = within.map(|d| self.number(d)).transpose()?;
         let (me, n) = (self.tasks.me, self.tasks.nurseries.len());
-        self.tasks.nurseries.push(Nursery { at, owner: me, live: BTreeSet::new(), error: None, cleanup: Cleanup::Untimed });
+        self.tasks.nurseries.push(Nursery { at, owner: me, live: BTreeSet::new(), free: size.unwrap_or(usize::MAX), error: None, cleanup: Cleanup::Untimed });
         if let Some(d) = within {
             let due = self.tasks.time() + nanoseconds(&d).max(0);
             self.tasks.set_timer(due, Timer::Within(n));
@@ -876,12 +883,22 @@ impl<'a> Interp<'a> {
         }
     }
 
-    pub(super) fn spawn(&mut self, nursery: usize, task: &Ex) -> Run<()> {
+    pub(super) fn spawn(&mut self, nursery: usize, task: &Ex, waits: bool, at: Span) -> Run<()> {
         let Value::Closure(base, closure, moved) = self.eval(task)? else { unreachable!("`spawn` takes a closure") };
         let Some(Value::Id(n)) = self.slots[self.base + nursery] else { unreachable!("the nursery is open") };
         // SAFETY: as in `apply`.
         let ExKind::Closure { body, .. } = &unsafe { &*closure }.kind else { unreachable!() };
         self.tasks.settle();
+        // `await spawn` takes a place first, which is a turn also where it need not wait. No cancel ends that. Only the
+        // block of the nursery asks, since no task can name it.
+        if self.tasks.nurseries[n].free == 0 {
+            self.wait(Wait::Place(n), at)?;
+        } else {
+            self.tasks.nurseries[n].free -= 1;
+            if waits {
+                self.turn()?;
+            }
+        }
         let id = self.tasks.all.len();
         let frame = self.frame(base, unsafe { &*closure }, moved);
         let first = self.slots.add(id, frame);
@@ -893,6 +910,10 @@ impl<'a> Interp<'a> {
         self.tasks.all.push(Task { at: task.at, nursery: Some(n), given: scopes.len(), scopes, state: State::New(body), kept: Some(kept), waits: 0, thread: None });
         self.tasks.nurseries[n].live.insert(id);
         self.tasks.ready.push_back(id);
+        // The task has started, and now the cancel of this one counts.
+        if waits && self.tasks.is_cancelled(self.tasks.me) {
+            return Err(Leave::Cancel);
+        }
         Ok(())
     }
 
@@ -929,6 +950,11 @@ impl<'a> Interp<'a> {
         nursery.live.remove(&me);
         self.tasks.all[me].scopes = vec![];
         let owner = nursery.owner;
+        // The place passes on to the `spawn` that waits for it.
+        if matches!(self.tasks.all[owner].state, State::Waits(Wait::Place(m), _) if m == n) {
+            return self.tasks.wake(owner, Given::Value(Value::Unit));
+        }
+        nursery.free += 1;
         if nursery.live.is_empty() && matches!(self.tasks.all[owner].state, State::Waits(Wait::Tasks(m), _) if m == n) {
             let given = self.tasks.over(n);
             self.tasks.wake(owner, given);

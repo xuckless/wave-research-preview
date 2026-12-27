@@ -1,0 +1,2 @@
+// E0106 its tasks lie in the frame of the function
+fn f() needs { suspend } { await nursery[1025] n { await spawn(n, fn() { }) } }

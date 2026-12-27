@@ -1,0 +1,31 @@
+// Two tasks in C with one object, where the package says that the call only reads it, and one that no such word is for,
+// which the tasks reach one at a time through the one that owns the object.
+import channel
+import term
+
+type gate = linear extern struct {}
+
+extern "c" fn gate_new() -> cptr[gate] needs { ffi }
+extern "c" fn gate_free(gone: move cptr[gate]) needs { ffi }
+extern "c" fn gate_meet(g: cptr[gate]) -> c_int needs { ffi, suspend }
+extern "c" fn gate_take(g: cptr[gate]) -> c_int needs { ffi, suspend }
+
+fn owner(g: move cptr[gate], asked: move channel.receiver[i64]) needs { suspend, ffi, io.term, alloc } {
+    defer gate_free(move g)
+    for await _ in asked { term.print("took {await gate_take(g)}") }
+}
+
+pub fn main() needs { suspend, ffi, io.term, alloc, par } {
+    let g = gate_new()
+    errdefer gate_free(move g)
+    await nursery n {
+        spawn(n, fn { term.print("met {await gate_meet(g)}") })
+        spawn(n, fn { term.print("met {await gate_meet(g)}") })
+    }
+    let channel(give, take) = channel.new[i64](1)
+    await nursery n {
+        spawn(n, fn[move g, move take] { await owner(move g, move take) })
+        for i in 0..2 { await channel.send(give, i) catch _ { } }
+        _ = move give
+    }
+}

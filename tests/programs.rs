@@ -575,8 +575,6 @@ fn a_change_that_does_not_help_is_not_shown() {
         ("failure_of_parameter_in_defer", "fix: handle it with `catch e { … }`", "`try`"),
         // Only the signature has to say more then.
         ("rand_copied_silently", "`copy a`", "`move a`"),
-        // The error itself, and nothing to do about it.
-        ("spawn_waits_for_room", "E0701", "fix:"),
     ] {
         let said = check(&wave(&format!("tests/reject/{name}"))).1;
         assert!(said.contains(shown) && !said.contains(not), "{said}");

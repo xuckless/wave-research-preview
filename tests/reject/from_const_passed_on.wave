@@ -1,0 +1,4 @@
+// E0306 what another function gives from a parameter is the parameter's
+fn g(a: str) -> str from a { a }
+
+fn f(x: str) -> str from const { g(x) }

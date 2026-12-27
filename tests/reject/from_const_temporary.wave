@@ -1,0 +1,2 @@
+// E0306 a built text ends with the statement
+fn f(n: i64) -> str from const needs { alloc } { "n{n}" }

@@ -142,7 +142,7 @@ fn generics(every: slice[world.generic]) -> string needs { alloc } {
 
 fn types(w: world, every: slice[kinds.ty_id]) -> string needs { alloc } { "[{kinds.shown_all(w.kinds, every, ", ")}]" }
 
-fn class_word(c: tables.class) -> string needs { alloc } {
+fn class_word(c: tables.class) -> str from const {
     match c {
         k_copy => "copy",
         k_owned => "owned",
@@ -151,7 +151,7 @@ fn class_word(c: tables.class) -> string needs { alloc } {
     }
 }
 
-fn kind_word(k: tree.data_kind) -> string needs { alloc } {
+fn kind_word(k: tree.data_kind) -> str from const {
     match k {
         d_plain => "plain",
         d_copy => "copy",
@@ -187,7 +187,7 @@ fn type_info(out: mut string, w: mut world, name: str) needs { alloc } {
     } else { }
 }
 
-fn fn_word(k: tree.fn_kind) -> string needs { alloc } {
+fn fn_word(k: tree.fn_kind) -> str from const {
     match k {
         fn_plain => "plain",
         fn_access => "access",
@@ -200,7 +200,7 @@ fn fn_word(k: tree.fn_kind) -> string needs { alloc } {
     }
 }
 
-fn mode_word(m: tree.mode) -> string needs { alloc } {
+fn mode_word(m: tree.mode) -> str from const {
     match m {
         m_read => "read",
         m_mut => "mut",

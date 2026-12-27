@@ -1,0 +1,11 @@
+// E0806 the type of a function value would not say that a call holds what it is given
+type db = linear extern struct {}
+extern "c" fn db_query(d: cptr[db]) -> c_int needs { ffi, suspend }
+
+fn ask(d: cptr[db], f: fnptr(cptr[db]) -> c_int needs { ffi, suspend }) needs { suspend, ffi, alloc } {
+    _ = await box f(d)
+}
+
+fn both(d: cptr[db]) needs { suspend, ffi, alloc } {
+    await ask(d, db_query)
+}

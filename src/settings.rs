@@ -26,7 +26,7 @@ const SETTINGS: &[(&str, &[(&str, Kind)])] = &[
     ]),
     ("deps", &[]),
     ("dep", &[("path", Kind::Text), ("git", Kind::Text), ("version", Kind::Text), ("needs", Kind::List)]),
-    ("c", &[("library", Kind::Text), ("headers", Kind::List), ("sources", Kind::List), ("system", Kind::Flag), ("frameworks", Kind::List), ("vouches", Kind::Flag), ("threads", Kind::Flag), ("abandon", Kind::Later)]),
+    ("c", &[("library", Kind::Text), ("headers", Kind::List), ("sources", Kind::List), ("system", Kind::Flag), ("frameworks", Kind::List), ("vouches", Kind::Flag), ("threads", Kind::Flag), ("shared", Kind::List), ("abandon", Kind::Later)]),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -93,6 +93,8 @@ pub struct C {
     /// Those of macOS that it is linked with there.
     frameworks: Vec<String>,
     pub vouched: Vouched,
+    /// The externs that only read what they are lent while they wait, so several calls may have the same.
+    pub shared: Vec<String>,
 }
 
 /// How far a package answers for its C, so that whoever calls its public functions needs no `ffi`.
@@ -278,6 +280,12 @@ impl Section {
                 Vouched::No
             }
         };
+        if vouched == Vouched::No && self.list("shared").is_some() {
+            let mut d = Diag::new("E0810", self.at, "`shared` says more of C that the package answers for, and nothing says that it does".into());
+            d.owner("write `vouches = true` as well");
+            diags.push(d);
+        }
+        let shared = list("shared").iter().map(|s| s.0.clone()).collect();
         let library = match self.text("library") {
             Some((name, at)) => {
                 if !name.starts_with(|c: char| c.is_ascii_alphanumeric()) || !name.chars().all(|c| c.is_ascii_alphanumeric() || "_+-.".contains(c)) {
@@ -322,7 +330,7 @@ impl Section {
         let frameworks = list("frameworks").iter().map(|f| f.0.clone()).collect();
         sources.sort_by(|a, b| a.0.cmp(&b.0));
         sources.dedup_by(|a, b| a.0 == b.0);
-        (diags.len() == before).then(|| C { at: self.at, file, folder: folder.into(), library, headers, sources, system, frameworks, vouched })
+        (diags.len() == before).then(|| C { at: self.at, file, folder: folder.into(), library, headers, sources, system, frameworks, vouched, shared })
     }
 }
 
