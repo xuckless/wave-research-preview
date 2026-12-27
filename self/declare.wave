@@ -37,7 +37,10 @@ pub fn declare(p: program, w: mut world, defs: slice[defined]) needs { alloc } {
     for d in defs {
         if program.tree_of(p, d.part).items[d.item].kind is i_type(t) {
             let name = program.text(p, d.part, t.name)
-            if is_builtin(w, name) or contains(w.types, name) { say(mut w, "E0102", d.part, t.name.at) }
+            if is_builtin(w, name) or contains(w.types, name) {
+                say(mut w, "E0102", d.part, t.name.at)
+                insert(mut w.refused, copy name, true)
+            }
         }
     }
     for d in defs { skeleton(p, mut w, d) }
@@ -98,7 +101,18 @@ fn skeleton(p: program, w: mut world, d: defined) needs { alloc } {
 
 fn part_type(p: program, w: mut world, r: convert.reading, t: tree.type_id) -> kinds.ty_id needs { alloc } {
     let read = convert.ty(p, mut w, r, t)
-    if facts.class(w, read) == k_view { say(mut w, "E0201", r.part, program.tree_of(p, r.part).types[t].at) }
+    if facts.class(w, read) == k_view {
+        let at = program.tree_of(p, r.part).types[t].at
+        // It says more than what was said of the type argument.
+        var i = len(w.found)
+        while i > 0 {
+            i -= 1
+            if w.found[i].code == "E0201" and w.found[i].part == r.part and w.found[i].at.start == at.start and w.found[i].at.end == at.end {
+                _ = remove_at(mut w.found, i)
+            }
+        }
+        say(mut w, "E0201", r.part, at)
+    }
     read
 }
 
