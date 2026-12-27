@@ -76,7 +76,7 @@ Nothing here is proved; "held" means the programs that were written did not get 
 ## What the C tells Clang
 
 Read and probed 2026-12-27, nothing found. Not attacked: the quick loops of `quick.rs` beyond what `fuzz.py` draws,
-`__builtin_unreachable` in `tasks.h`, and `restrict` in an exported function that C calls with one pointer twice.
+and `__builtin_unreachable` in `tasks.h`. One pointer twice into an export is C's mistake, as SPEC.md says.
 
 | Said | Because | Tried against it |
 |---|---|---|
