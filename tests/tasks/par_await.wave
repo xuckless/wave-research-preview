@@ -53,6 +53,20 @@ fn forever(open: atomic[i64]) needs { par, suspend, alloc, io.clock } {
     }
 }
 
+// One function for all items, which run on several threads. Each call of it there has a frame of its own.
+fn each(n: i64, f: fn(i64) -> i64 needs { suspend, io.clock, alloc }) needs { par, suspend, alloc, io.clock } {
+    await par for i in 0..n { assert await f(i) == 2 * i }
+}
+
+fn doubled(n: i64) needs { par, suspend, alloc, io.clock } {
+    await each(n, fn(x: i64) {
+        await clock.sleep(ms(0))
+        x * 2
+    })
+}
+
+test "items call one function at once" { await doubled(100) }
+
 test "changes its own item" {
     var v = [1, 2, 3, 4, 5, 6, 7]
     await twice(mut v)
@@ -142,5 +156,6 @@ test "cancelled from outside" {
 fn main() needs { par, suspend, alloc, io.clock, io.term } {
     let sum = atomic.new(0)
     await grid(8, sum)
+    await doubled(2000)
     term.print("{load(sum)}")
 }

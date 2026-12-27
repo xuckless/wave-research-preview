@@ -613,10 +613,10 @@ fn fetch_both(a: mut net.conn, b: mut net.conn, left: mut string, right: mut str
 
 ### Frames of given functions
 
-Whoever makes a function value, by writing a closure or by naming a function right in a call, lends it room for the frame of one call. Handing it down and calling it any number of times, one after the other, never touches the heap. A frame comes from the heap when there is no such room, or while it is in use, and a signature then says `alloc`.
+Whoever makes a function value, by writing a closure or by naming a function right in a call, lends it room for the frame of one call. Handing it down and calling it any number of times, one after the other, never touches the heap. A frame comes from the heap when there is no such room, or while it is in use, and a signature then says `alloc`. The room is for the thread that made the value, so an item of an `await par for` that another thread runs takes its frame from the heap.
 
 - **No room.** An `fnptr` in a variable, or a name that is not itself the argument, such as `if b { f } else { g }`, has no room. Neither has one in a call with `box`. To pass it on as a `fn` that may pause, the type it goes to says `alloc`. Where that type is that of a parameter that the clause names, and so open, whoever passes it needs `alloc`.
-- **In use by a task.** A call that needs `alloc` for itself may start tasks. So a `fn` that may pause says `alloc` in its type if a closure takes it along into such a call or into a `spawn`, or if it goes into one such call twice.
+- **In use by a task.** A call that needs `alloc` for itself may start tasks. So a `fn` that may pause says `alloc` in its type if a closure takes it along into such a call or into a `spawn`, if the items of an `await par for` call it, or if it goes into one such call twice.
 - **In use further out.** `f(g)` needs `alloc` where both may pause and `g` may lead back to `f`: when `g` is itself a parameter or takes along a function that may pause. A function that `g` takes along says `alloc` in its type.
 - A `fn` with an open type does what its caller lets it do, so `needs { await f }` covers its frame. A `mut fn` or `move fn` runs once at a time, so only the first of these rules concerns it.
 - A `dyn[shape]` stands for a type parameter bound by `shape` only if every method there with `suspend` also says `alloc`.
