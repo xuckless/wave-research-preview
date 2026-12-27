@@ -475,7 +475,7 @@ What is already open is a permission in itself. Whoever is given a `fs.file`, a 
 - A name in `needs` or `fails` has one meaning. A function or type parameter that is called like an effect cannot stand there, and neither can a function and a type parameter of one name. `s.get` means nothing where two interfaces of `s` have a `get`, and where none has: a clause names only methods that a bound of `s` has.
 - What is passed in may not pause, unless the function says `needs { await f }`. It then calls `await f(x)`, and its own callers write `await` only when what they pass can pause. `fails f` does the same for failure and `try`.
 - A method is named as its interface declares it: `needs { await s.get }` if `get` may pause, `needs { s.get }` if not.
-- Interface methods carry effect sets. An implementation may declare less, never more. What it is given is another matter: callers go by the interface, so an implementation says `await f` and `fails f` where the interface does.
+- Interface methods carry effect sets. An implementation may declare less, never more. What it is given is another matter: callers go by the interface, so an implementation says `await f` and `fails f` where the interface does. It also names a plain function parameter in `needs` where the interface does: without the name that parameter needs nothing, so it has another type than the interface gives it.
 
 ```lang
 fn each[t](v: slice[t], f: fn(t)) fails f needs { await f } {
