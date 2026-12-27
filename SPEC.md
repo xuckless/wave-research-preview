@@ -3171,6 +3171,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | A public function that handed back a broken value inside a struct or an `option`, had one there as `mut`, or, interpreted, was generic over its type | The invariant was not looked at, and code that trusted it went on with a value that broke it | A trap |
 | A public function that was cancelled while what it had as `mut` was broken | It handed the broken value back to code that trusts it | A trap |
 | `f(x, bump(mut x))`, where `x` is lent and `bump` changes it | `f` saw what `bump` left, and not what stood there | `E0312` |
+| `await par for i in 0..n { await f(i) }`, with a function `f` that is handed in and pauses | On several threads two items could use the same frame of `f` at once, a data race | Only the thread that made `f` takes its room, and `f` says `alloc` in its type: `E0503` |
 | `x == y` and `x < y` on errors of two types that look alike, such as two ids or two structs | Interpreted they could be equal, or stopped the interpreter, and compiled they were not | They differ, and go by the names of their types |
 | An `errdefer` that takes a value which was moved before it | The value was freed twice | `E0214` |
 | An `invariant` about a `pub` field | A caller broke it, and nobody noticed before the next public function | `E0608` |
