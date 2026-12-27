@@ -98,6 +98,18 @@ def inside(s):
     return {"loop": s[2:], "each": s[3:], "either": s[4:], "defer": s[2:], "nursery": [b for b in s[3:] if b is not None], "spawn": s[3:4], "listen": s[4:], "connect": s[4:], "accept": s[4:], "serve": s[5:], "halves": s[4:], "gives": s[4:]}.get(s[0], ())
 
 
+def ends(s):
+    """Whether nothing can follow this statement, so that the checker would refuse what does."""
+    if s[0] in LEAVES: return True
+    if s[0] == "gives": return stops(s[4]) and stops(s[5])
+    if s[0] == "halves": return stops(s[4])
+    return s[0] == "nursery" and stops(s[3]) and (s[4] is None or stops(s[4]))
+
+
+def stops(block):
+    return any(ends(s) for s in block)
+
+
 def fails(block, name=None):
     """Whether this may end in a failure, or with `name`, whether it starts a task of that nursery that may."""
     for s in block:
@@ -152,7 +164,7 @@ class Program:
             l, inner = self.name("l"), self.places()
             rounds = [self.serve(l, inner, seen) for _ in range(self.r.randrange(1, 3))]
             some = self.block([*seen, ("listener", l)], 2, [(inner, list(seen))], {"break", "continue"}, 2) if self.r.random() < 0.3 else []
-            serving = ("nursery", inner, None, [("loop", self.r.randrange(1, 4), some + rounds)], None)
+            serving = ("nursery", inner, None, [("loop", self.r.randrange(1, 4), some if stops(some) else some + rounds)], None)
             if can_fail(serving): serving = (*serving[:4], [])
             tasks.append(("spawn", n, [], [("listen", self.name("listen "), l, self.r.choice(PORTS), [serving])], ()))
         for _ in range(self.r.randrange(1, 5)):
@@ -188,6 +200,7 @@ class Program:
             found = [v[at] for v in seen if v[0] == kind]
             return self.r.choice(found) if found else None
         for _ in range(self.r.randrange(1, size + 2)):
+            if stops(out): break
             reads, writes = (any_of("conn", 1) or any_of(half, 1) for half in HALVES)
             kind = self.r.choices(["say", "sleep", "chan", "signal", "copy", "drop", "send", "offer", "recv", "poll", "each", "notify", "wait", "loop", "spin", "defer", "nursery", "spawn", "leave", "halves", "read", "read_all", "write", "finish", "listen", "connect", "accept", "serve", "either", "gives"],
                                   [3, 6, 3, 1, 2, 3, 5, 2, 5, 3, 4, 3, 2, 2, 1, 3 * (not deferred), 5 * (depth < 5), 8 * bool(open), 1 * (depth > 1 and bool(ways)),
@@ -228,7 +241,7 @@ class Program:
                 takers = lambda some: [v for v in some if v[0] != "tx"]
                 body = self.block(takers(seen), small, [(n, takers(theirs)) for n, theirs in open], {*ways, "break", "continue"}, depth + 1, deferred)
                 # Most end before the senders do.
-                if not (body and body[-1][0] in LEAVES) and self.r.random() < 0.5: body.append(("break", None))
+                if not stops(body) and self.r.random() < 0.5: body.append(("break", None))
                 out.append(("each", self.name("each "), rx, body))
             elif kind == "notify" and sig: out.append(("notify", sig))
             elif kind == "wait" and sig: out.append(("wait", sig))
@@ -243,14 +256,17 @@ class Program:
                 out.append(("gives", self.r.choice(["if", "else", "match"]), self.r.random() < 0.5, x, [away, *some(rest, ())], some(seen, ways) if self.r.random() < 0.8 else []))
                 seen = rest
             elif kind == "spin": out.append(("spin", self.r.choice([3, 30, 64, 70])))
-            elif kind == "defer": out.append(("defer", self.r.random() < 0.3, self.block(seen, 2, [], (), depth + 2, True)))
+            elif kind == "defer":
+                out.append(("defer", self.r.random() < 0.3, self.block(seen, 2, [], (), depth + 2, True)))
+                # What it uses is still there when the block ends.
+                own = [x for x in own if repr(x[1]) not in repr(out[-1])]
             elif kind == "nursery" and open and not deferred and self.r.random() < 0.3:
                 out.append(self.cut_off(seen, open, ways, depth))
             elif kind == "nursery":
                 n = self.places()
                 # Its tasks refer only to what is declared outside of it.
                 body = self.block(seen, small + 2, [*open, (n, list(seen))], {*ways, "fail"}, depth + 1, deferred)
-                for _ in range(self.r.randrange(1, 4)): body.insert(self.r.randrange(len(body) + 1) if self.r.random() < 0.3 else 0, self.spawn(n, seen, seen, small + 1, depth))
+                for _ in range(self.r.randrange(1, 4)): body.insert(self.r.randrange(len(body) + 1 - stops(body)) if self.r.random() < 0.3 else 0, self.spawn(n, seen, seen, small + 1, depth))
                 within = self.r.choice(TIMES) if self.r.random() < 0.3 else None
                 s = ("nursery", n, within, body, None)
                 if can_fail(s) and ("fail" not in ways or self.r.random() < 0.7): s = (*s[:4], self.block(seen, 1, open, ways, depth + 2, deferred))
@@ -277,7 +293,7 @@ class Program:
             elif kind == "leave":
                 out.append((self.r.choice(sorted(ways)), self.r.choice(ERRORS)))
                 return out if not last else out[:-1] + last
-        return out + last
+        return out if stops(out) else out + last
 
     def cut_off(self, seen, open, ways, depth):
         """A nursery whose time is up while it has room in a channel and ends of others, and tasks outside wait for those."""
@@ -358,7 +374,7 @@ class Program:
                 # Two patterns bind the name, and it outlasts the waits of the arm.
                 x, y = self.name("x"), self.name("y")
                 put(f'let {x} = {"left(" if s[2] else "right(3, "}"{s[1]}")')
-                braces(f"match {'move ' if s[3] else ''}{x} {{ left({y}) | right(_, {y}) =>", s[4], f"    term.print({y})")
+                braces(f"match {'move ' if s[3] else ''}{x} {{ left({y}) | right(_, {y}) =>", s[4], "" if stops(s[4]) else f"    term.print({y})")
                 put("}, nobody => { } }")
             elif kind == "gives":
                 _, how, first, _, away, kept = s
