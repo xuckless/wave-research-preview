@@ -1,0 +1,6 @@
+// E0110 a generic function could keep one that does not live as long
+const keywords: array[str, 2] = ["if", "else"]
+
+fn same[t](v: slice[t], x: t) -> i64 { 0 }
+
+fn f(s: str) -> i64 { same(keywords, s) }

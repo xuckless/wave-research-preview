@@ -7,6 +7,14 @@ pub fn pay(a: mut account, n: i64)
 {
     a.cents += n
 }
+// Nothing is claimed about how these leave the account, so `mut` has said it.
+pub fn touch(a: mut account) { a.version +%= 1 }
+pub fn draw(a: mut account, n: i64)
+    requires n > 0 and a.cents > 0 and a.cents < 1000000 and n < 1000
+{
+    a.cents -= n
+    a.version +%= 1
+}
 pub fn set(a: mut account, n: i64)
     changes a
 { a.version = n }

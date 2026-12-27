@@ -15,28 +15,32 @@ pub fn add_sig(w: mut world, made: move world.sig) -> world.sig_id needs { alloc
 
 pub fn declared(p: program, w: mut world, part: i64, name: tree.name, heads: slice[tree.head]) needs { alloc } {
     var every = vec.with_room[world.sig_id](len(heads))
+    var shown = false
+    with known = lookup(w.items, program.joined(program.module_of(p, part), program.text(p, part, name))) { shown = known.public } else { }
     let nothing: vec[tree.generic] = []
     for h in heads {
-        let made = sigs.sig(p, mut w, part, fn_plain, nothing, h, true)
+        let made = sigs.sig(p, mut w, part, fn_plain, nothing, h, true, shown)
         push(mut every, add_sig(mut w, move made))
     }
     insert(mut w.interfaces, program.joined(program.module_of(p, part), program.text(p, part, name)), move every)
 }
 
-// Which parameter each lent result comes from, whatever it is called here.
-fn from_places(s: world.sig) -> vec[i64] needs { alloc } {
-    var out = vec.new[i64]()
-    for n in s.from {
-        var at = -1
-        for i, x in s.params {
-            if x.name == n {
-                at = i
-                break
-            }
+// Which parameter a lent place is in, whatever it is called here.
+fn place_of(s: world.sig, r: world.reach) -> i64 {
+    for i, x in s.params { if x.name == r.param { return i } }
+    -1
+}
+
+// Whether each place that `s` may lend from is one that `want` names, or lies in one.
+fn lends_within(s: world.sig, want: world.sig) -> bool {
+    for r in s.from {
+        var named = false
+        for over in want.from {
+            if place_of(want, over) == place_of(s, r) and len(over.fields) <= len(r.fields) and r.fields[..len(over.fields)] == over.fields { named = true }
         }
-        push(mut out, at)
+        if not named { return false }
     }
-    out
+    true
 }
 
 fn own_bounds(s: world.sig, around: slice[tree.generic], p: program, part: i64) -> vec[string] needs { alloc } {
@@ -75,6 +79,9 @@ pub fn implement(p: program, w: mut world, part: i64, generics: slice[tree.gener
     let found = world.interface_at(p, mut w, written, part, of.at)
     var name = ""
     if found is some(full) { name = copy full } else { return }
+    // An interface of the library is one that everybody sees.
+    var shown = true
+    with known = lookup(w.items, name) { shown = known.public } else { }
     var wanted = vec.new[world.sig_id]()
     with every = lookup(w.interfaces, name) { append(mut wanted, every) } else { }
     var homes = vec.new[string]()
@@ -116,7 +123,7 @@ pub fn implement(p: program, w: mut world, part: i64, generics: slice[tree.gener
             say(mut w, "E0108", part, of.at)
             continue
         }
-        let made = sigs.sig(p, mut w, part, fn_plain, generics, fns[at].head, false)
+        let made = sigs.sig(p, mut w, part, fn_plain, generics, fns[at].head, false, shown)
         compare(p, mut w, part, id, made, generics, given, name, fns[at].head.name.at)
         let added = add_sig(mut w, move made)
         insert(mut w.fns, world.key(module, wanted_name), added)
@@ -149,7 +156,7 @@ fn compare(
         if a.mode != b.mode or not kinds.same(w.kinds, a.ty, filled) { same = false }
     }
     let ret = kinds.filled(mut w.kinds, wanted.ret, given)
-    if not kinds.same(w.kinds, s.ret, ret) or s.lends != wanted.lends or from_places(s) != from_places(wanted) { same = false }
+    if not kinds.same(w.kinds, s.ret, ret) or s.lends != wanted.lends or not lends_within(s, wanted) { same = false }
     if own_bounds(s, around, p, part) != own_bounds(wanted, around, p, part) { same = false }
     for f in s.failing { if not fail_in(w, wanted.failing, f) { same = false } }
     if not same { say(mut w, "E0108", part, at) }

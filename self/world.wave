@@ -24,6 +24,14 @@ pub type param = struct { pub name: string, pub mode: tree.mode, pub ty: kinds.t
 
 pub type sig_id = id
 
+// What `from` names: a parameter, or a place inside one that a path of fields leads to.
+pub type reach = struct {
+    pub param: string,
+    // The number of each field on the way.
+    pub fields: vec[i64],
+    pub written: string,
+}
+
 pub type sig = struct {
     pub kind: tree.fn_kind,
     pub name: string,
@@ -31,7 +39,7 @@ pub type sig = struct {
     pub params: vec[param],
     pub ret: kinds.ty_id,
     pub lends: option[lent],
-    pub from: vec[string],
+    pub from: vec[reach],
     pub failing: vec[kinds.ty_id],
     // Failures and effects taken from a parameter or an interface method, by its written name.
     pub failing_like: vec[string],
@@ -80,6 +88,8 @@ pub type world = struct {
     // The row of each type of the language in `tables.builtins`.
     pub builtin: map[string, i64],
     pub found: vec[finding],
+    // Set while the type of a constant is read, where a `str` may be in a table of texts.
+    pub in_constant: bool,
 }
 
 pub fn new() -> world needs { alloc } {
@@ -88,7 +98,7 @@ pub fn new() -> world needs { alloc } {
     world(
         kinds: kinds.new(), types: map.new(), variants: map.new(), items: map.new(), sigs: store.new(), fns: map.new(),
         consts: map.new(), interfaces: map.new(), methods: map.new(), modules: [], impls: [], given: map.new(), builtin: move builtin,
-        found: [],
+        found: [], in_constant: false,
     )
 }
 

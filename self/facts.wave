@@ -43,12 +43,35 @@ pub fn class(w: world, t: kinds.ty_id) -> tables.class needs { alloc } {
             } else { }
             with info = lookup(w.types, name) {
                 let declared = declared_class(info)
-                return worse(declared, if of_args > k_linear { tables.class.k_linear } else { of_args })
+                return worse(declared, of_args)
             } else { }
             tables.class.k_owned
         },
     }
 }
+
+fn may_keep_texts(w: world, name: str) -> bool {
+    if name == "array" or name == "option" { return true }
+    with info = lookup(w.types, name) { if info.shape is st_struct(_) { return true } } else { }
+    false
+}
+
+// Whether it is a `str`, or a table of texts: an `array`, `option` or struct with a `str` in it and no other reference.
+pub fn is_text(w: world, t: kinds.ty_id) -> bool needs { alloc } {
+    if kinds.is_named(w.kinds, t, "str") { return true }
+    if class(w, t) != k_view { return false }
+    if copy w.kinds.types[t] is y_named(name, args) {
+        if not may_keep_texts(w, name) { return false }
+        for a in args { if class(w, a) == k_view and not is_text(w, a) { return false } }
+        return true
+    }
+    false
+}
+
+// Whether it is a table of texts, which only a constant has.
+pub fn keeps_texts(w: world, t: kinds.ty_id) -> bool needs { alloc } { not kinds.is_named(w.kinds, t, "str") and is_text(w, t) }
+
+pub fn table(w: world, name: str) -> bool { w.in_constant and may_keep_texts(w, name) }
 
 fn declared_class(info: world.type_info) -> tables.class {
     let id_type = if info.shape is st_id { true } else { false }

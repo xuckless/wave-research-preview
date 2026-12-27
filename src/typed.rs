@@ -258,6 +258,7 @@ impl Printer {
             }
             ExKind::Local(i) => format!("local {i}"),
             ExKind::Const(n) => format!("const {n}"),
+            ExKind::File(_) => "file".into(),
             ExKind::FnName(n) => format!("fn-name {n}"),
             ExKind::Field(of, i) => {
                 inside.push(of);

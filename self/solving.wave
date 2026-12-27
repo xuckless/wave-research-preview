@@ -29,20 +29,21 @@ pub fn settle(given: mut map[string, kinds.ty_id], name: str, t: kinds.ty_id) ne
 }
 
 // Learns type parameters by laying the parameter's type over the argument's.
-pub fn solve(c: mut context.cx, param: kinds.ty_id, got: kinds.ty_id, solved: mut map[string, kinds.ty_id]) needs { alloc } {
+// `kept` where the texts are those of a constant, or are only counted.
+pub fn solve(c: mut context.cx, param: kinds.ty_id, got: kinds.ty_id, solved: mut map[string, kinds.ty_id], kept: bool) needs { alloc } {
     if got == c.usual.never { return }
     let shape = copy c.w.kinds.types[param]
     let given = copy c.w.kinds.types[got]
     match shape {
         y_param(name) => {
             if starts_with(name, "$") {
-                learn(mut c, name, got, mut solved)
+                learn(mut c, name, got, mut solved, kept)
                 return
             }
         },
         y_named(name, args) => {
             if name == "map.view" {
-                solve(mut c, args[0], got, mut solved)
+                solve(mut c, args[0], got, mut solved, kept)
                 return
             }
         },
@@ -55,25 +56,25 @@ pub fn solve(c: mut context.cx, param: kinds.ty_id, got: kinds.ty_id, solved: mu
                 same = name == g or (name == "slice" and (g == "vec" or g == "array"))
                 if same {
                     for i, a in args {
-                        if i < len(held) { solve(mut c, a, held[i], mut solved) }
+                        if i < len(held) { solve(mut c, a, held[i], mut solved, kept) }
                     }
                 }
             }
-            if not same and g == "box" { solve(mut c, param, held[0], mut solved) }
+            if not same and g == "box" { solve(mut c, param, held[0], mut solved, kept) }
         },
         y_fn(had) => {
             if shape is y_fn(wanted) {
                 for i, p in wanted.params {
-                    if i < len(had.params) { solve(mut c, p.ty, had.params[i].ty, mut solved) }
+                    if i < len(had.params) { solve(mut c, p.ty, had.params[i].ty, mut solved, kept) }
                 }
-                solve(mut c, wanted.ret, had.ret, mut solved)
+                solve(mut c, wanted.ret, had.ret, mut solved, kept)
             }
         },
         y_param(_) | y_int(_) | y_never => { },
     }
 }
 
-fn learn(c: mut context.cx, name: str, got: kinds.ty_id, solved: mut map[string, kinds.ty_id]) needs { alloc } {
+fn learn(c: mut context.cx, name: str, got: kinds.ty_id, solved: mut map[string, kinds.ty_id], kept: bool) needs { alloc } {
     let had = found_in(solved, name)
     if had is some(before) {
         // Of several functions it does what any of them may do.
@@ -83,8 +84,8 @@ fn learn(c: mut context.cx, name: str, got: kinds.ty_id, solved: mut map[string,
         return
     }
     // A view of text is learned as the text it views, since a view cannot be a type argument.
-    let kept = if context.head(c, got) == "str" { c.usual.text } else { got }
-    insert(mut solved, "{name}", kept)
+    let learned = if context.head(c, got) == "str" and not kept { c.usual.text } else { got }
+    insert(mut solved, "{name}", learned)
 }
 
 // What is known of a type with open parts, which become `never`. It says which of its forms a literal takes, and nothing

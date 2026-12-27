@@ -145,6 +145,11 @@ pub fn open_whole(_: PathBuf) -> Result<File> {
     never()
 }
 
+/// Has no pipes or devices among its files.
+pub fn open_at_once(path: &Path) -> Result<File> {
+    File::open(path)
+}
+
 pub fn open(_: &Path, _: &[u8]) -> Result<File> {
     never()
 }

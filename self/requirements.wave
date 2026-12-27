@@ -25,7 +25,7 @@ pub fn given(sig: world.sig, need: str) -> bool needs { alloc } {
     false
 }
 
-// Whether `ty`, which the call settled for `g`, may be it.
+// Whether `ty`, which the call settled for `g`, may be it. A view may where it is only `lent` or is a table of texts.
 pub fn satisfied(c: mut context.cx, g: world.generic, ty: kinds.ty_id, lent: bool, at: span) needs { alloc } {
     let is_param = if c.w.kinds.types[ty] is y_param(_) { true } else { false }
     var copied = false
@@ -36,7 +36,8 @@ pub fn satisfied(c: mut context.cx, g: world.generic, ty: kinds.ty_id, lent: boo
         let code = if b == "mutex.value" and not is_param { "E0717" } else { "E0113" }
         context.say(mut c, code, at)
     }
-    let view = context.class(c, ty) == k_view and not lent
+    if lent { return }
+    let view = context.class(c, ty) == k_view
     if view or (not facts.copyable(mut c.w, ty, c.generics) and not copied) { context.say(mut c, "E0203", at) }
 }
 

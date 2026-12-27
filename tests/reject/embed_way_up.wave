@@ -1,0 +1,4 @@
+// E0905 no path goes up out of the package
+import embed
+
+const page: str = embed.text("../run/embedded/pages/about.txt")

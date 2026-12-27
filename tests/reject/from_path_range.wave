@@ -1,0 +1,16 @@
+// E0312 the items of a range are counted anew, so `some_of[0].name` is no path into `a`
+type item = struct { pub name: string, pub note: string }
+type list = struct { pub items: vec[item] }
+
+fn name_of(v: item) -> str from v.name { v.name }
+
+fn f(a: mut list) -> i64 {
+    let word = if true {
+        let some_of = a.items[1..3]
+        name_of(some_of[0])
+    } else {
+        ""
+    }
+    a.items[1].name = ""
+    len(word)
+}

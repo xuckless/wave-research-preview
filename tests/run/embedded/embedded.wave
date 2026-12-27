@@ -1,0 +1,80 @@
+import embed
+import term
+
+const note: str = embed.text("pages/note.txt")
+const about: str = embed.text("pages/about.txt")
+const empty: str = embed.text("pages/empty")
+const nothing: slice[u8] = embed.bytes("pages/empty")
+const every: slice[u8] = embed.bytes("pages/all.bin")
+const pages: array[str, 3] = [about, note, "plain"]
+const same: str = about
+const long: i64 = len(note)
+const sum: i64 = total(every)
+
+fn total(bytes: slice[u8]) -> i64 {
+    var sum = 0
+    for b in bytes { sum += i64(b) }
+    sum
+}
+
+fn second_line(text: str) -> str from text {
+    var from = 0
+    for i in 0..len(text) {
+        if text[i] == 10 {
+            if from > 0 { return text[from..i] }
+            from = i + 1
+        }
+    }
+    text
+}
+
+fn page(i: i64) -> str from i { pages[i] }
+
+fn name_of(text: str) -> str from text {
+    match text {
+        "about" => "page: about",
+        _ => "something else",
+    }
+}
+
+fn changed() -> string needs { alloc } {
+    var own = copy same
+    append(mut own, " and ")
+    append(mut own, about)
+    own
+}
+
+test "a file is what it holds, byte for byte" {
+    assert (note[8] == 13 and note[9] == 10)
+    assert (long == 47)
+    assert (sum == 32640)
+    assert (len(every) == 256)
+    for i in 0..256 { assert (every[i] == u8(i)) }
+    assert (every[10..14][0] == 10)
+    var own = copy every
+    own[0] = 9
+    assert (own[0] == 9 and every[0] == 0)
+    assert (about == "about" and same == about)
+    assert (page(0) == "about")
+    assert (changed() == "about and about")
+    assert (len(empty) == 0 and len(nothing) == 0)
+    assert ("{about}!" == "about!")
+    assert (name_of(about) == "page: about")
+    assert (str.bytes(about)[0] == every[97])
+    assert (len(note) == 47)
+    var lines = 0
+    for i in 0..len(note) { if note[i] == '\n' { lines += 1 } }
+    assert (lines == 3)
+}
+
+fn main() needs { alloc, io.term } {
+    term.print("{len(note)} {len(every)} {total(every)}")
+    term.print(second_line(note))
+    term.print(changed())
+    term.print(name_of(page(0)))
+    term.print("{len(empty)} {len(nothing)}")
+    var own = copy every
+    var more = 0
+    for i in 0..44 { push(mut own, u8(i)) }
+    with two = string.view(every[97..99]) { term.print("{len(own)} {two}") } else { term.print("?") }
+}

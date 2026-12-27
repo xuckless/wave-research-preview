@@ -593,6 +593,7 @@ impl<'a> Emit<'a> {
         let small = |c: String, ty: Ty| Got { c, ty, form: Form::Value };
         match &e.kind {
             ExKind::Bad => unreachable!("only checked programs are compiled"),
+            ExKind::File(_) => unreachable!("it is the value of a constant, which is data"),
             ExKind::Spawn { nursery, task, times, .. } => {
                 let ((), code) = self.nested(|cx| cx.spawn(*nursery, task));
                 if *times == 1 || self.across { self.line(code) } else { self.braces(&format!("for (int times = 0; times < {times}; times++) "), code) }
@@ -2064,6 +2065,14 @@ impl<'a> Emit<'a> {
             Value::Float(x, single) => Some(fraction(*x, *single)),
             Value::Bool(b) => Some(b.to_string()),
             Value::Str(s) => Some(format!("{{{}}}", text(s))),
+            Value::Embedded(file) => {
+                let name = known("file", &crate::sha256::sha256(file.bytes()));
+                if self.glued.insert(name.clone()) {
+                    self.item(Part::Places, &name, format!("extern const uint8_t {name}[];\n"));
+                    self.files.push((name.clone(), file.clone()));
+                }
+                Some(format!("{{(uint8_t *){name}, {}}}", file.bytes().len()))
+            }
             Value::List(vs) if ty.is("simd.u8x16") => Some(format!("{{{}}}", vs.iter().map(|v| self.data_of(v, &Ty::named("u8"))).collect::<Option<Vec<_>>>()?.join(", "))),
             Value::List(vs) => {
                 let Ty::Named(_, args) = ty else { return None };

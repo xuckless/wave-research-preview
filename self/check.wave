@@ -139,17 +139,53 @@ fn constant(p: program, c: mut context.cx, name: tree.name, value: tree.expr_id,
     context.open(mut c, [], context.a_frame(context.returns.r_clause, []))
     var ty = c.usual.never
     with found = lookup(c.w.consts, whole) { ty = copy found } else { }
+    c.constant = true
+    c.whole_value = some(p.parts[c.part].tree.exprs[value].at)
     let e = fit.owned_as(p, mut c, value, ty)
+    c.constant = false
+    c.whole_value = none
     match context.class(c, ty) {
         k_linear => context.say(mut c, "E0203", name.at),
         // Text lies in the program itself.
-        k_view => { if not context.is_a(c, ty, "str") { context.say(mut c, "E0201", name.at) } },
+        k_view => { if not facts.is_text(c.w, ty) { context.say(mut c, "E0201", name.at) } },
         k_copy | k_owned => { },
     }
     if facts.holds_shared(c.w, ty) { context.say(mut c, "E0707", name.at) }
+    if facts.keeps_texts(c.w, ty) {
+        if computed_text(mut c, e, ty) is some(at) { context.say(mut c, "E0201", at) }
+    }
     var one = bare(low_const(move whole), replace(mut c.body, hir.new()))
     one.fallback = some(e)
     push(mut made, move one)
+}
+
+// Where a text of this value of `want` is not written as a literal. A constant that is named is asked at its own place.
+fn computed_text(c: mut context.cx, e: hir.ex_id, want: kinds.ty_id) -> option[span] needs { alloc } {
+    if not facts.is_text(c.w, want) { return none }
+    let args = context.args(c, want)
+    var parts: vec[hir.ex_id] = []
+    var wanted: vec[kinds.ty_id] = []
+    match copy c.body.exprs[e].kind {
+        x_str(_) | x_bad | x_const(_) => { return none },
+        // The first argument of an `array` and of an `option` is what each of its parts is.
+        x_array(every) | x_variant(_, every) => {
+            for x in every {
+                push(mut parts, x)
+                push(mut wanted, args[0])
+            }
+        },
+        x_struct(every) => {
+            append_moved(mut parts, copy every)
+            for f in facts.fields(mut c.w, want) { push(mut wanted, f.ty) }
+        },
+        _ => { return some(context.at_of(c, e)) },
+    }
+    for i, x in parts {
+        if i < len(wanted) {
+            if computed_text(mut c, x, wanted[i]) is some(at) { return some(at) }
+        }
+    }
+    none
 }
 
 fn a_test(p: program, c: mut context.cx, block: tree.block_id, made: mut vec[lowered]) needs { alloc } {

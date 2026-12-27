@@ -1,0 +1,4 @@
+// E0201 nothing drops a reference, so the box would never be freed
+fn f(s: str) needs { alloc } {
+    let kept = box(s)
+}

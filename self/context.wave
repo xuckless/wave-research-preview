@@ -66,6 +66,10 @@ pub type cx = struct {
     pub generics: vec[world.generic],
     // The parameters and methods whose failures the function passes on.
     pub fails_like: vec[string],
+    // Set while the value of a constant is checked, where `some` and a struct may hold texts.
+    pub constant: bool,
+    // Where that value stands, which alone may be a file of the package.
+    pub whole_value: option[span],
     pub scopes: vec[vec[binding]],
     pub frames: vec[frame],
     // Whether the loop checked last can be left by `break`.
@@ -89,7 +93,7 @@ pub fn new(w: move world) -> cx needs { alloc } {
         text: kinds.plain(mut made.kinds, "string"),
         byte: kinds.plain(mut made.kinds, "u8"),
     )
-    cx(w: move made, part: 0, body: hir.new(), generics: [], fails_like: [], scopes: [], frames: [], left_loop: false, opened: none, in_function: false, todo: "", usual: ids)
+    cx(w: move made, part: 0, body: hir.new(), generics: [], fails_like: [], constant: false, whole_value: none, scopes: [], frames: [], left_loop: false, opened: none, in_function: false, todo: "", usual: ids)
 }
 
 // `else` may stand behind a call only, so an option that is held goes through this.
@@ -99,6 +103,8 @@ pub fn open(c: mut cx, generics: slice[world.generic], made: move frame) needs {
     _ = replace(mut c.body, hir.new())
     _ = replace(mut c.generics, world.copied(generics))
     _ = replace(mut c.fails_like, [])
+    c.constant = false
+    c.whole_value = none
     _ = replace(mut c.scopes, [[]])
     _ = replace(mut c.frames, [move made])
     c.left_loop = false

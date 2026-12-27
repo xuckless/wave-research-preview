@@ -165,7 +165,7 @@ fn sig(out: &mut String, label: &str, s: &Sig) {
     let mode = |m: crate::ast::Mode| format!("{m:?}").to_lowercase();
     let params = listed(&s.params, |(n, m, t)| format!("{} {n}: {t}", mode(*m)));
     let lends = s.lends.map_or("-".to_string(), |(m, o)| format!("mutable={m},optional={o}"));
-    writeln!(out, "{label}{} {kind} {} {params} -> {} lends={lends} from={} fails={} like={} needs={}", s.name, generics(&s.generics), s.ret, listed(&s.from, String::clone), listed(&s.fails, Ty::to_string), listed(&s.fails_like, String::clone), listed(&s.needs, String::clone)).unwrap();
+    writeln!(out, "{label}{} {kind} {} {params} -> {} lends={lends} from={} fails={} like={} needs={}", s.name, generics(&s.generics), s.ret, listed(&s.from, |r| r.written.clone()), listed(&s.fails, Ty::to_string), listed(&s.fails_like, String::clone), listed(&s.needs, String::clone)).unwrap();
 }
 
 /// `self/tables.wave`, written from the tables that `collect` reads.

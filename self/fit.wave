@@ -384,6 +384,11 @@ fn returns(c: mut context.cx, e: hir.ex_id) needs { alloc } {
 // Whether the place may be changed: it starts at a `var`, a `mut` reference or a call that lends one.
 pub fn writable(c: mut context.cx, e: hir.ex_id) needs { alloc } {
     let at = context.at_of(c, e)
+    let held = context.peel(c, context.ty_of(c, e))
+    if facts.keeps_texts(c.w, held) {
+        context.say(mut c, "E0201", at)
+        return
+    }
     match copy c.body.exprs[e].kind {
         x_index(base, _) => {
             let of = context.peel(c, context.ty_of(c, base))

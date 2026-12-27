@@ -66,14 +66,14 @@ mistake of these passes. Then `self names` and `wave dump --names`: the types wi
 signatures, constants, impls and where each name leads, or the stage that refused (`parse`, `scope`, `imports`,
 `declarations`) with the code and place of each mistake. What this compiler refuses later, or for C (`E08..`), its dump
 marks and the test leaves aside. The files that differ are rows of `NOT_YET` in the test, each a folder and a reason, and a row
-that no file needs any more fails it: programs that use dependencies of a package, mistakes in a `wave.toml`, and a link that leads
-out of the folder, which Wave cannot see. Then `self typed` and `wave dump --typed`, definition by definition: the whole typed tree, with every type, local and
+that no file needs any more fails it: programs that use dependencies of a package, and mistakes in a `wave.toml`. Then `self typed` and `wave dump --typed`, definition by definition: the whole typed tree, with every type, local and
 place, or the codes and places of the mistakes. What `self/` does not check yet has a reason, and each reason a row of
 `UNBUILT`, with the folders where it must not come up. `WHOLE` names the folders whose files the Rust compiler refuses
 only when it looks at the program as a whole.
-The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,439 definitions in 2,114 files, 6,234 were
-checked and agreed, and 3,205 were not checked, by the first reason met: a contract 939, C 722, a function value 694, a
-nursery 339, `par for` 160, `yield` 138, `isolate` 86, an invariant 60, a closure 42, a channel 16, `for in move` 9.
+The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,537 definitions in 2,148 files, 6,311 were
+checked and agreed, and 3,226 were not checked, by the first reason met: a contract 941, C 722, a function value 694, a
+nursery 340, `par for` 160, `yield` 140, `isolate` 86, an invariant 60, a closure 42, a channel 16, a file that `embed`
+would read 16, `for in move` 9.
 
 Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`). By hand:
 

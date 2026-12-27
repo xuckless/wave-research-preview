@@ -38,6 +38,13 @@ fn read_file(path: str) -> option[string] needs { suspend, io.fs.read, alloc } {
     some(move text)
 }
 
+// Where a path really leads, with every link followed, or the path as it is written where the system cannot say.
+fn real_path(path: str) -> string needs { suspend, io.fs.read, alloc } {
+    let from = if len(path) == 0 { "." } else { "{path}" }
+    let found = await fs.real_path(from) catch _ { return paths.clean(path) }
+    found
+}
+
 fn is_file(path: str) -> bool needs { suspend, io.fs.read } {
     let facts = await fs.facts_behind(path) catch _ { return false }
     facts.kind == fs.entry_kind.regular
@@ -87,7 +94,8 @@ pub fn load(path: str, library: move tree, sources: str) -> loaded fails load_er
         found: map.new(), folder: "{folder_of(path)}", root: "", deps: [], sources: "{sources}",
     )
     await find_package(mut l, path)
-    insert(mut l.found, paths.clean(path), "")
+    let first = await real_path(path)
+    insert(mut l.found, move first, "")
     await box add_part(mut l, "", "{path}", move text, false)
     l
 }
@@ -235,7 +243,22 @@ fn import_one(l: mut loaded, at: span, module: str, part: i64, from_library: boo
         refuse(mut l, part, "E0101", at)
         return none
     }
-    let real = paths.clean(file)
+    let real = await real_path(file)
+    // A link may not lead out of the folder, and no system may need another spelling to find the file.
+    if not from_library {
+        let root = await real_path(l.folder)
+        let under = "{root}/"
+        if not starts_with(real, under) {
+            refuse(mut l, part, "E0903", at)
+            return none
+        }
+        let inside_it = real[len(under)..]
+        let wanted = file_of(module)
+        if inside_it != wanted and ascii_lower(inside_it) == ascii_lower(wanted) {
+            refuse(mut l, part, "E0903", at)
+            return none
+        }
+    }
     var first: option[string] = none
     with found = lookup(l.found, real) { first = some(copy found) } else { }
     if move first is some(other) {

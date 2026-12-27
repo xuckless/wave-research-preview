@@ -3,6 +3,7 @@
 
 use super::disk::{self, Disk};
 use super::{os, under};
+use crate::paths;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Result, Write};
 use std::path::{Path, PathBuf};
@@ -211,6 +212,20 @@ impl Files {
 
     pub fn facts(&self, path: &str, follow: bool) -> Result<Facts> {
         self.look(&bytes(path)?, follow)
+    }
+
+    /// Where `path` leads, from the root and with no link on the way.
+    pub fn real_path(&self, path: &str) -> Result<String> {
+        let path = bytes(path)?;
+        let found = match self {
+            Files::Real => paths::canonical(&os::path(&path)?)?.into_os_string().into_encoded_bytes(),
+            Files::Memory(disk) => disk.real_path(&path)?,
+        };
+        // Systems disagree what a slash at the end asks of what is there.
+        if path.ends_with(b"/") && self.look(&path, true)?.kind != Kind::Directory {
+            return no(ENOTDIR);
+        }
+        Ok(under::shown(&found))
     }
 
     pub fn size(&self, path: &str) -> Result<u64> {

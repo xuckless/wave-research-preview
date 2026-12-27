@@ -1,0 +1,6 @@
+// E0205 nothing changes what a constant holds
+import embed
+
+const own: slice[u8] = embed.bytes("const_file_changed.wave")
+
+fn f() { own[0] = 1 }

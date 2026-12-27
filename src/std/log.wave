@@ -30,7 +30,7 @@ pub type logger = struct {
 }
 
 // The names that each line has.
-const taken: array[string, 3] = ["time", "level", "msg"]
+const taken: array[str, 3] = ["time", "level", "msg"]
 
 pub fn new(least: level, form: form) -> logger needs { alloc } {
     var names = map.new[string, i64]()

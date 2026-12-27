@@ -41,6 +41,8 @@ pub fn unary(p: program, c: mut context.cx, op: tree.un_op, whole: tree.expr_id,
             if want is some(w) { if context.is_a(c, w, "box") { hint = some(context.args(c, w)[0]) } }
             let e = infer.expr(p, mut c, inner, hint)
             fit.own(mut c, e, false)
+            // Nothing drops a reference, so what the box holds would never be freed.
+            if context.class(c, context.ty_of(c, e)) == k_view { context.say(mut c, "E0201", context.at_of(c, e)) }
             context.need(mut c, "alloc", at)
             let ty = context.ty_of(c, e)
             let boxed = context.of(mut c, "box", ty)

@@ -1,6 +1,7 @@
 //! The typed tree: every name resolved, every implicit step written out. Later phases read only this.
 
 use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
+use crate::embed::Embedded;
 use crate::source::apart;
 use crate::table::Table;
 use crate::types::{Sig, Ty, World};
@@ -121,6 +122,8 @@ pub enum ExKind {
     Float(f64),
     Bool(bool),
     Str(String),
+    /// A file of the package, only as the whole value of a constant.
+    File(Embedded),
     Join(Vec<Ex>),
     Local(usize),
     /// By full name, as in `World::items`.
@@ -409,7 +412,7 @@ impl Ex {
     /// The expressions directly inside this one, and in the body of a closure.
     pub fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
         match &self.kind {
-            ExKind::Bad | ExKind::End | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Local(_)
+            ExKind::Bad | ExKind::End | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::File(_) | ExKind::Local(_)
             | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef | ExKind::Break | ExKind::Continue => {}
             ExKind::Join(es) | ExKind::Lock(es) | ExKind::Struct(es) | ExKind::Variant(_, es) | ExKind::Array(es) => out.extend(es),
             ExKind::Call { callee, args, .. } => {

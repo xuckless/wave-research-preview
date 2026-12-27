@@ -57,6 +57,7 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | The same with tasks: cleanup that waits, tasks that take values along or refer to them, failures, deadlines, nested nurseries and shielding, in every interleaving and cancelled at any moment. No value is used after it was consumed, no `defer` is skipped, and no task outlives its nursery | Proved for a fourth core | `proofs/Cancel.lean`, theorems `always`, `exactly_once`, `nursery_over` and `can_end`. Without shielding, without starting every task or without the wait, programs that it accepts go wrong. A drop on the paths that kept a value makes them agree and is accepted, unless it is linear or held: `arms_meet`, `held_stays`. Not modelled: values on their way into a call, `drain` over a container, channels, `par for`, locks, fixed slots, which error wins, traps and the five seconds |
 | A call does nothing that its function's `needs` does not allow and fails with nothing that its `fails` does not allow, with `f` and `s.draw` filled in by what that call was given. It waits only if `needs` has `suspend` or an `await` | Proved for a fifth core; tested, not proved, for the rest | `proofs/Signs.lean`, theorem `honest`, over the trace of a run stopped at any moment. The core has 23 kinds of expression: closures, functions as values, `mut` parameters, type parameters, interface methods, `dyn`, unions, `catch` and early `return`. Without any one of 15 rules, a program goes wrong. Not modelled: contracts, traps, tasks, C, loops, `defer`, `iter fn` and `access fn`, constants, `io` standing for `io.term`, inferred type arguments, a named parameter with a limit costing only what is given (the core counts the limit), and when a call that waits needs `alloc`. `tools/signs.py` compares runs of random programs with their signatures, most of these included, and `tools/core.py` compares the proved rules with the checker's |
 | The same for tasks: a function that opens a nursery answers for the effects, the pauses and the failures of all that is spawned in it, also by tasks of tasks, in a `defer` and after a cancel, and a `spawn` into an outer nursery adds its failures there. A `within` fails with `timed_out` | Proved for a sixth core; tested, not proved, for the rest | `proofs/Tasks.lean`, theorems `honest` and `never_stuck`, over every step of every interleaving. The core has 18 kinds of expression: functions as values and as parameters, closures, variables that tasks set, nurseries in nurseries, `within`, `catch`, early `return`, `defer` and `errdefer`. Without any one of 13 rules, a program goes wrong. Not modelled: what `Signs.lean` has besides, channels, locks, `par for`, fixed slots, traps, loops and when something needs `alloc`. `tools/core.py --tasks` compares the proved rules with the checker's |
+| `from` with a path of fields leaves only the named place held, and nothing wider is given back | Tested, not proved | `Roots.lean` knows only whole parameters. `tools/holes.py` makes functions with paths, holds what they lend and tries to reach it another way; each mistake planted in the checker is noticed |
 | Spawning from inside a `with` obeys the same rule | Tested, not proved | `experiments/freeze_fuzz.py`: 104,622 accepted programs, every interleaving, no violation; removing any one of four rules yields counterexamples |
 | Polling a stop flag on every iteration of a loop that could be vector code is too slow | Measured | A tight sum runs 4.4× slower in cache and 2.3× slower on 64 MB; polling every 1,024 iterations costs about 7% in cache (Apple M2 Pro) |
 | Four-byte append-only ids beat eight-byte handles on large data | Measured | 130 ms against 304 ms walking 4M nodes in random order |
@@ -112,7 +113,7 @@ The mode is written in the signature and repeated at the call.
 
 ### Second-class values
 
-References, views (`str`, `slice[t]`), closures, iterators and lock guards are second-class. One rule covers them all: they may be passed down and bound to a name, but never stored in a field, placed in a container, used as a type argument, reassigned, captured by `move`, or sent to another isolate. A function type may not return one. A structure that must remember a piece of text stores a `span { start, len }`.
+References, views (`str`, `slice[t]`), closures, iterators and lock guards are second-class. One rule covers them all: they may be passed down and bound to a name, but never stored in a field, placed in a container, used as a type argument, reassigned, captured by `move`, or sent to another isolate. A function type may not return one. A structure that must remember a piece of text stores a `span { start, len }`. The one exception is a constant, whose texts are literals and whose files lie in the program, so that they live as long as it does (see Compile-time evaluation).
 
 ### The hold rule
 
@@ -132,7 +133,7 @@ Roots follow from the expression's shape:
 
 - Between the brackets of what can be sliced a range may leave out one end: `v[a..]` goes to the end and `v[..b]` begins at the start, and `v` is worked out once. A range anywhere else has both its ends.
 - A place, a slice `s[a..b]` or a converted `string` has the root of its variable. So `let name = p.name` and `let s: str = text` name what is there, without a copy.
-- A call has the roots of the arguments named in its `from` clause, held in the mode of its result: `mut` only for a result that is `-> mut`. A call to an `access fn` or `iter fn` has the roots of all its arguments, each in its own mode, because its body is still running.
+- A call has the roots of the arguments named in its `from` clause, or of the places in them that it names, held in the mode of its result: `mut` only for a result that is `-> mut`. A call to an `access fn` or `iter fn` has the roots of all its arguments, each in its own mode, because its body is still running.
 - A closure has the roots of its captures.
 - A block, `if`, `match` or `catch` has the roots of every arm.
 
@@ -158,7 +159,7 @@ So `push(mut v, len(v))` is fine, and in `f(mut v[0], clear(mut v))` the bounds 
 
 ### Returned references
 
-A function may return a reference if it names the parameters the reference comes from. The caller's `let` then holds those parameters to the end of its block.
+A function may return a reference if it names the parameters the reference comes from, or places inside them. The caller's `let` then holds those to the end of its block.
 
 ```lang
 fn trim(s: str) -> str from s {
@@ -179,6 +180,12 @@ fn tally_line(counts: mut map[string, u32], line: str) needs { alloc } {
 
 - `from` is always written, and may name several read or `mut` parameters: `from a, b` holds both. It may not name a `move` parameter, which dies with the call.
 - A read-only result leaves its source readable, even one passed by `mut`: after `let w = word(mut r)`, `len(r.text)` is fine and `skip(mut r)` is not. The function that changed `r` is over, and nothing can change through `w`. The shared types, which do change through a read reference, lend what they hold only in a `lock` block.
+- `from` may also name a place inside a parameter, by a path of fields: `fn text_at(p: parser, i: i64) -> str from p.tree.src`. Then only that place is held, by the rules for disjoint parts, so `p.i += 1` is fine while the text is in use, and changing, moving or lending as `mut` `p`, `p.tree` or `p.tree.src` is not. A path has no index and no call (`E0002`), and goes through the fields of structs, also of one in a `box` (`E0117`). Several may each be a path, as in `from p.a, p.b`.
+- What a function gives back lies in the place that `from` names, and nowhere wider (`E0306`). Where it passes on what another function gave, the two paths are put together: `inner(p.tree)` with `from t.src` gives `p.tree.src`. That holds where the argument is a place, such as a variable, a field of it or a `let` that names one. What a call gave, passed straight on, lies only somewhere in what it came from, and no path is added. The same holds for a `let` of a range, whose items are counted anew.
+- On a `pub` function, and on a method of a `pub` interface and its `impl`, each field on the path is one that callers can see, so that no private field becomes a promise (`E0305`).
+- A method in an `impl` may promise what its interface does or less: each place it names is one that the interface names, or lies in one (`E0108`).
+- The result of an `access fn` or `iter fn` is lent while its body runs, so a caller holds all of its arguments as before. A path says there what it may yield.
+- The path is part of the signature: `spec.lock` and `context` show it.
 - The body is checked against its own clause. The caller sees only the clause.
 - `-> mut t? from m` may return nothing: the body ends in `some(mut place)` or `none`, and the caller opens it with `with … else`, and in no other way. An `else` block runs with no hold. It is always written, as `else { }` if nothing happens there. A `with` without one says that the place is there: with a stale handle, or a `pair` that is one element twice, it traps.
 - `-> t? from m` is the same for reading, and its place may be a view: `string.view(data) -> str? from data` shows bytes as text where they lie, and is absent if they are no UTF-8, as where a part begins or ends within a character. In `with s = string.view(b[2..9]) { … } else { … }` the bytes stay held for as long as there is `s`, or anything made of it, so nothing can change what was checked. To keep the text, copy it, or call `string.from_bytes`, which gives a `string`.
@@ -465,7 +472,7 @@ An effect is a permission. The set is closed, has fourteen names, and is checked
 
 A prefix covers its members: `io.fs` means both file effects. Failure is separate and written `fails e`, because a caller can handle a failure but cannot hand back an authority.
 
-What is already open is a permission in itself. Whoever is given a `fs.file`, a `fs.temp_file`, a `fs.appended` or a `net.conn` may read, write and close it with `suspend` alone, and `alloc` where the result needs memory. The parameter shows it, and only the library can make one. A function that takes a path keeps its effect: `open`, `create_temp`, `persist`, `open_append`, `size`, `facts`, `facts_behind`, `list`, `make_directory`, `remove`, `remove_directory` and `rename`.
+What is already open is a permission in itself. Whoever is given a `fs.file`, a `fs.temp_file`, a `fs.appended` or a `net.conn` may read, write and close it with `suspend` alone, and `alloc` where the result needs memory. The parameter shows it, and only the library can make one. A function that takes a path keeps its effect: `open`, `create_temp`, `persist`, `open_append`, `size`, `facts`, `facts_behind`, `real_path`, `list`, `make_directory`, `remove`, `remove_directory` and `rename`.
 
 ### Rules
 
@@ -1104,7 +1111,7 @@ fn insert_sorted(v: mut vec[i64], x: i64) needs { alloc }
 - A plain clause must run in constant time and is checked in every build. A clause that loops, recurses or copies must be marked `audit`; it runs in `check`, tests, fuzzing and audit builds, which `wave build --audit` makes, with `--lib` too. Without it nothing of such a clause is in what is built. The split is visible, so nobody drops a contract to save a loop.
 - A clause that runs is evaluated once, and a false one traps. No build flag turns it into a warning, repeats it, or lets the optimiser assume it.
 - `all` and `any` quantify over a range, in audit clauses only.
-- `changes a.balance` lists all that a function may change in its `mut` parameters. The compiler checks it against the body, so it costs nothing at run time. Without it, any part of a `mut` parameter may change. For a public function, `check` then lists each field that the body changes and no clause mentions.
+- `changes a.balance` lists all that a function may change in its `mut` parameters. The compiler checks it against the body, so it costs nothing at run time. Without it, any part of a `mut` parameter may change. For a public function whose `ensures` speak of a `mut` parameter, `check` then lists each field of it that the body changes and no clause mentions: those claim to tell how the call leaves it, and leave that out. Where no `ensures` speaks of the parameter, `mut` in the signature has said that it changes.
 - Arithmetic on integers inside a clause is done in 128 bits, so `ensures result == min(a + b, max_i64)` means what it says even when `a + b` does not fit. A clause that needs more than 128 bits traps.
 - Contract expressions may not fail or need anything but `alloc`. They run with a step limit. Contracts are not checked while another contract is being evaluated, so a spec may mention its own function.
 - An `invariant` may mention only private fields, since everyone could break one about a `pub` field (`E0608`). It is checked when a public function of the module builds the type, returns it, or finishes with `mut` access to it, on success, failure and cancellation.
@@ -1552,7 +1559,7 @@ fn main() needs { alloc, io.term } {
 
 | Profile | Standard library |
 |---|---|
-| `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
+| `core` | `option`, `result`, `array`, `slice`, `str`, `embed`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
 | `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `template`, `lines`, `http`, `websocket` |
 | `os` | `fs`, `folders`, `dates`, `log`, `flags`, `mime`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
@@ -1826,8 +1833,29 @@ const crc_table: array[u32, 256] = make_crc_table()
 - The interpreter runs the call during `check`, with limits on steps, stack, memory and result size. The value is stored in the program, so nothing runs before `main`.
 - A trap, a broken contract, an unhandled failure or a reached limit is a compile error at the constant, whether or not anything uses it.
 - The result may hold no heap memory, reference, `fn`, linear value or shared type. A constant may be a `str`, since its text lies in the program. A `fnptr` may be in it, since it holds nothing but which function it is, so a table of commands or routes can be a constant.
+- In the type of a constant, and nowhere else, a `str` may be what an `array`, an `option` or a generic struct is of, at any depth: `const keywords: array[str, 58] = [...]`, `array[pair[str], 4]`. A field that is declared `str` stays refused. In such a table every text is written as a literal, or names a constant whose texts are (`E0201`): a literal lives as long as the program, and what a call gives need not.
+- A table of texts is a reference like any other: it is read, indexed, looped over, matched and counted with `len`, and never stored, returned, copied or given to a generic function. Nothing changes one, also not through a name for a part of it (`E0201`). What is read out of it lives as long as the program, so it may leave a function whatever its `from` says. Every other reference in a constant is refused.
 - A constant may use other constants, but not in a cycle.
-- The code cannot ask which target it is built for, so a constant has the same value everywhere. It also cannot read a file.
+- The code cannot ask which target it is built for, so a constant has the same value everywhere. No code reads a file while it runs at compile time: a constant may hold one of its package, see below.
+
+#### Files in constants
+
+A compiler carries its library, and a server its pages. Such a file is the value of a constant:
+
+```lang
+import embed
+
+const page: str = embed.text("pages/index.html")
+const logo: slice[u8] = embed.bytes("pages/logo.png")
+```
+
+- `embed.text` gives the file as a `str`, and it has to be UTF-8. `embed.bytes` gives it as a `slice[u8]`, whatever it holds. Either is taken byte for byte, with the line ends that it has.
+- Each stands only as the whole value of a `const`, and the path is written there as a text (`E0904`). So the files that a program holds are known by looking, and no function reads one. A table of files names their constants: `const pages: array[str, 2] = [index, about]`.
+- What it gives is a reference like a table of texts: it lies in the program, is never copied or changed, lives as long as the program, and may leave a function whatever its `from` says. `copy` makes a `string` or a `vec[u8]` of your own. A second constant may name a `str` of this kind, and no other may name a `slice[u8]`: it is no value that a constant could keep (`E0201`). Other constants compute from it as from any constant.
+- The path starts in the folder of the package, or of the file that `wave` was given where there is no `wave.toml`, as that of an import does. A dependency finds its files in its own package. The path has `/` between its parts, on Windows too, none of them empty, `.` or `..`, in printable ASCII that every system takes for a name. No link may lead out of the folder, and the file has exactly the spelling that the path has (`E0905`). A folder, a pipe, a device or a socket is refused without being opened.
+- A file has at most 16 MiB (`E0905`), which is what a package can hold for one file, so what a program may hold it may publish. A package holds 64 MiB in all.
+- The file is part of the package: it counts for its content hash, and `wave publish` checks the commit, so one that is not committed is missing there. It is read each time the program is checked or built, so a changed file is seen at once, and the key of the object that holds it has its bytes. In `spec.lock` a public constant that holds or reaches a file has a hash of the file.
+- In the C it is a text of C, in one place for the whole program, so the C that `-o X.c` writes needs no file beside it. Clang 22 compiles that C in 0.1 to 0.3 s for a file of 1 to 10 MiB in a program that reads it through, and where it sees through the whole array it can take 6 s for 10 MiB of random bytes. A list of numbers takes 15 s for 1 MiB and 60 s for 10. `#embed` is as fast, and needs the file beside the C.
 
 This is the part of Zig's `comptime` that keeps signatures honest. The rest is left out:
 
@@ -1867,7 +1895,7 @@ method   = head { clause } block
 head     = "fn" name [ generics ] "(" [ param { "," param } ] ")" [ "->" ret ]
            [ "fails" fail { "|" fail } ] [ needs ]
 param    = name ":" [ "mut" | "move" ] type
-ret      = [ "mut" ] type [ "?" ] [ "from" name { "," name } ]
+ret      = [ "mut" ] type [ "?" ] [ "from" path { "," path } ]
 fail     = path
 needs    = "needs" "{" [ effect { "," effect } ] "}"
 effect   = [ "await" ] path | "par"
@@ -1979,7 +2007,7 @@ const usage: str = r##"usage: raw FILE
 | `ordered` | Two types with another order than what they hold, see Other orders below: `down` and `float` |
 | `buf` | `new`, `from_vec`, `push`, `pop`, `swap`, `pair`, `drain`, `cap`, `len`. A table with holes is a `buf[option[t]]` filled and emptied with `replace` |
 | `ringbuf` | `new`, `push_back`, `push_front`, `pop_back`, `pop_front`, `drain`, `cap`, `len`, and `r[i]` for the one that has `i` before it. It never grows and no element moves; `deque` is the one that grows. What it holds need not lie side by side, so there is no slice of it |
-| `fs` | `open`, `create_temp`, `open_append`, `read`, `read_at`, `read_all`, `write`, `persist`, `discard`, `close`; `facts`, `facts_behind`, `make_directory`, `remove`, `remove_directory` and `rename`, see What a path leads to below; `list` gives a directory as a `vec[fs.dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `read`, `read_at` and `read_all`: see Reading a file below. `size` gives the bytes of a file without reading it, and follows a link. `name_bytes` gives the bytes of a path, see Names that are not text. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_empty`, `not_text` or `io_failed` with the system's number |
+| `fs` | `open`, `create_temp`, `open_append`, `read`, `read_at`, `read_all`, `write`, `persist`, `discard`, `close`; `facts`, `facts_behind`, `real_path`, `make_directory`, `remove`, `remove_directory` and `rename`, see What a path leads to below; `list` gives a directory as a `vec[fs.dir_entry]`, sorted by name. Each has a `name` and a `kind`: `regular`, `directory`, `symlink` or `special`. A link is named and not followed. `open_under` opens a file below a folder, see Files below a folder. `read`, `read_at` and `read_all`: see Reading a file below. `size` gives the bytes of a file without reading it, and follows a link. `name_bytes` gives the bytes of a path, see Names that are not text. `fs_err` is `not_found`, `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_empty`, `not_text` or `io_failed` with the system's number |
 | `net` | `connect`, `listen`, `port`, `accept`, `read`, `read_all`, `write`, `finish`, `close`, see Connections below. `net_err` is `bad_address`, `unknown_host`, `refused`, `unreachable`, `disconnected`, `in_use`, `denied`, `exhausted`, `not_text`, `too_much` or `io_failed` with the system's number. It is `exhausted` when the system has no room for one more connection. The listener still works, so a server can wait and accept again |
 | `atomic` | `new`, `load`, `store`, `swap`, `add`, `max`, `bit_or`, `bit_and`, `cas`, see Atomics |
 | `signal` | `new`, `notify`, `wait` |
@@ -1989,6 +2017,7 @@ const usage: str = r##"usage: raw FILE
 | `isolate` | `run` and `outside`, and `mb`, which needs no import, see Isolates. `isolate.ended` is `trapped`, `too_much`, `too_late` or `no_place` |
 | `clock` | `now`, `left`, `wall`, `sleep`, `ms`, `sec`, and for a `test` also `pretend`. `now` is for how long something takes, and `wall` for when it was. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. `left(d, since)` is what is left of the duration `d` that began when `now` gave `since`, and nothing once it is over, for one limit on several steps: `within clock.left(d, since)`. In a `test` that moment is its start. `wall` gives the date, see The date below |
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |
+| `embed` | `text` and `bytes`: a file of the package as the value of a constant, see Files in constants |
 | `env` | `get`, and for a `test` also `pretend`, see The environment below. `env_err` is `not_text` |
 | `proc` | `command`, `run`, `start`, `read`, `wait`, `stop`, and for a `test` also `pretend`, see Other programs below; `asked`, and for a `test` `pretend_asked`, see Being asked to end. `proc_err` is `not_found`, `denied`, `no_directory`, `bad_text`, `exhausted`, `too_much` or `io_failed` with the system's number |
 
@@ -2089,6 +2118,7 @@ fn head_of(repository: str) -> string fails proc_err needs { suspend, io.proc, a
 **What a path leads to.** These look at folders and change them. A failure leaves all as it was.
 
 - `facts(path)` gives a `fs.facts`: its `kind`, as in `list`, its `size` in bytes, and when it was `changed`, as a `clock.moment`. The size is 0 for whatever is no regular file. A link is told as a link, and `facts_behind` tells what it leads to.
+- `real_path(path)` gives where a path really leads, as the system says it: from the root, with every link followed and no `.` or `..` left. All of it has to be there, so what leads nowhere is `not_found`, and links that go round are `io_failed` with the system's number. It reads the path and no file, and needs `io.fs.read` and `alloc`. In a `test` there are no links, and the program stands in `/home`. The system may answer otherwise the next moment: it is no permission, and `open_under` is the way to stay below a folder.
 - `make_directory(path)` makes one folder. If anything is there, it is `exists`, and `not_found` without the folder around it. `folders.make` makes those as well, see Folders and what is in them.
 - `remove(path)` removes a file, or a link and not what it leads to. A folder is `is_a_directory`. `remove_directory(path)` removes an empty folder, and any other is `not_empty`. Nothing here removes what is in a folder.
 - `rename(from, to)` does it in one step, so nobody finds neither. A file replaces a file, and a folder an empty folder. Otherwise it is `is_a_directory`, `not_a_directory` or `not_empty`, as for `remove`. To another disk it is `io_failed(18)`: that takes a copy. A folder does not go into itself: `io_failed(22)`.

@@ -217,6 +217,11 @@ fn patiently(open: impl Fn() -> Result<File>) -> Result<File> {
     }
 }
 
+/// Opens what a path leads to without waiting for anything, also where that became a pipe since somebody looked.
+pub fn open_at_once(path: &Path) -> Result<File> {
+    patiently(|| OpenOptions::new().read(true).custom_flags(SYSTEM.nonblock).open(path))
+}
+
 /// The file at `path`. A pipe is waited for only when it is open, as `file_until_ready` in `runtime.h` does and says why.
 pub fn open_whole(path: PathBuf) -> Result<File> {
     let file = patiently(|| OpenOptions::new().read(true).custom_flags(SYSTEM.nonblock).open(&path))?;

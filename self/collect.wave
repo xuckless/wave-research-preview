@@ -93,7 +93,7 @@ fn library(p: program, w: mut world) needs { alloc } {
                 for row in tables.opened { if row.first == called and row.second == name { opened = true } }
                 let kind = if opened { tree.fn_kind.fn_access } else { tree.fn_kind.fn_plain }
                 let nothing: vec[tree.generic] = []
-                let made = sigs.sig(p, mut w, -1, kind, nothing, h, false)
+                let made = sigs.sig(p, mut w, -1, kind, nothing, h, false, false)
                 let added = impls.add_sig(mut w, move made)
                 insert(mut w.fns, world.key(called, name), added)
             }
@@ -214,7 +214,9 @@ fn items(p: program, w: mut world) needs { alloc } {
                 i_type(_) => { },
                 i_const(name, ty, _) => {
                     let r = convert.reading(part: part, generics: [])
+                    w.in_constant = true
                     let read = convert.ty(p, mut w, r, ty)
+                    w.in_constant = false
                     insert(mut w.consts, program.joined(program.module_of(p, part), program.text(p, part, name)), read)
                 },
                 i_interface(name, _) => {
@@ -226,14 +228,14 @@ fn items(p: program, w: mut world) needs { alloc } {
                 },
                 i_extern(_, f) => {
                     let nothing: vec[tree.generic] = []
-                    var made = sigs.sig(p, mut w, part, fn_c, nothing, f.head, false)
+                    var made = sigs.sig(p, mut w, part, fn_c, nothing, f.head, false, item.public)
                     // C has no way to copy, drop or store one.
                     made = any_added(move made)
                     declare_fn(p, mut w, part, f.head, move made)
                 },
                 i_fn(f) => {
                     let nothing: vec[tree.generic] = []
-                    let made = sigs.sig(p, mut w, part, f.kind, nothing, f.head, false)
+                    let made = sigs.sig(p, mut w, part, f.kind, nothing, f.head, false, item.public)
                     if f.kind == fn_access or f.kind == fn_iter { sigs.yields(p, mut w, part, made, f.head) }
                     declare_fn(p, mut w, part, f.head, move made)
                 },

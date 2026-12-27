@@ -2,7 +2,9 @@
 
 use crate::ast::{self, *};
 use crate::clause::{self, Shapes};
+use crate::content;
 use crate::diag::{Class as Fixer, Diag, Edit};
+use crate::embed::{self, Embedded};
 use crate::growth;
 use crate::hir::{self, Callee, Ex, ExKind, Func, Local, Origin, Pat, Program, St, StKind};
 use crate::settings::Vouched;
@@ -248,6 +250,10 @@ struct Cx<'a> {
     answers: bool,
     /// How many of the locals are parameters of the function being checked.
     params: usize,
+    /// The value of a constant is being checked, where `some` and a struct may hold texts.
+    constant: bool,
+    /// Where the value of that constant stands, which alone may be a file of the package.
+    whole_value: Option<Span>,
     /// Where each type of the program is defined.
     types: HashMap<String, Span>,
     /// What a call of a function under this name may call, for each that a `let` made and that waits.
@@ -413,6 +419,8 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
         for_c: false,
         answers: false,
         params: 0,
+        constant: false,
+        whole_value: None,
         types: items().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((w.mine(&t.name), i.at)) } else { None }).collect(),
     };
     let mut p = Program::default();
@@ -446,11 +454,13 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
                 let whole = w.mine(name);
                 cx.open(&whole, &[], Returns::Clause, None, vec![], vec![]);
                 let ty = &w.consts[&whole];
+                (cx.constant, cx.whole_value) = (true, Some(value.at));
                 let value = cx.owned_as(value, ty);
+                (cx.constant, cx.whole_value) = (false, None);
                 match w.class(ty) {
                     Class::Linear => drop(cx.say("E0203", name.at, format!("everyone can use `{}`, so nothing makes sure that it is used up once", name.text)).hint("make it where it is needed")),
                     // Text lies in the program itself.
-                    Class::View if !ty.is("str") => drop(cx.say("E0201", name.at, format!("`{ty}` is a reference, and a constant keeps what it is made of")).hint("use an `array` for a list, and an `fnptr` for a function")),
+                    Class::View if !w.is_text(ty) && !matches!(value.kind, ExKind::File(_)) => drop(cx.say("E0201", name.at, format!("`{ty}` is a reference, and a constant keeps what it is made of")).hint("use an `array` for a list, and an `fnptr` for a function")),
                     Class::Copy | Class::Owned | Class::View => {}
                 }
                 if w.holds_shared(ty) {
@@ -488,6 +498,13 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
                 p.fns.push(cx.func(item.public, key.0.clone(), w.fns[&key].clone(), f));
             }
             ItemKind::Interface(..) => {}
+        }
+    }
+    for (name, _, value) in &p.consts {
+        let ty = &w.consts[name];
+        if let Some(at) = w.keeps_texts(ty).then(|| computed_text(w, &p.consts, value, ty, &mut vec![name.clone()])).flatten() {
+            cx.def = name.clone();
+            cx.say("E0201", at, format!("`{ty}` keeps its texts, and only a literal lives as long as the program does")).hint("write the text here, or name a constant that is one");
         }
     }
     p.said_in_items = cx.diags.len();
@@ -563,6 +580,29 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
     p.away = p.io && bodies(&p).any(|b| b.exprs().into_iter().any(awaits_work));
     p.keep(|_| true);
     (p, cx.diags)
+}
+
+/// Where a text of this value of `want` is not written as a literal. `seen` are the constants looked into.
+fn computed_text(w: &World, consts: &[(String, Vec<Local>, Ex)], e: &Ex, want: &Ty, seen: &mut Vec<String>) -> Option<Span> {
+    if !w.is_text(want) {
+        return None;
+    }
+    let Ty::Named(_, args) = want else { return None };
+    // What each part of `e` is wanted as.
+    let (parts, wanted): (&[Ex], Vec<Ty>) = match &e.kind {
+        ExKind::Str(_) | ExKind::File(_) | ExKind::Bad => return None,
+        // A constant that holds itself is refused elsewhere.
+        ExKind::Const(name) if seen.contains(name) => return None,
+        ExKind::Const(name) => {
+            seen.push(name.clone());
+            return consts.iter().find(|c| c.0 == *name).and_then(|c| computed_text(w, consts, &c.2, want, seen));
+        }
+        // The first argument of an `array` and of an `option` is what each of its parts is.
+        ExKind::Array(parts) | ExKind::Variant(_, parts) => (parts, args[..1].to_vec()),
+        ExKind::Struct(parts) => (parts, w.fields(want).map_or(vec![], |f| f.into_iter().map(|f| f.1).collect())),
+        _ => return Some(e.at),
+    };
+    parts.iter().zip(wanted.iter().cycle()).find_map(|(p, t)| computed_text(w, consts, p, t, seen))
 }
 
 /// The definition that `bodies` gives in this place.
@@ -1669,6 +1709,10 @@ impl Cx<'_> {
 
     /// Whether the place may be changed: it starts at a `var`, a `mut` reference or a call that lends one.
     fn writable(&mut self, e: &Ex) {
+        if self.w.keeps_texts(peel(&e.ty)) {
+            self.say("E0201", e.at, format!("a `{}` holds texts of a constant, and nothing changes what holds a reference", e.ty)).hint("keep a `copy` of each text in a list of your own");
+            return;
+        }
         match &e.kind {
             ExKind::Index(base, _) if peel(&base.ty).is("string") || peel(&base.ty).is("str") => {
                 self.say("E0205", e.at, "text is not changed byte by byte, since it could stop being UTF-8".into());
@@ -2298,6 +2342,10 @@ impl Cx<'_> {
                 let hint = want.and_then(|w| if let Ty::Named(n, a) = w { (n == "box").then(|| a[0].clone()) } else { None });
                 let mut e = self.expr(inner, hint.as_ref());
                 self.own(&mut e, false);
+                // Nothing drops a reference, so what the box holds would never be freed.
+                if self.w.class(&e.ty) == Class::View {
+                    self.say("E0201", e.at, format!("`{}` is a reference, and a `box` owns what is in it", e.ty)).hint("give the box a value of its own, such as a `copy`");
+                }
                 self.need("alloc", at, "`box`");
                 ex(Ty::of("box", e.ty.clone()), ExKind::Box(Box::new(e)))
             }
@@ -3106,6 +3154,10 @@ impl Cx<'_> {
                 return bad;
             }
         }
+        // Counting is all that a generic function may do with a table of texts: whatever else is given `str` for its
+        // type could keep one that does not live long enough.
+        let counts = name == "len" && matches!(&make, Make::Fn(m) if self.w.modules.contains(m));
+        let kept = self.constant || counts;
         let ret = sig.ret.with(&fresh);
         // `t?` is wanted as `maybe[t]`, and only a call that may lend nothing gives one.
         let want = match want {
@@ -3120,7 +3172,7 @@ impl Cx<'_> {
         // Where nothing is wanted, the arguments still decide the type, and the value is reported as unused.
         if let Some(want) = want.filter(|w| !w.is("unit")) {
             let mut all = HashMap::new();
-            solve(&ret, want, &mut all);
+            solve(&ret, want, &mut all, kept);
             for (name, ty) in all {
                 if ty.holds_never() || matches!(&ty, Ty::Fn(f) if !f.pointer || f.needs.is_none()) { &mut asked } else { &mut solved }.entry(name).or_insert(ty);
             }
@@ -3130,7 +3182,7 @@ impl Cx<'_> {
             if args[i].mutable {
                 e = self.held_place(e);
             }
-            solve(&sig.params[i].2.with(&fresh).with(&solved), &e.ty, &mut learned);
+            solve(&sig.params[i].2.with(&fresh).with(&solved), &e.ty, &mut learned, kept);
             done[i] = Some(e);
         }
         // Only a function has a head.
@@ -3157,7 +3209,7 @@ impl Cx<'_> {
                 if a.mutable {
                     e = self.held_place(e);
                 }
-                solve(&open, &e.ty, &mut learned);
+                solve(&open, &e.ty, &mut learned, kept);
                 done[i] = Some(e);
             }
         }
@@ -3227,7 +3279,9 @@ impl Cx<'_> {
             let class = self.w.class_in(&ty, &self.generics);
             // As an argument for C, `some(text)` only lends it.
             let lent = want.is_some_and(|w| w.absent_view() == Some(&ty));
-            if class == Class::View && !lent || (!self.w.copyable(&ty, &self.generics) && !g.bounds.iter().any(|b| b.text() == "any")) {
+            // A table of texts is built of them.
+            let table = (self.constant && matches!(make, Make::Variant(_) | Make::Struct) || counts) && self.w.is_text(&ty);
+            if !table && (class == Class::View && !lent || (!self.w.copyable(&ty, &self.generics) && !g.bounds.iter().any(|b| b.text() == "any"))) {
                 let d = self.say("E0203", at, format!("`{ty}` cannot be a type argument of `{name}`, which might drop, copy or store it"));
                 if name == "send" && matches!(&make, Make::Fn(m) if m == "channel") {
                     d.hint("what must be used up goes in two steps: `with slot = try await reserve(tx) { put(move slot, move x) }`");
@@ -3361,6 +3415,7 @@ impl Cx<'_> {
         let kind = match make {
             Make::Struct => ExKind::Struct(values(out)),
             Make::Variant(i) => ExKind::Variant(i, values(out)),
+            Make::Fn(m) if m == "embed" => self.embedded(name, at, &values(out)),
             Make::Fn(m) => ExKind::Call { callee: Callee::Fn(m, name.clone(), Arc::new(sig.clone())), types, args: out, fails, wait: marks.wait, heap },
             Make::Method(i) => ExKind::Call { callee: Callee::Method(i, name.clone(), Arc::new(sig.clone())), types, args: out, fails, wait: marks.wait, heap },
         };
@@ -3369,6 +3424,36 @@ impl Cx<'_> {
             self.unsized_frame(&call, "this goes through a `dyn`");
         }
         call
+    }
+
+    /// The file that a call of `embed` names, where it stands as it may.
+    fn embedded(&mut self, name: &str, at: Span, args: &[Ex]) -> ExKind {
+        let [Ex { kind: ExKind::Str(path), at: written, .. }] = args else {
+            self.say("E0904", at, format!("`embed.{name}` takes the path as a text that is written there, so that it is known which file the program holds")).hint("write it in quotes");
+            return ExKind::Bad;
+        };
+        if self.whole_value != Some(at) {
+            self.say("E0904", at, format!("`embed.{name}` stands only as the whole value of a `const`")).hint("give the file a constant of its own, and use that");
+            return ExKind::Bad;
+        }
+        let package = &self.w.source.project.packages[self.w.source.part(at).expect("it is in a file").package];
+        let read = match &package.real {
+            Some(real) => embed::read(&package.folder, real, path),
+            None => Err("there is no folder of a package here".into()),
+        };
+        let held = read.and_then(|bytes| match name {
+            "bytes" => Ok(Embedded::Bytes(bytes.into())),
+            _ => String::from_utf8(bytes).map(|text| Embedded::Text(text.into())).map_err(|e| {
+                format!("`{}` is no UTF-8 from byte {} on, and `embed.bytes` takes a file as it is", content::harmless(path), e.utf8_error().valid_up_to())
+            }),
+        });
+        match held {
+            Ok(held) => ExKind::File(held),
+            Err(why) => {
+                self.say("E0905", *written, why);
+                ExKind::Bad
+            }
+        }
     }
 
     /// C runs `e` during this call, or from now on for the hook that is made. Either way it does so in the name of whoever
@@ -4165,18 +4250,19 @@ pub fn impl_types(declared: &Sig, types: &[Ty], mine: &Sig) -> Option<Vec<Ty>> {
     let fresh = mine.generics.iter().map(|g| (g.name.text.clone(), Ty::Param(format!("${}", g.name.text)))).collect();
     let mut solved = HashMap::new();
     for (m, d) in mine.params.iter().zip(&declared.params) {
-        solve(&m.2.with(&fresh), &d.2.with(&map), &mut solved);
+        solve(&m.2.with(&fresh), &d.2.with(&map), &mut solved, false);
     }
     mine.generics.iter().map(|g| solved.remove(&format!("${}", g.name.text))).collect()
 }
 
 /// Learns type parameters by laying the parameter's type over the argument's.
-fn solve(param: &Ty, got: &Ty, map: &mut HashMap<String, Ty>) {
+fn solve(param: &Ty, got: &Ty, map: &mut HashMap<String, Ty>, kept: bool) {
     match (param, got) {
         (_, Ty::Never) => {}
         (Ty::Param(p), _) if p.starts_with('$') => {
             // A view of text is learned as the text it views, since a view cannot be a type argument.
-            let entry = map.entry(p.clone()).or_insert_with(|| if got.is("str") { Ty::named("string") } else { got.clone() });
+            // `kept` where the texts are those of a constant.
+            let entry = map.entry(p.clone()).or_insert_with(|| if got.is("str") && !kept { Ty::named("string") } else { got.clone() });
             // Of several functions it does what any of them may do.
             if let (Ty::Fn(had), Ty::Fn(got)) = (&*entry, got) && (&had.params, &had.ret) == (&got.params, &got.ret) {
                 let needs = had.needs.as_ref().zip(got.needs.as_ref()).map(|(a, b)| widest(a.iter().chain(b.iter().filter(|n| !a.contains(n))).cloned().collect()));
@@ -4184,12 +4270,12 @@ fn solve(param: &Ty, got: &Ty, map: &mut HashMap<String, Ty>) {
                 *entry = Ty::Fn(Arc::new(FnTy { fails, needs, ..(**had).clone() }));
             }
         }
-        (Ty::Named(p, a), _) if p == "map.view" => solve(&a[0], got, map),
-        (Ty::Named(p, a), Ty::Named(g, b)) if p == g || (p == "slice" && (g == "vec" || g == "array")) => a.iter().zip(b).for_each(|(x, y)| solve(x, y, map)),
-        (_, Ty::Named(g, b)) if g == "box" => solve(param, &b[0], map),
+        (Ty::Named(p, a), _) if p == "map.view" => solve(&a[0], got, map, kept),
+        (Ty::Named(p, a), Ty::Named(g, b)) if p == g || (p == "slice" && (g == "vec" || g == "array")) => a.iter().zip(b).for_each(|(x, y)| solve(x, y, map, kept)),
+        (_, Ty::Named(g, b)) if g == "box" => solve(param, &b[0], map, kept),
         (Ty::Fn(p), Ty::Fn(g)) => {
-            p.params.iter().zip(&g.params).for_each(|(x, y)| solve(&x.1, &y.1, map));
-            solve(&p.ret, &g.ret, map);
+            p.params.iter().zip(&g.params).for_each(|(x, y)| solve(&x.1, &y.1, map, kept));
+            solve(&p.ret, &g.ret, map, kept);
         }
         _ => {}
     }
