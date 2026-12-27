@@ -47,6 +47,13 @@ pub fn turn_of(p: program, c: context.cx, id: tree.expr_id) -> turn needs { allo
         },
         e_array(items) => { return if len(items) == 0 { turn.t_empty } else { turn.t_literals } },
         e_closure(_, _, _) => { return t_closures },
+        // What is asked outside of an isolate is a closure too, and its type may name what the others decide.
+        e_call(callee, _) => {
+            if p.parts[c.part].tree.exprs[callee].kind is e_field(module, field) {
+                let asks = lookup.name_of(p, c, module) else { return t_first }
+                if asks == "isolate" and program.text(p, c.part, field) == "outside" { return t_closures }
+            }
+        },
         _ => { },
     }
     if operators.loose(p, c, id) { t_literals } else { t_first }
@@ -155,7 +162,9 @@ pub fn by_argument(
     if len(found) == 0 and len(hidden) > 0 { return context.bad(mut c, hidden, head_at) }
     if len(found) == 1 {
         let one = pop(mut found)
-        return through.through_from(p, mut c, move one, move types, args, first, want, at, marks)
+        var known: option[through.known_arg] = none
+        if first is some(f) { known = some(through.known_arg(index: 0, value: f)) }
+        return through.through_from(p, mut c, move one, move types, args, known, want, at, marks)
     }
     if first is some(f) {
         if context.is_a(c, context.ty_of(c, f), "maybe") {

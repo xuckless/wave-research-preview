@@ -8,7 +8,6 @@ import infer
 import kinds
 import program
 import span
-import tables
 import tree
 import wide
 

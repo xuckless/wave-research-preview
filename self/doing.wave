@@ -42,11 +42,6 @@ pub fn local_of(c: context.cx, e: hir.ex_id) -> option[i64] {
     none
 }
 
-fn pauses_any(needed: slice[string]) -> bool {
-    for n in needed { if requirements.pauses(n) { return true } }
-    false
-}
-
 // What a function passed to this one may do here: `await f` if the signature lets it pause.
 pub fn as_allowed(c: context.cx, name: str) -> string needs { alloc } {
     let waits = "await {name}"
@@ -148,7 +143,7 @@ pub fn no_room(c: mut context.cx, e: hir.ex_id, to: kinds.ty_id, open: bool) -> 
         var bare = false
         for o in origins(c, e) {
             let f = fn_of(c, o) else { continue }
-            if f.pointer and pauses_any(f.needed) { bare = true }
+            if f.pointer and requirements.any_pauses(f.needed) { bare = true }
         }
         if into.pointer or not bare { return false }
         let at = context.at_of(c, e)
@@ -171,7 +166,7 @@ pub fn no_step(c: mut context.cx, e: hir.ex_id, to: kinds.fn_ty) needs { alloc }
         let f = fn_of(c, o) else { continue }
         let named = if c.body.exprs[o].kind is x_fn_name(_) { true } else { false }
         if not f.pointer or named { continue }
-        var alike = len(f.failing) == len(to.failing) and pauses_any(f.needed) == pauses_any(to.needed)
+        var alike = len(f.failing) == len(to.failing) and requirements.any_pauses(f.needed) == requirements.any_pauses(to.needed)
         for x in f.failing { if not has(to.failing, x) { alike = false } }
         if not alike { context.say(mut c, "E0110", context.at_of(c, o)) }
     }
@@ -244,7 +239,7 @@ pub fn closure_allowed(c: mut context.cx, failing_like: slice[string], needed: s
         }
     }
     if named and declared.open {
-        if own == param and pauses_any(done.needed) { context.say(mut c, "E0503", at) }
+        if own == param and requirements.any_pauses(done.needed) { context.say(mut c, "E0503", at) }
         return
     }
     for _ in beyond(c, done.needed, declared.needed) { context.say(mut c, "E0503", at) }

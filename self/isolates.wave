@@ -1,0 +1,321 @@
+// `isolate.run(mb(16), ms(500), page, r)`: the call `page(r)` becomes a function that takes nothing along, and whatever its
+// memory would outlive, or a trap would leave half changed, is refused.
+import calls
+import closures
+import constructors
+import context
+import doing
+import facts
+import fit
+import fits
+import hir
+import infer
+import kinds
+import lookup
+import program
+import requirements
+import span
+import through
+import tree
+import walk
+import world
+
+// What work that waits may take along by `move`, since a trap can close it.
+const TAKEN_ALONG: array[str, 4] = ["net.conn", "fs.file", "fs.appended", "proc.child"]
+
+type taken = copy struct { local: i64, own: i64, at: span }
+
+pub fn run(p: program, c: mut context.cx, types: move vec[kinds.ty_id], args: slice[tree.arg], want: option[kinds.ty_id], at: span, marks: context.marks) -> hir.ex_id needs { alloc } {
+    let sig = lookup.sig_of(c, "isolate", "run") else { return context.bad(mut c, "E0101", at) }
+    if len(args) < 3 { return context.bad(mut c, "E0105", at) }
+    let f = args[2].value
+    if work_named(p, mut c, f) is some(bad) { return bad }
+    let f_at = p.parts[c.part].tree.exprs[f].at
+    let given = args[3..len(args)]
+    let since = len(c.w.found)
+    var mine = context.a_frame(context.returns.r_undecided(none), [])
+    mine.gathers = g_everything
+    push(mut c.frames, move mine)
+    context.push_scope(mut c)
+    let around = replace(mut c.nurseries, [])
+    let first = len(c.body.locals)
+    var along: vec[taken] = []
+    for a in given {
+        let written = p.parts[c.part].tree.exprs[a.value]
+        if written.kind is e_unary(op, x) {
+            if op != u_move { continue }
+            if p.parts[c.part].tree.exprs[x].kind is e_name(sym) {
+                let found = context.find(c, infer.spelled_name(p, c, sym))
+                if found is some(i) {
+                    if taken_along(c, c.body.locals[i].ty) {
+                        let own = closures.take_along(mut c, i)
+                        push(mut along, taken(local: i, own: own, at: written.at))
+                    }
+                }
+            }
+        }
+    }
+    var asked: vec[span] = []
+    for a in given { push(mut asked, p.parts[c.part].tree.exprs[a.value].at) }
+    let asked_around = replace(mut c.asked, move asked)
+    let call_at = span(line: at.line, col: at.col, start: f_at.start, end: at.end)
+    let inner = context.marks(handled: true, wait: w_no, front: at)
+    var call = calls.call(p, mut c, f, given, want, call_at, inner)
+    _ = replace(mut c.asked, move asked_around)
+    let waits = requirements.any_pauses(c.frames[context.top(c)].needed)
+    if waits { set_wait(mut c, call) }
+    var fails_with: vec[kinds.ty_id] = []
+    if c.body.exprs[call].kind is x_call(made) { append(mut fails_with, copy made.failing) }
+    if len(fails_with) > 0 {
+        for t in fails_with { context.may_fail(mut c, t, at) }
+        let ty = context.ty_of(c, call)
+        let their = context.at_of(c, call)
+        call = context.add(mut c, their, ty, x_try(call))
+    }
+    _ = replace(mut c.nurseries, move around)
+    context.pop_scope(mut c)
+    let frame = pop(mut c.frames)
+    if frame.ret is r_value(ret) {
+        let got = context.ty_of(c, call)
+        let their = context.at_of(c, call)
+        _ = fit.fit(mut c, ret, got, their)
+    }
+    // The `await` stands in front of `isolate.run`.
+    let at_call = context.at_of(c, call)
+    var i = len(c.w.found) - 1
+    while i >= since {
+        if c.w.found[i].code == "E0701" and c.w.found[i].at == at_call { _ = remove_at(mut c.w.found, i) }
+        i -= 1
+    }
+    let where = if waits { fits.place.in_waiting_work } else { fits.place.in_work }
+    var needed: vec[string] = []
+    for n in frame.needed {
+        if fits.unfit(c, where, n) { context.say(mut c, "E0715", f_at) } else { push(mut needed, copy n) }
+    }
+    for a in given {
+        let their = p.parts[c.part].tree.exprs[a.value].at
+        var moved = false
+        if p.parts[c.part].tree.exprs[a.value].kind is e_unary(op, _) { moved = op == u_move }
+        if not a.mutable {
+            if not moved { continue }
+            var gone = false
+            for t in along { if t.at == their { gone = true } }
+            if gone and waits { continue }
+        }
+        return context.bad(mut c, "E0714", their)
+    }
+    let gives = context.ty_of(c, call)
+    let lent = if fit.lends(c, call) is some(_) { true } else { false }
+    if context.class(c, gives) == k_view or lent { return context.bad(mut c, "E0714", at_call) }
+    crosses(mut c, gives, at_call)
+    for t in fails_with { crosses(mut c, t, at_call) }
+    var borrowed: vec[taken] = []
+    var outside: vec[hir.ex_id] = []
+    let bare = if c.body.exprs[call].kind is x_try(x) { x } else { call }
+    var passed: vec[hir.ex_id] = []
+    if c.body.exprs[bare].kind is x_call(made) { for a in made.args { push(mut passed, a.value) } }
+    for a in passed {
+        if asks(c, a) is some(x) {
+            push(mut outside, x)
+            continue
+        }
+        var inside: vec[hir.ex_id] = []
+        walk.every(c.body, a, mut inside)
+        for e in inside {
+            if c.body.exprs[e].kind is x_local(k) {
+                var had = false
+                for l in borrowed { if l.local == k { had = true } }
+                if k < first and not had { push(mut borrowed, taken(local: k, own: k, at: context.at_of(c, e))) }
+            }
+        }
+    }
+    if not waits and len(outside) > 0 {
+        let their = context.at_of(c, outside[0])
+        return context.bad(mut c, "E0714", their)
+    }
+    for l in borrowed {
+        let ty = c.body.locals[l.local].ty
+        crosses(mut c, ty, l.at)
+    }
+    let ret = context.ty_of(c, call)
+    let end = span(line: at_call.line, col: at_call.col, start: at_call.end, end: at_call.end)
+    let body = add(mut c.body.blocks, hir.block(at: at_call, end: end, stmts: [], value: some(call), ty: ret))
+    // What the functions outside change is lent to them through the work.
+    var captures: vec[hir.captured] = []
+    var params: vec[i64] = []
+    for t in along {
+        push(mut captures, hir.captured(mode: m_move, local: t.local))
+        push(mut params, t.own)
+    }
+    var changed = false
+    for x in outside {
+        if c.body.exprs[x].kind is x_closure(made) {
+            for k in made.captures {
+                push(mut captures, k)
+                changed = true
+            }
+        }
+    }
+    let mode = if len(along) > 0 { tree.mode.m_move } else if changed { tree.mode.m_mut } else { tree.mode.m_read }
+    let ty = kinds.intern(mut c.w.kinds, y_fn(kinds.fn_ty(
+        pointer: false, mode: mode, params: [], ret: ret, failing: copy fails_with, open: false, needed: move needed,
+    )))
+    var refers: vec[i64] = []
+    for k in captures { if k.mode == m_mut { push(mut refers, k.local) } }
+    let around_work = closures.outside(c, refers, len(c.named), first)
+    let last = len(c.body.locals)
+    let work = context.add(mut c, at_call, ty, x_closure(hir.closure(captures: move captures, params: move params, first: first, end: last, body: body, outside: move around_work)))
+    var made = copy sig
+    if waits {
+        let name = copy made.params[2].name
+        for k in 0..len(made.needed) { if made.needed[k] == name { made.needed[k] = "await {name}" } }
+        let passed_as = kinds.passed(mut c.w.kinds, made.params[2].ty, mode)
+        made.params[2] = world.param(name: move name, mode: mode, ty: passed_as)
+    } else if marks.wait != w_no {
+        // Another thread may do the work meanwhile.
+        push(mut made.needed, "suspend")
+        push(mut made.needed, "par")
+    }
+    for x in outside {
+        let does = doing.does(mut c, x)
+        let their = context.at_of(c, x)
+        for n in does.needed { context.need(mut c, n, their) }
+    }
+    let three: vec[tree.arg] = [copy args[0], copy args[1], copy args[2]]
+    let found = constructors.made(sig: move made, make: constructors.make.mk_fn("isolate"))
+    let known = some(through.known_arg(index: 2, value: work))
+    through.through_from(p, mut c, move found, move types, three, known, want, at, marks)
+}
+
+fn taken_along(c: context.cx, ty: kinds.ty_id) -> bool {
+    for t in TAKEN_ALONG { if context.is_a(c, ty, t) { return true } }
+    false
+}
+
+fn set_wait(c: mut context.cx, call: hir.ex_id) needs { alloc } {
+    var made: option[hir.call] = none
+    if c.body.exprs[call].kind is x_call(x) { made = some(copy x) }
+    let m = move made else { return }
+    var waiting = move m
+    waiting.wait = w_inside
+    c.body.exprs[call].kind = hir.ex_kind.x_call(move waiting)
+}
+
+// The function outside, if `e` is work that asks one.
+pub fn asks(c: context.cx, e: hir.ex_id) -> option[hir.ex_id] needs { alloc } {
+    var body: option[hir.block_id] = none
+    if c.body.exprs[e].kind is x_closure(f) { body = some(f.body) }
+    let b = body else { return none }
+    var value: option[hir.ex_id] = c.body.blocks[b].value
+    var v = value else { return none }
+    if c.body.exprs[v].kind is x_try(x) { v = x }
+    if c.body.exprs[v].kind is x_call(made) {
+        if made.callee is to_fn(m, n) {
+            if m == "isolate" and n == "outside" { return some(made.args[0].value) }
+        }
+    }
+    none
+}
+
+// The function is named, so that what it can reach is known here.
+fn work_named(p: program, c: mut context.cx, f: tree.expr_id) -> option[hir.ex_id] needs { alloc } {
+    let written = p.parts[c.part].tree.exprs[f]
+    var local: option[i64] = none
+    if written.kind is e_name(sym) { local = context.find(c, infer.spelled_name(p, c, sym)) }
+    var ty = c.usual.never
+    if local is some(i) {
+        ty = c.body.locals[i].ty
+    } else {
+        match written.kind {
+            e_name(_) | e_field(_, _) | e_index(_, _) => return none,
+            e_closure(_, _, _) => return some(context.bad(mut c, "E0715", written.at)),
+            _ => {
+                let made = infer.expr(p, mut c, f, none)
+                ty = context.ty_of(c, made)
+            },
+        }
+    }
+    if ty == c.usual.never { return some(context.add(mut c, written.at, ty, x_bad)) }
+    var code = "E0110"
+    if copy c.w.kinds.types[ty] is y_fn(into) {
+        if into.pointer { return none }
+        code = "E0715"
+    }
+    some(context.bad(mut c, code, written.at))
+}
+
+fn crosses(c: mut context.cx, ty: kinds.ty_id, at: span) needs { alloc } {
+    let inner = context.peel(c, ty)
+    if facts.stays_out(mut c.w, inner, c.generics) { context.say(mut c, "E0714", at) }
+}
+
+// `isolate.outside(f)`: a function for the work that waits while `f` runs on this side of the border.
+pub fn outside(p: program, c: mut context.cx, args: slice[tree.arg], want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
+    var place = -1
+    for i, a in c.asked { if a == at { place = i } }
+    if place < 0 { return context.bad(mut c, "E0714", at) }
+    _ = remove_at(mut c.asked, place)
+    if len(args) != 1 { return context.bad(mut c, "E0105", at) }
+    let first = len(c.body.locals)
+    let since = len(c.named)
+    let f = infer.expr(p, mut c, args[0].value, want)
+    let f_at = context.at_of(c, f)
+    var found: option[kinds.fn_ty] = none
+    if copy c.w.kinds.types[context.ty_of(c, f)] is y_fn(t) { found = some(copy t) }
+    let ty = copy found else {
+        if context.is_never(c, f) { return f }
+        return context.bad(mut c, "E0110", f_at)
+    }
+    let written = if c.body.exprs[f].kind is x_closure(_) { true } else { false }
+    match ty.mode {
+        m_read => { },
+        // One that changes what it has is seen here if it is a closure that is written here.
+        m_mut => { if not written { return context.bad(mut c, "E0714", f_at) } },
+        // The work may ask any number of times, and this one runs once.
+        m_move => return context.bad(mut c, "E0714", f_at),
+    }
+    for x in ty.params {
+        // A question is only lent, since what is in the isolate goes when that ends.
+        if x.mode != m_read { return context.bad(mut c, "E0714", f_at) }
+        crosses(mut c, x.ty, f_at)
+    }
+    // An answer is copied into the isolate.
+    if context.class(c, ty.ret) == k_view or not facts.copyable(mut c.w, ty.ret, c.generics) { return context.bad(mut c, "E0714", f_at) }
+    crosses(mut c, ty.ret, f_at)
+    let does = doing.does(mut c, f)
+    for t in does.failing { crosses(mut c, t, f_at) }
+    var needs_there = copy does.needed
+    if not kinds.holds(needs_there, "suspend") { push(mut needs_there, "suspend") }
+    let inner = kinds.intern(mut c.w.kinds, y_fn(kinds.fn_ty(
+        pointer: false, mode: ty.mode, params: copy ty.params, ret: ty.ret, failing: copy does.failing, open: false, needed: move needs_there,
+    )))
+    let outer = kinds.intern(mut c.w.kinds, y_fn(kinds.fn_ty(
+        pointer: false, mode: ty.mode, params: copy ty.params, ret: ty.ret, failing: copy does.failing, open: false, needed: ["suspend"],
+    )))
+    var params_of: vec[world.param] = [world.param(name: "f", mode: ty.mode, ty: inner)]
+    var captures: vec[hir.captured] = []
+    if c.body.exprs[f].kind is x_closure(made) { _ = replace(mut captures, copy made.captures) }
+    var given: vec[hir.arg] = [hir.arg(mode: ty.mode, value: f)]
+    var params: vec[i64] = []
+    for x in ty.params {
+        let local = context.hidden(mut c, "asked", at, x.ty, hir.origin.o_ref(false))
+        push(mut params, local)
+        let read = context.add(mut c, at, x.ty, x_local(local))
+        push(mut given, hir.arg(mode: m_read, value: read))
+        push(mut params_of, world.param(name: "", mode: m_read, ty: x.ty))
+    }
+    var generic_types: vec[kinds.ty_id] = []
+    for g in c.generics { push(mut generic_types, kinds.param(mut c.w.kinds, g.name)) }
+    var call = context.add(mut c, at, ty.ret, x_call(hir.call(
+        callee: hir.callee.to_fn("isolate", "outside"), types: move generic_types, args: move given, failing: copy does.failing,
+        wait: w_inside, heap: false,
+    )))
+    if len(does.failing) > 0 { call = context.add(mut c, at, ty.ret, x_try(call)) }
+    let end = span(line: at.line, col: at.col, start: at.end, end: at.end)
+    let body = add(mut c.body.blocks, hir.block(at: at, end: end, stmts: [], value: some(call), ty: ty.ret))
+    var refers: vec[i64] = []
+    for k in captures { if k.mode == m_mut { push(mut refers, k.local) } }
+    let around = closures.outside(c, refers, since, first)
+    let last = len(c.body.locals)
+    context.add(mut c, at, outer, x_closure(hir.closure(captures: move captures, params: move params, first: first, end: last, body: body, outside: move around)))
+}

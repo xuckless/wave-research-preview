@@ -19,6 +19,9 @@ import tables
 import tree
 import world
 
+// An argument that is checked already, and which of them it is.
+pub type known_arg = copy struct { pub index: i64, pub value: hir.ex_id }
+
 pub fn through(p: program, c: mut context.cx, found: move constructors.made, types: move vec[kinds.ty_id], args: slice[tree.arg], want: option[kinds.ty_id], at: span, marks: context.marks) -> hir.ex_id needs { alloc } {
     through_from(p, mut c, move found, move types, args, none, want, at, marks)
 }
@@ -30,7 +33,7 @@ pub fn through_from(
     found: move constructors.made,
     types: move vec[kinds.ty_id],
     args: slice[tree.arg],
-    known: option[hir.ex_id],
+    known: option[known_arg],
     want: option[kinds.ty_id],
     at: span,
     marks: context.marks,
@@ -99,12 +102,12 @@ pub fn through_from(
     }
     var done: vec[option[hir.ex_id]] = []
     for _ in args { push(mut done, none) }
-    if known is some(e) {
-        done[0] = some(e)
-        if args[0].mutable { doing.held_place(mut c, e) }
-        let first = solving.filled(mut c, found.sig.params[0].ty, open)
+    if known is some(k) {
+        done[k.index] = some(k.value)
+        if args[k.index].mutable { doing.held_place(mut c, k.value) }
+        let first = solving.filled(mut c, found.sig.params[k.index].ty, open)
         let param = solving.filled(mut c, first, solved)
-        solving.solve(mut c, param, context.ty_of(c, e), mut learned, kept)
+        solving.solve(mut c, param, context.ty_of(c, k.value), mut learned, kept)
     }
     // What learns its type from the other arguments waits for them.
     for now in [namespaces.turn.t_first, namespaces.turn.t_literals, namespaces.turn.t_closures, namespaces.turn.t_empty] {

@@ -6,6 +6,7 @@ import convert
 import doing
 import fit
 import hir
+import isolates
 import kinds
 import lookup
 import program
@@ -126,7 +127,7 @@ pub fn outside(c: context.cx, refers: slice[i64], since: i64, first: i64) -> vec
 }
 
 // The local `i` as one of the closure that takes it by `move`.
-fn take_along(c: mut context.cx, i: i64) -> i64 needs { alloc } {
+pub fn take_along(c: mut context.cx, i: i64) -> i64 needs { alloc } {
     let ty = c.body.locals[i].ty
     let at = c.body.locals[i].at
     if context.class(c, ty) == k_view {
@@ -263,6 +264,8 @@ fn known(c: context.cx, i: i64) -> context.holds needs { alloc } {
 pub fn holding(c: context.cx, e: hir.ex_id) -> context.holds needs { alloc } {
     var out = context.holds(names: [], inside: [])
     for from in doing.origins(c, e) {
+        // While the work asks one function outside it goes on nowhere else.
+        if isolates.asks(c, from) is some(_) { continue }
         if doing.local_of(c, from) is some(i) {
             if waits(c, i) {
                 let of = known(c, i)

@@ -1469,7 +1469,6 @@ fn same_names(root: &Path, program: &Path, files: &[&Path]) {
 const UNBUILT: &[(&str, &[&str])] = &[
     ("embed", &["self/"]),
     ("c", &["self/"]),
-    ("isolate", &[]),
     ("const number", &["self/"]),
     ("const call", &["self/"]),
     ("const library", &["self/"]),

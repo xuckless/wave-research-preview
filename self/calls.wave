@@ -8,6 +8,7 @@ import facts
 import fit
 import hir
 import infer
+import isolates
 import kinds
 import lookup
 import names
@@ -242,7 +243,8 @@ fn qualified(
                 with info = lookup(c.w.types, t) { if info.shape is st_struct(_) { is_struct = true } } else { }
             }
             if lookup.sig_of(c, home, name) is some(sig) {
-                if home == "isolate" and (name == "run" or name == "outside") { return context.unbuilt(mut c, "isolate", at) }
+                if home == "isolate" and name == "run" { return isolates.run(p, mut c, move types, args, want, at, marks) }
+                if home == "isolate" and name == "outside" { return isolates.outside(p, mut c, args, want, at) }
                 let found = constructors.made(sig: copy sig, make: constructors.make.mk_fn(copy home))
                 return through.through(p, mut c, move found, move types, args, want, at, marks)
             }

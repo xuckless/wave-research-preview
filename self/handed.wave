@@ -139,8 +139,7 @@ fn through_param(
 }
 
 pub fn paused(c: mut context.cx, needed: slice[string], at: span, marks: context.marks) needs { alloc } {
-    var may = false
-    for n in needed { if requirements.pauses(n) { may = true } }
+    let may = requirements.any_pauses(needed)
     match marks.wait {
         w_no => { if may { context.say(mut c, "E0701", at) } },
         w_inside => { if not may { context.say(mut c, "E0702", at) } },

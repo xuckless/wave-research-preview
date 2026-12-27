@@ -1,0 +1,87 @@
+// What lies directly inside each part of the typed tree, one row for each kind, so that no walk can forget a part.
+import hir
+
+// Every expression inside `id`, itself first, in the order in which the source has them.
+pub fn every(b: hir.body, id: hir.ex_id, out: mut vec[hir.ex_id]) needs { alloc } {
+    push(mut out, id)
+    var inside: vec[hir.ex_id] = []
+    parts(b, id, mut inside)
+    for x in inside { every(b, x, mut out) }
+}
+
+// The expressions directly inside one, and in the body of a closure.
+pub fn parts(b: hir.body, id: hir.ex_id, out: mut vec[hir.ex_id]) needs { alloc } {
+    match copy b.exprs[id].kind {
+        x_bad | x_end | x_int(_, _) | x_float(_) | x_bool(_) | x_str(_) | x_local(_) | x_const(_) | x_fn_name(_) | x_no_ref |
+            x_break | x_continue => { },
+        x_join(many) | x_lock(many) | x_struct(many) | x_variant(_, many) | x_array(many) => append(mut out, many),
+        x_call(made) => {
+            for a in made.args { push(mut out, a.value) }
+            if made.callee is to_value(f) { push(mut out, f) }
+        },
+        x_index(x, y) | x_range(x, y) | x_binary(_, x, y) => {
+            push(mut out, x)
+            push(mut out, y)
+        },
+        x_field(x, _) | x_some_ref(x) | x_neg(x) | x_not(x) | x_bit_not(x) | x_convert(x) | x_truncate(x) | x_box(x) | x_dyn(x) |
+            x_copy(x) | x_move(x) | x_old(x) | x_mut_ref(x) | x_try(x) | x_catch_result(x) | x_fail(x) | x_spawn(_, x, _, _) => push(mut out, x),
+        x_catch_block(x, _, inner) => {
+            push(mut out, x)
+            of_block(b, inner, mut out)
+        },
+        x_block(inner) => of_block(b, inner, mut out),
+        x_closure(f) => of_block(b, f.body, mut out),
+        x_nursery(_, limit, inner, _) => {
+            if limit is some(e) { push(mut out, e) }
+            of_block(b, inner, mut out)
+        },
+        x_quant(_, _, range, inner) => {
+            push(mut out, range)
+            of_block(b, inner, mut out)
+        },
+        x_if(cond, then, other) => {
+            push(mut out, cond)
+            of_block(b, then, mut out)
+            if other is some(e) { push(mut out, e) }
+        },
+        x_with(_, value, inner, other) => {
+            push(mut out, value)
+            of_block(b, inner, mut out)
+            if other is some(o) { of_block(b, o, mut out) }
+        },
+        x_match(_, value, arms) => {
+            push(mut out, value)
+            for a in arms { push(mut out, a.body) }
+        },
+        x_return(value) => { if value is some(e) { push(mut out, e) } },
+    }
+}
+
+pub fn of_block(b: hir.body, id: hir.block_id, out: mut vec[hir.ex_id]) needs { alloc } {
+    for s in b.blocks[id].stmts { of_stmt(b, s.kind, mut out) }
+    if b.blocks[id].value is some(v) { push(mut out, v) }
+}
+
+pub fn of_stmt(b: hir.body, s: hir.st_kind, out: mut vec[hir.ex_id]) needs { alloc } {
+    match s {
+        st_let(_, e) | st_destructure(_, e) | st_do(e) | st_discard(e) | st_assert(e) | st_failed(e) | st_yield(e) => push(mut out, e),
+        st_assign(_, place, value) => {
+            push(mut out, place)
+            push(mut out, value)
+        },
+        st_defer(_, inner) => { for one in inner.kind { of_stmt(b, one, mut out) } },
+        st_for(_, seq, run, turns) => {
+            push(mut out, seq)
+            if turns is some(t) { push(mut out, t) }
+            of_block(b, run, mut out)
+        },
+        st_while(cond, run) => {
+            push(mut out, cond)
+            of_block(b, run, mut out)
+        },
+        st_par(seq, run) | st_await_par(seq, _, _, run) => {
+            push(mut out, seq)
+            push(mut out, run)
+        },
+    }
+}

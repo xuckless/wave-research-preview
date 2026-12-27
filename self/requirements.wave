@@ -13,6 +13,11 @@ pub type stood = struct { pub failing: vec[kinds.ty_id], pub needed: vec[string]
 
 pub fn pauses(need: str) -> bool { need == "suspend" or starts_with(need, "await ") }
 
+pub fn any_pauses(needed: slice[string]) -> bool {
+    for n in needed { if pauses(n) { return true } }
+    false
+}
+
 // Whether what is needed is what a type parameter or a function that is handed over does.
 pub fn given(sig: world.sig, need: str) -> bool needs { alloc } {
     let like = if starts_with(need, "await ") { "{need[6..]}" } else { "{need}" }

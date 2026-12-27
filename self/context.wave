@@ -96,6 +96,8 @@ pub type cx = struct {
     pub frames: vec[frame],
     // The nurseries around this point, but none from outside a closure or a deferred statement.
     pub nurseries: vec[open_nursery],
+    // Where `isolate.outside` may stand: right among what the work of an isolate takes.
+    pub asked: vec[span],
     // Whether the loop checked last can be left by `break`.
     pub left_loop: bool,
     pub opened: option[opening],
@@ -117,7 +119,7 @@ pub fn new(w: move world) -> cx needs { alloc } {
         text: kinds.plain(mut made.kinds, "string"),
         byte: kinds.plain(mut made.kinds, "u8"),
     )
-    cx(w: move made, part: 0, body: hir.new(), generics: [], fails_like: [], constant: false, params: 0, named: [], compared: [], moved_in: none, in_audit: false, declares_c: false, held: map.new(), whole_value: none, scopes: [], frames: [], nurseries: [], left_loop: false, opened: none, in_function: false, todo: "", usual: ids)
+    cx(w: move made, part: 0, body: hir.new(), generics: [], fails_like: [], constant: false, params: 0, named: [], compared: [], moved_in: none, in_audit: false, declares_c: false, held: map.new(), whole_value: none, scopes: [], frames: [], nurseries: [], asked: [], left_loop: false, opened: none, in_function: false, todo: "", usual: ids)
 }
 
 pub fn open(c: mut cx, generics: slice[world.generic], made: move frame) needs { alloc } {
@@ -135,6 +137,7 @@ pub fn open(c: mut cx, generics: slice[world.generic], made: move frame) needs {
     _ = replace(mut c.scopes, [[]])
     _ = replace(mut c.frames, [move made])
     _ = replace(mut c.nurseries, [])
+    _ = replace(mut c.asked, [])
     c.left_loop = false
     c.opened = none
     c.in_function = false
