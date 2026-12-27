@@ -1,0 +1,22 @@
+# All development runs on Linux, so this is where macOS is tested: kqueue, the crash handler and Mach-O libraries.
+name: macos
+on:
+  push:
+    branches: [main, "mac-*"]
+permissions:
+  contents: read
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - run: brew install brotli || true
+      - run: cargo test --no-fail-fast
