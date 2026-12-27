@@ -299,7 +299,7 @@ __attribute__((noinline)) static void *wave_grown(void *data, int64_t cap, size_
 #endif
 /// The bytes for a list that is about to get longer by a loop, or null where it has to grow as it goes: when there is not
 /// so much memory, and in an isolate, as room.rs says.
-__attribute__((noinline, malloc)) static void *wave_ahead(size_t bytes) {
+__attribute__((noinline)) static void *wave_ahead(size_t bytes) {
 #ifdef WAVE_ISOLATES
   if (wave_in) return NULL;
 #endif
