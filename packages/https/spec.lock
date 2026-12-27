@@ -45,6 +45,22 @@ https.serve
     needs C, for which the package answers
     requires most.sessions > 0 and most.cores > 0
 
+https.serve_asking
+    is fn[s: isolate.value, q: isolate.value, a: isolate.value](l: move net.listener, most: http.server_limits, chain: slice[u8], key: slice[u8], settings: s, answer: fnptr(http.message, s, fn(q) -> a needs { suspend, alloc }) -> http.reply needs { suspend, io, par, alloc }, outside: fn(q) -> a needs { suspend, io, par, lock, alloc }) -> unit
+    fails net_err
+    fails tls@0.1.setup_err
+    needs suspend
+    needs await answer
+    needs await outside
+    needs par
+    needs io.net.listen
+    needs io.clock
+    needs io.proc
+    needs io.rand
+    needs alloc
+    needs C, for which the package answers
+    requires most.sessions > 0 and most.cores > 0
+
 https.serve_sockets
     is fn[s: isolate.value](l: move net.listener, most: http.server_limits, chain: slice[u8], key: slice[u8], sockets: websocket.limits, settings: s, answer: fnptr(http.message, s) -> http.reply needs { suspend, io, par, alloc }, talk: fnptr(mut fn(vec[websocket.message]) -> option[websocket.message] needs { suspend, alloc }, s) -> vec[websocket.message] needs { suspend, io, par, alloc }) -> unit
     fails net_err
