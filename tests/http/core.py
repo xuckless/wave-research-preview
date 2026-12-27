@@ -6,12 +6,13 @@
 The program is built with the sanitizers, and reads each message as a whole, byte by byte, and cut in two at each place.
 `cargo build` comes first. Nothing is fetched for Go, and what it builds is kept in target/go. Without a Go the rest is done.
 """
-import collections, json, os, random, resource, shutil, subprocess, sys, tempfile, time
+import collections, json, os, random, resource, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.append(os.path.join(ROOT, "tools"))
 import alarm, cache
+import go as built
 
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
 # What Go accepts and we refuse. Whatever is not here has to be accepted by both, or refused by both.
@@ -160,13 +161,12 @@ def main():
     count, seed = given + [3000, 1][len(given):]
     random.seed(seed)
     with tempfile.TemporaryDirectory(prefix="wave_core_") as folder:
-        program, plain, go = os.path.join(folder, "wave"), os.path.join(folder, "plain"), shutil.which("go") and os.path.join(folder, "go")
+        program, plain, go = os.path.join(folder, "wave"), os.path.join(folder, "plain"), built.GO and os.path.join(folder, "go")
         source = os.path.join(HERE, "core.wave")
         subprocess.run([WAVE, "build", source, "--sanitize", "-o", program], check=True)
         subprocess.run([WAVE, "build", source, "-o", plain], check=True)
         if go:
-            env = {**os.environ, "GOTOOLCHAIN": "local", "GOPROXY": "off", "GOFLAGS": "", "GOCACHE": os.path.join(ROOT, "target", "go"), "GOTELEMETRY": "off", "GOMAXPROCS": "2"}
-            subprocess.run([shutil.which("go"), "build", "-p", "1", "-o", go, os.path.join(HERE, "core.go")], check=True, env=env, cwd=folder)
+            built.build(os.path.join(HERE, "core.go"), go, folder)
         wrong, stricter, done, end = floods(plain), collections.Counter(), 0, time.time() + 60 * count * minutes
         while not done or minutes and time.time() < end and not wrong:
             wrong += one_round(program, go, folder, 3000 if minutes else count, stricter)

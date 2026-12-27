@@ -191,7 +191,7 @@ pub const whole_numbers: array[string, 18] = [
     "c_size",
 ]
 
-pub const written_modules: array[string, 34] = [
+pub const written_modules: array[string, 35] = [
     "binary",
     "bits",
     "bitset",
@@ -224,6 +224,7 @@ pub const written_modules: array[string, 34] = [
     "text",
     "url",
     "utf8",
+    "websocket",
     "whole",
     "zip",
 ]

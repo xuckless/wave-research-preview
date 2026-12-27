@@ -1,0 +1,9 @@
+// E0714 `t` is found from what is asked outside, and a sender does not cross, so it is no question
+import channel
+import isolate
+
+fn holds[t: any](ask: fn(t) -> i64 needs { suspend }) -> i64 needs { suspend } { 0 }
+
+fn run() -> i64 needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(1), ms(10), holds, isolate.outside(fn(_s: channel.sender[i64]) { 1 })) catch _ { 0 }
+}

@@ -50,7 +50,7 @@ fn page(m: http.message, s: settings) -> http.reply needs { alloc } {
     no
 }
 
-// `http.serve` would end the connection at a mistake in `page`. In an isolate of its own it is told, and the connection goes on.
+// `http.serve` would say 500 to a mistake in `page` and end the connection. In an isolate of its own it goes on.
 // A page that takes long is made elsewhere, so the others here do not wait for it.
 fn answer(m: http.message, s: settings) -> http.reply needs { suspend, par, io.clock, alloc } {
     await isolate.run(mb(16), ms(500), page, m, s) catch why {
