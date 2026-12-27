@@ -4,6 +4,7 @@
 //   self names FILE…             what was collected from each program, as `wave dump --names` prints it
 //   self library FILE…           the same for `std.wave`, read by way of each program
 //   self typed FILE…             the typed tree of each definition, or why it is refused, as `wave dump --typed` does
+//   self check FILE              what `wave check` says is wrong, as far as it is checked here: it runs nothing
 //   self fmt FILE                the one layout
 //   self verify FILE…            checks what each pass promises to the next one, in a `wave build --audit`
 //   self bench PASS TIMES FILE…  runs `lex`, `parse`, `fmt`, `names` or `typed` over all files TIMES times, to be measured
@@ -20,13 +21,14 @@ import namedump
 import parse
 import span
 import term
+import verdict
 import tree
 import typedump
 
 // Where `std.wave` and `std/` are, from where this is run.
 const SOURCES: string = "src"
 
-const USAGE: string = "usage: self dump FILE… | self names|library|typed FILE… | self fmt FILE | self verify FILE… | self bench lex|parse|fmt|names|typed TIMES FILE…"
+const USAGE: string = "usage: self dump FILE… | self names|library|typed FILE… | self check|fmt FILE | self verify FILE… | self bench lex|parse|fmt|names|typed TIMES FILE…"
 
 pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, io.clock, alloc } {
     let command = if len(args) > 1 { copy args[1] } else { "" }
@@ -43,6 +45,7 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, io.cl
         return 0
     }
     if command == "bench" and (args[2] == "names" or args[2] == "typed") { return await bench_loaded(args) }
+    if command == "check" { return await checked(args[2]) }
     var sources = vec.new[string]()
     for i in from..len(args) {
         let src = await files.read_text(args[i]) catch e {
@@ -99,6 +102,27 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, io.cl
         },
     }
     0
+}
+
+// 1 for a program that is wrong, and 2 where not all of it could be looked at.
+fn checked(path: str) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+    let std = await standard()
+    if move std is some(read) {
+        let l = await load.load(path, move read, SOURCES) catch e {
+            term.print_error("cannot read {path}")
+            return 2
+        }
+        let said = verdict.of_program(l)
+        for line in said.lines { term.print(line) }
+        if verdict.refuses(said) { return 1 }
+        if said.partial {
+            term.print_error("{path}: not all of it is checked here")
+            return 2
+        }
+        return 0
+    }
+    term.print_error("cannot read std.wave")
+    2
 }
 
 // Is called with none on purpose, to see whether this build runs its `audit` clauses.

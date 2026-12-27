@@ -527,7 +527,7 @@ def compare(judge, seconds, seed, check):
     """Judges random programs for so long, and returns what was counted and the differences."""
     folder = Path(tempfile.mkdtemp())
     # A compiler that only checks leaves the building to the one here.
-    wave = check[0] if check[1:] == ["check"] else str(WAVE)
+    wave = check[0] if Path(check[0]).name == "wave" else str(WAVE)
     n = collections.defaultdict(collections.Counter)
     found, end, count = [], time.time() + seconds, 0
     while time.time() < end:

@@ -1,0 +1,53 @@
+// What `wave check` says of a program, as far as it is checked here: each mistake with its place and code.
+import check
+import load
+import program
+import world
+
+pub type verdict = struct {
+    // One line for each, as `path:line:col: CODE`.
+    pub lines: vec[string],
+    // Whether something in the program was not looked at.
+    pub partial: bool,
+}
+
+pub fn of_program(l: load.loaded) -> verdict needs { alloc } {
+    var out = verdict(lines: [], partial: l.beyond)
+    tell(mut out, l.program, l.slips)
+    if len(out.lines) == 0 { tell(mut out, l.program, l.later) }
+    if len(out.lines) == 0 { tell(mut out, l.program, l.refused) }
+    if len(out.lines) > 0 { return out }
+    let checked = check.check(l.program)
+    if not checked.declared {
+        tell(mut out, l.program, checked.w.found)
+        return out
+    }
+    for d in checked.defs {
+        match d.outcome {
+            done_todo(_) => { out.partial = true },
+            done_refused(found) => tell(mut out, l.program, found),
+            done_tree(_) => tell(mut out, l.program, d.flows),
+        }
+    }
+    tell(mut out, l.program, checked.whole)
+    out
+}
+
+fn tell(out: mut verdict, p: program, found: slice[world.finding]) needs { alloc } {
+    for f in found {
+        let path = p.parts[f.part].path
+        // What the walk of ownership says of itself, and not of the program.
+        let said = if f.code == "traced" {
+            "internal error: nothing holds what the view at {path}:{f.at.line}:{f.at.col} refers into"
+        } else {
+            "{path}:{f.at.line}:{f.at.col}: {f.code} "
+        }
+        push(mut out.lines, move said)
+    }
+}
+
+// Whether it says that the program is wrong, and not only remarks.
+pub fn refuses(v: verdict) -> bool {
+    for line in v.lines { if not contains(line, ": unsaid ") { return true } }
+    false
+}
