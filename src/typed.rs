@@ -6,6 +6,7 @@ use crate::ast::{Item, ItemKind, Span, Wait};
 use crate::check;
 use crate::diag::Diag;
 use crate::hir::{Block, Callee, Ex, ExKind, Local, Origin, Pat, St, StKind};
+use crate::embed::Embedded;
 use crate::interp::{Files, Interp, Value};
 use crate::source::Source;
 use crate::types::{self, Ty};
@@ -131,12 +132,14 @@ fn plain(v: &Value) -> String {
         Value::Float(x, _) => format!("f{}", x.to_bits()),
         Value::Bool(x) => x.to_string(),
         Value::Str(s) => format!("\"{}\"", escaped(s)),
+        Value::Embedded(Embedded::Text(s)) => format!("\"{}\"", escaped(s)),
+        Value::Embedded(Embedded::Bytes(all)) => format!("[{}]", all.iter().map(u8::to_string).collect::<Vec<_>>().join(", ")),
         Value::List(all) => format!("[{}]", several(all)),
         Value::Struct(_, all) => format!("({})", several(all)),
         Value::Variant(_, i, all) => format!("#{i}({})", several(all)),
         Value::Range(a, b, _) => format!("{a}..{b}"),
         Value::Fn(name) => format!("fn {name}"),
-        // A file, and what no constant should hold: `self/` says neither.
+        // What no constant should hold: `self/` says none of it.
         _ => "other".into(),
     }
 }
