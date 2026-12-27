@@ -165,8 +165,8 @@ by printing the tree and reading the lines back (`dump.nested`). Each later pass
 
 - **`if x is p` holds all of `x` for its block**, also where the pattern binds nothing or only a number:
   `if c.w.kinds.types[t] is y_fn(_) { context.missing(mut c, …) }` is `E0312`. The test is moved into a `let` first.
-- **`else` stands behind a call only**: `let a = want else { return }` is `E0120` where `want` is a variable that holds an
-  `option`. A function that gives it back is written for this.
+- **`else` stood behind a call only**: `let a = want else { return }` was `E0120` where `want` is a variable that holds an
+  `option`, so a function that gave it back was written. The rule has changed since, see below.
 - **A module may not be called like one that is there.** The checker's files of statements, expressions and patterns have
   the names of the parser's in mind and are `bodies`, `infer` and `matches`. Nothing warns where a file is written over.
 - **More words of the language** in 2b: `changes`, `requires`, `ensures`, `traps`, `example`, `test`.
