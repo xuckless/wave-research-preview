@@ -2909,9 +2909,9 @@ impl Cx<'_> {
                 // A type of this module has the functions of this module, which are there already.
                 let home = [apart(t).0];
                 let spaces = if self.types.contains_key(t) { &home[..usize::from(home[0] != here)] } else { NAMESPACES.iter().find(|s| s.0 == t).map_or(&[][..], |s| s.1) };
-                let hit = spaces.iter().find_map(|m| Some((self.w.fns.get(&(m.to_string(), n.clone()))?.clone(), Make::Fn(m.to_string()))));
-                private = self.w.private(&whole(home[0], n), head.at).filter(|_| hit.is_some());
-                let hit = hit.filter(|_| private.is_none());
+                let hit = spaces.iter().find_map(|m| Some((self.w.fns.get(&(m.to_string(), n.clone()))?.clone(), m)));
+                private = hit.as_ref().and_then(|(_, m)| self.w.private(&whole(m, n), head.at));
+                let hit = hit.filter(|_| private.is_none()).map(|(sig, m)| (sig, Make::Fn(m.to_string())));
                 // `max` of an `atomic` is another one than that of two numbers, which takes no `atomic`.
                 if hit.is_some() {
                     found.retain(|f| !matches!(&f.1, Make::Fn(m) if m == "core"));

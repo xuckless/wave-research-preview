@@ -1,3 +1,5 @@
 import units
 
-pub fn one() -> i64 { units.mile }
+pub const step: i64 = 2
+
+pub fn one() -> i64 { units.mile() / 800 }

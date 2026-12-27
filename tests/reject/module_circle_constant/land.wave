@@ -1,0 +1,3 @@
+import module_circle_constant
+
+pub const far: i64 = module_circle_constant.near + 1

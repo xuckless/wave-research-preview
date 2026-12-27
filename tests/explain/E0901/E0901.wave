@@ -1,4 +1,8 @@
 import land
-import units
+import term
 
-fn f() -> i64 { land.one() + units.mile }
+const near: i64 = land.one() + 1
+
+fn main() needs { alloc, io.term } {
+    term.print("{near} {land.step}")
+}

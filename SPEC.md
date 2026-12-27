@@ -1504,7 +1504,7 @@ An `extern fn` without `pub` is for callbacks: C can call it only if it is passe
 
 ## Modules, packages and builds
 
-- A file is a module and a directory with a manifest is a package. Importing runs no code. Imports have no cycles.
+- A file is a module and a directory with a manifest is a package. Importing runs no code. Files of one package may import each other in a circle, and packages may not.
 - `import geo.shapes` reads `geo/shapes.wave`, see Programs of several files. A package is found from any file in it: it is the nearest folder above with a `wave.toml` that has a `[package]`.
 - A constant is a literal, an aggregate, or a call that is evaluated at compile time. The source is ASCII outside strings and comments, and characters that nobody sees are refused.
 - Dependencies are pinned by content hash. A manifest states minimum versions, and the build uses the smallest set that satisfies all of them. There is no solver, and a new release changes nothing until someone asks.
@@ -1532,7 +1532,7 @@ fn main() needs { alloc, io.term } {
 - Only what is `pub` can be used from another file (`E0127`). A private function never clashes with one elsewhere. Values of a private type may be given out by a `pub` function; other files can keep and pass them on and cannot name the type.
 - An `impl` in the module of its type adds to the namespace of that type. Any other, such as one for `i64`, gives its methods only to the module of the interface and to files that import that module (`E0101`). So no file changes what a call in another one means.
 - The variants of an enum are as public as the enum. Only those of the file's own types and of the language are written alone where nothing tells the type.
-- Imports in a circle are an error, which shows all of it (`E0901`).
+- **Files may import each other in a circle,** the first file too, which another one imports by its name. The files of a circle are still files of their own: a private name stays private to its file, and there is no module that lies in several. Neither the order of the files nor the order in which they are found changes what the program does. What needs an order keeps one, and is refused if there is none: constants that need each other (`E0615`) and types that hold each other without a `box`, a `vec` or an id in between (`E0104`). Packages do not use each other in a circle (`E0901`).
 - `main` counts only in the root, and a library exports only what the root does, see Calling Wave from C. `check` of the root checks every file and runs all examples and tests. Any other file can be checked as a root of its own. Outside of a package its imports are then looked for from its own folder.
 - A finding and a trap name the file they are in. `check --fix` and `edit` change every file concerned or none.
 
@@ -2855,6 +2855,7 @@ Some code does not vectorise: pointer and id chasing, hash probes, sorting with 
 
 - A checked body is keyed by its text, the signatures it uses, and the names it looked up and did not find. The last part catches a dependency that adds a name.
 - A test result is keyed by the hashes of every body it ran.
+- Files that import each other in a circle count as one unit, since none of them can be checked before the others.
 - Constant calls are evaluated during `check` with a step limit, under their own key. A contract violation there is a compile error.
 - Early cutoff: if a changed function keeps its signature, no caller is rechecked.
 - **The C of a program is cut into pieces, and their object files are kept.** The key of one is its text, the version of `wave`, and all that Clang says it would do: which program it is, the target, every option, also those from the environment or from a file of Clang's own, and the folders of headers with the time of their last change. The headers of the system that it was made with are written down beside it and must still be the same. A program with less than 80 KB of functions is one file. A longer one has pieces of 40 KB or more, and about 64 of them at most.

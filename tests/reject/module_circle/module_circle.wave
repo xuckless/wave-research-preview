@@ -1,4 +1,0 @@
-// E0901 each needs the other
-import land
-
-fn f() -> i64 { land.one() }
