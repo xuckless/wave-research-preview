@@ -1,0 +1,159 @@
+// Text to tokens.
+import diag
+import literal
+import span
+import token
+import unseen
+import utf8
+
+// What one step of the lexer read. Blanks and comments are no token.
+type step = copy struct { kind: option[token.kind], width: i64 }
+
+// Lexes `src[from.start..from.end]`, with places counted from `from`. What is wrong but has a plain meaning goes to
+// `slips`, and lexing goes on.
+pub fn lex(src: str, from: span, slips: mut vec[diag]) -> vec[token] fails diag needs { alloc }
+    requires span.is_place(from) and from.start <= from.end and from.end <= len(src)
+    audit ensures in_order(result, from)
+    audit ensures covers(src, from, result)
+    changes slips
+{
+    if unseen.first(src, from) is some(d) { fail d }
+    let text = src[..from.end]
+    var out = vec.new[token]()
+    var open = vec.new[u8]()
+    var at = from
+    while at.start < len(text) {
+        let got = try read(text, at, mut open, mut slips)
+        let place = here(at, got.width)
+        if got.kind is some(kind) {
+            if kind != t_newline {
+                push(mut out, token(kind: kind, at: place))
+            } else if not inside_brackets(open) and not (len(out) > 0 and out[len(out) - 1].kind == t_newline) {
+                push(mut out, token(kind: kind, at: place))
+            }
+        }
+        at = past(at, text[at.start..at.start + got.width])
+    }
+    var kept = vec.with_room[token](len(out) + 1)
+    for i, t in out {
+        let joins = t.kind == t_newline and (len(kept) > 0 and is_one_of(kept[len(kept) - 1], src, token.continues_after)
+            or i + 1 < len(out) and is_one_of(out[i + 1], src, token.continues_before))
+        if not joins { push(mut kept, t) }
+    }
+    push(mut kept, token(kind: t_end, at: here(at, 0)))
+    kept
+}
+
+fn inside_brackets(open: slice[u8]) -> bool { len(open) > 0 and open[len(open) - 1] != '\{' }
+
+fn read(text: str, at: span, open: mut vec[u8], slips: mut vec[diag]) -> step fails diag needs { alloc }
+    requires span.is_place(at) and at.start < len(text) and text[at.start] & 0xc0 != 0x80
+    ensures result.width > 0 and at.start + result.width <= len(text)
+{
+    let rest = text[at.start..]
+    let first = rest[0]
+    if first == ' ' or first == '\t' or first == '\r' { return step(kind: none, width: 1) }
+    if starts_with(rest, "//") { return step(kind: none, width: find(rest, "\n") else { len(rest) }) }
+    if first == '\n' { return step(kind: some(t_newline), width: 1) }
+    if literal.is_digit(first) {
+        let n = match literal.number_at(rest) {
+            some(n) => n,
+            none => fail diag.syntax(here(at, 1), "this is not a number"),
+        }
+        if literal.misparted(rest[..n.len], n.kind) {
+            fail diag.syntax(here(at, n.len), "a `_` stands only between two digits of a whole number, as in `1_000` and `0xff_ff`")
+        }
+        return step(kind: some(n.kind), width: n.len)
+    }
+    if literal.raw_at(rest) is some(r) {
+        let n = match r.len {
+            some(n) => n,
+            none => fail literal.never_closed(r, at),
+        }
+        if r.marks == 0 { fail diag.syntax(here(at, n), "a raw text has a `#` on both sides: `r#\"…\"#`") }
+        return step(kind: some(t_raw), width: n)
+    }
+    if literal.begins_word(first) {
+        let n = literal.word(rest)
+        let word = rest[..n]
+        var kind = token.kind.t_name
+        for k in token.keywords { if k == word { kind = t_sym } }
+        return step(kind: some(kind), width: n)
+    }
+    if first == '"' or first == '\'' { return try quoted(text, at) }
+    for op in token.operators {
+        if starts_with(rest, op) {
+            if op == "(" or op == "[" or op == "\{" { push(mut open, first) }
+            if (op == ")" or op == "]" or op == "}") and len(open) > 0 { _ = pop(mut open) }
+            return step(kind: some(t_sym), width: len(op))
+        }
+    }
+    let code = utf8.code_at(rest, 0)
+    let width = utf8.length_of(code)
+    let what = diag.syntax(here(at, width), "unexpected character `{rest[..width]}`")
+    // A `;` where a line could end is a slip: a new line ends a statement, and nothing else does.
+    if first != ';' or inside_brackets(open) { fail what }
+    push(mut slips, move what)
+    step(kind: some(t_newline), width: 1)
+}
+
+fn quoted(text: str, at: span) -> step fails diag needs { alloc } {
+    let rest = text[at.start..]
+    let quote = rest[0]
+    let n = literal.closing(rest, quote, 0) catch what {
+        fail match what {
+            u_quote => diag.syntax(here(at, 1), "this quote is never closed"),
+            u_brace(i) => literal.brace_meant(rest, at, i),
+            u_raw(i, r) => literal.never_closed(r, past(at, rest[..i])),
+            u_deep(i) => diag.too_deep(past(at, rest[..i])),
+        }
+    }
+    if quote == '"' { return step(kind: some(t_str), width: n) }
+    let inner = rest[1..n - 1]
+    var i = 0
+    _ = try literal.character(inner, mut i, here(at, n))
+    if i != len(inner) { fail diag.syntax(here(at, n), "a character literal holds one character") }
+    step(kind: some(t_char), width: n)
+}
+
+// ---- what lexing promises the parser
+
+// Every token lies in what was lexed, none begins before the one ahead of it ends, and the last says that it is over.
+pub fn in_order(toks: slice[token], from: span) -> bool {
+    var done = from.start
+    for t in toks {
+        if t.at.start < done or t.at.end < t.at.start or t.at.end > from.end { return false }
+        done = t.at.end
+    }
+    len(toks) > 0 and toks[len(toks) - 1].kind == t_end
+}
+
+// Between the tokens there is nothing but blanks, comments and the `;` that was taken for the end of a line.
+pub fn covers(src: str, from: span, toks: slice[token]) -> bool
+    audit requires in_order(toks, from)
+{
+    var done = from.start
+    for t in toks {
+        var i = done
+        while i < t.at.start {
+            if starts_with(src[i..t.at.start], "//") {
+                while i < t.at.start and src[i] != '\n' { i += 1 }
+            } else if src[i] == ' ' or src[i] == '\t' or src[i] == '\r' or src[i] == '\n' or src[i] == ';' {
+                i += 1
+            } else {
+                return false
+            }
+        }
+        done = t.at.end
+    }
+    true
+}
+
+test "tokens" {
+    var slips = vec.new[diag]()
+    for src in ["", "a + b\n  .c // d\n", "let x = (1,\n 2)\ny;\n", r###"f("a{"}"}b", r##"c"##, 'é')"###] {
+        let toks = try lex(src, span.whole(src), mut slips)
+        assert in_order(toks, span.whole(src)) and covers(src, span.whole(src), toks)
+    }
+    assert len(slips) == 1
+}

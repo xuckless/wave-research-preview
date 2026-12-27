@@ -1,0 +1,31 @@
+// No input can be made for a struct with an id, since there is no store for it. `check` says so at once, however deep the
+// struct lies, and does not try again at every level around it.
+import term
+
+type key = id
+
+type l0 = struct { a: key }
+
+type l1 = struct { a: l0 }
+
+type l2 = struct { a: l1 }
+
+type l3 = struct { a: l2 }
+
+type l4 = struct { a: l3 }
+
+type l5 = struct { a: l4 }
+
+fn number(t: l5) -> i64
+    ensures result >= 0
+{
+    1
+}
+
+fn main() needs { io.term } {
+    term.print("done")
+}
+
+test "it is checked" {
+    assert true
+}

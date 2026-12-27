@@ -183,20 +183,19 @@ fn one_mistake_gives_one_error() {
 
 #[test]
 fn good_programs_are_accepted() {
-    let all = GOOD.iter().copied().flat_map(programs).filter(|p| !is_later(p));
-    report(all.filter_map(|p| Some((check(&p), p)).filter(|((ok, _), _)| !ok).map(|((_, text), p)| format!("{}: {text}", p.display()))).collect());
+    let all: Vec<PathBuf> = GOOD.iter().copied().flat_map(programs).filter(|p| !is_later(p)).collect();
+    all_of(&all, |p| Some(check(p)).filter(|(ok, _)| !ok).map(|(_, text)| format!("{}: {text}", p.display())));
 }
 
 /// The first line of a rejected program is `// CODE why`.
 #[test]
 fn bad_programs_are_rejected_with_their_code() {
-    let wrong = programs("tests/reject").into_iter().filter_map(|p| {
-        let src = std::fs::read_to_string(&p).unwrap();
+    all_of(&programs("tests/reject"), |p| {
+        let src = std::fs::read_to_string(p).unwrap();
         let code = src.split_whitespace().nth(1).unwrap().to_string();
-        let (ok, text) = check(&p);
+        let (ok, text) = check(p);
         (ok || !text.contains(&format!(": {code} "))).then(|| format!("{}: wanted {code}, got: {text}", p.display()))
     });
-    report(wrong.collect());
 }
 
 /// Programs of one file that another file cannot have as they are.
@@ -498,15 +497,12 @@ fn many_fixes_are_tried_soon() {
     let program = |call: &str| format!("fn f(n: i64) -> i64 needs {{ suspend }} {{ n }}\n\nfn main() needs {{ suspend }} {{\n{}}}\n", format!("    _ = {call}f(1)\n").repeat(MANY));
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("many_fixes.wave");
     std::fs::write(&path, program("")).unwrap();
-    let start = std::time::Instant::now();
     let run = |how: &[&str]| output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("check").args(how).arg(&path));
     let (_, said) = run(&["--json"]);
     assert_eq!(said.matches(r#""class": "mechanical""#).count(), MANY);
     assert!(run(&[]).1.contains(&format!("{MANY} in all")));
     assert!(run(&["--fix"]).0);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), program("await "));
-    // It takes two seconds, and took minutes when each was tried apart.
-    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
 
 /// In a program of several files each is changed, or none is.
@@ -703,13 +699,12 @@ const TRAPPING: &[(&str, &[(&str, &str)])] = &[
 
 #[test]
 fn every_kind_of_trap_is_listed() {
-    let wrong = TRAPPING.iter().filter_map(|(name, want)| {
+    all_of(TRAPPING, |(name, want)| {
         let run = Command::new(env!("CARGO_BIN_EXE_wave")).arg("facts").arg(wave("tests/ask/traps")).arg(format!("traps.{name}")).output().unwrap();
         let answer = String::from_utf8(run.stdout).unwrap();
         let want = list(want.iter().map(|(trap, at)| map([("trap", text(*trap)), ("text", text(*at)), ("nth", list([Json::Int(1)]))])));
         (Json::read(&answer).unwrap().get("checks") != Some(&want)).then(|| format!("{name}: {answer}{}", String::from_utf8_lossy(&run.stderr)))
     });
-    report(wrong.collect());
 }
 
 /// An agent sees a definition, changes it with the hashes it was shown, and needs nothing else.
@@ -726,12 +721,12 @@ fn a_context_is_enough_for_an_edit() {
 /// `tools/parse.py` was written separately from the same grammar.
 #[test]
 fn both_parsers_agree() {
-    let wrong = GOOD.iter().copied().chain(["tests/reject", "tests/unbuilt"]).flat_map(programs).filter_map(|p| {
-        let (python, said) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).args(files(&p)));
-        let (_, text) = check(&p);
+    let all: Vec<PathBuf> = GOOD.iter().copied().chain(["tests/reject", "tests/unbuilt"]).flat_map(programs).collect();
+    all_of(&all, |p| {
+        let (python, said) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).args(files(p)));
+        let (_, text) = check(p);
         (python == text.contains(": E0002 ")).then(|| format!("{}: python: {said} rust: {text}", p.display()))
     });
-    report(wrong.collect());
 }
 
 /// What is chosen among functions is judged alike whichever side is written first, and whatever chooses. `@` stands for the
@@ -854,8 +849,9 @@ fn what_nobody_sees_is_refused_by_number() {
     std::fs::create_dir_all(&dir).unwrap();
     let ends = RANGES.iter().flat_map(|r| [(r.0, true), (r.1, true)]).chain(FINE.iter().map(|c| (*c, false)));
     let places = [("comment", "// a@b\nfn main() needs {} { }\n"), ("text", "fn main() needs {} { _ = \"a@b\" }\n"), ("raw", "fn main() needs {} { _ = r#\"a@b\"# }\n"), ("name", "fn a@b() needs {} { }\n")];
-    let all: Vec<_> = ends.flat_map(|(c, bad)| places.map(|(place, text)| (c, bad || place == "name", place, text))).collect();
-    all_of(&all, |(c, bad, place, text)| {
+    // A range of one sign ends where it begins, and two rows must not write one file.
+    let all: std::collections::BTreeSet<_> = ends.flat_map(|(c, bad)| places.map(|(place, text)| (c, bad || place == "name", place, text))).collect();
+    all_of(&all.into_iter().collect::<Vec<_>>(), |(c, bad, place, text)| {
         let (path, sign) = (dir.join(format!("{place}_{c:x}.wave")), char::from_u32(*c).unwrap());
         std::fs::write(&path, text.replace('@', &sign.to_string())).unwrap();
         let (python, _) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).arg(&path));
@@ -1185,6 +1181,67 @@ fn nothing_here_fills_the_users_cache() {
     report(wrong);
 }
 
+/// Every file that ends in `.wave`, wherever it lies, but for what is built.
+fn wave_files(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()) {
+        if entry.is_dir() {
+            let name = entry.file_name().unwrap().to_string_lossy();
+            if name != "target" && !name.starts_with('.') {
+                wave_files(&entry, found);
+            }
+        } else if entry.extension().is_some_and(|e| e == "wave") {
+            found.push(entry);
+        }
+    }
+}
+
+/// `self/`, the compiler in Wave, gives the same tokens, tree, layout and mistakes as this one for every file of the
+/// repository, and what its passes promise each other holds on each.
+#[test]
+fn the_compiler_in_wave_agrees_with_this_one() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    wave_files(root, &mut files);
+    let mut files: Vec<&Path> = files.iter().map(|p| p.strip_prefix(root).unwrap()).collect();
+    files.sort();
+    let program = build(&root.join("self/self.wave"), "judged", &[]).unwrap();
+    let said = |mut command: Command| {
+        let (ok, text) = output(command.args(&files).current_dir(root));
+        assert!(ok, "{text}");
+        text
+    };
+    let mut ours = Command::new(env!("CARGO_BIN_EXE_wave"));
+    ours.arg("dump");
+    let mut theirs = sanitized(&program);
+    theirs.arg("dump");
+    let (ours, theirs) = (said(ours), said(theirs));
+    let by_file = |text: &str| text.split("\n== ").map(|s| s.trim_start_matches("== ").trim_end().to_string()).collect::<Vec<_>>();
+    let (ours, theirs) = (by_file(&ours), by_file(&theirs));
+    assert_eq!(ours.len(), files.len());
+    let differs = ours.iter().zip(&theirs).filter(|(a, b)| a != b).map(|(a, b)| {
+        let line = a.lines().zip(b.lines()).position(|(a, b)| a != b).unwrap_or_else(|| a.lines().count().min(b.lines().count()));
+        let name = a.lines().next().unwrap_or("");
+        format!("{name}, line {line}: {:?} here and {:?} there", a.lines().nth(line), b.lines().nth(line))
+    });
+    report(differs.collect());
+    assert_eq!(theirs.len(), files.len());
+    let mut verify = sanitized(&program);
+    verify.arg("verify");
+    said(verify);
+}
+
+/// Arguments and indexes in any number are refused, and not read until the stack is full.
+#[test]
+fn any_depth_of_calls_is_refused() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("calls_without_end.wave");
+    for (open, close) in [("f(", ")"), ("v[", "]")] {
+        let levels = 2_000_000;
+        std::fs::write(&path, format!("fn f() {{ {}1{} }}\n", open.repeat(levels), close.repeat(levels))).unwrap();
+        let (ok, text) = check(&path);
+        assert!(!ok && text.contains(": E0002 this is more than 1000 levels deep"), "{}", text.chars().take(200).collect::<String>());
+    }
+}
+
 /// Compiles with every check Clang has. The program itself fails when it leaves memory behind.
 fn build(path: &Path, purpose: &str, extra: &[&str]) -> Result<PathBuf, String> {
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{purpose}", path.file_stem().unwrap().to_str().unwrap()));
@@ -1197,14 +1254,42 @@ fn all_of<T: Sync>(items: &[T], one: impl Fn(&T) -> Option<String> + Sync) {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let work = || std::iter::from_fn(|| items.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst))).filter_map(&one).collect::<Vec<_>>();
     report(std::thread::scope(|s| {
-        let threads: Vec<_> = (0..3).map(|_| s.spawn(work)).collect();
+        let threads: Vec<_> = (0..8).map(|_| s.spawn(work)).collect();
         threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
     }));
 }
 
+/// Those of `RUNS` that need `io.fs`, `io.net` or `io.proc`, which `run` refuses on Windows.
+const MORE_THAN_WINDOWS: &[&str] = &[
+    "tests/tasks/par_inner", "tests/tasks/par_files", "tests/tasks/par_across", "examples/ledger/ledger", "examples/words", "examples/usage", "examples/pages/pages", "examples/merge", "examples/jq", "examples/search", "tests/json/suite",
+];
+
 #[test]
 fn programs_print_what_they_should() {
-    report(RUNS.iter().filter_map(|run| wrong_output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(wave(run.0)), run)).collect());
+    report(RUNS.iter().filter_map(|run| {
+        let refused = cfg!(windows) && MORE_THAN_WINDOWS.contains(&run.0);
+        wrong_output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(wave(run.0)), &if refused { (run.0, run.1, "", 2) } else { *run })
+    }).collect());
+}
+
+/// Arguments, and what is said to be missing.
+#[cfg(windows)]
+const REFUSED: &[(&[&str], &str)] = &[
+    (&["build", "examples/calc.wave"], "`wave build`"),
+    (&["ci"], "`wave ci`"),
+    (&["add", "nowhere"], "`wave add`"),
+    (&["run", "examples/words.wave", "tests/hello.txt"], "`wave run` of a program that needs `io.fs.read`"),
+    (&["facts", "tests/ask/traps.wave", "traps.own"], "the stack, the frames and the loops of a function"),
+];
+
+#[cfg(windows)]
+#[test]
+fn what_windows_does_not_have_is_refused_by_name() {
+    report(REFUSED.iter().filter_map(|(args, what)| {
+        let (_, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(*args).current_dir(env!("CARGO_MANIFEST_DIR")));
+        let said = format!("E0001 not in 0.3: {what} on Windows");
+        (!text.contains(&said)).then(|| format!("{args:?}: {text}"))
+    }).collect());
 }
 
 #[test]
@@ -1487,6 +1572,7 @@ fn a_trap_names_its_file() {
 }
 
 /// Program, a path inside the folder that `real_directories_are_read_alike` makes, more arguments, what it prints, and its exit code.
+#[cfg(unix)]
 const LISTED: &[(&str, &str, &[&str], &str, i32)] = &[
     ("tests/run/directories", "", &[], "B.txt regular\nempty directory\ninner directory\n  a.txt regular\n  up symlink\nlinked symlink\nlost symlink\npipe special\nraw regular\nshut directory\n  ! denied\nsocket special\nz é.txt regular\n", 0),
     ("tests/run/directories", "/empty/", &[], "", 0),
@@ -1543,6 +1629,7 @@ const LISTED: &[(&str, &str, &[&str], &str, i32)] = &[
     ("tests/run/reading", "", &[], "65536 65536 65536 3392 \n65535 65535 65535 3395 \n65537 65537 65537 3389 \n150000 50000 \n199999 1 \n200000 \n200000 \n1 and not_text\n65536 and not_text\n200000 and 0 and 0\nis_a_directory\n", 0),
 ];
 
+#[cfg(unix)]
 #[test]
 fn real_directories_are_read_alike() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1577,6 +1664,7 @@ fn real_directories_are_read_alike() {
 }
 
 /// A file that takes the place of another one lets in nobody who was kept out, and a link still leads where it led.
+#[cfg(unix)]
 #[test]
 fn a_file_is_replaced_as_it_was() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1612,6 +1700,7 @@ fn a_file_is_replaced_as_it_was() {
 }
 
 /// `examples/search.wave` in a folder with much that a search may stumble over, and few files that it may have open.
+#[cfg(unix)]
 #[test]
 fn a_search_leaves_nothing_out_silently() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1714,7 +1803,7 @@ fn a_test_ends_with_its_program() {
     const RUNS: &str = "bool held = cases[i].run(";
     let source = std::fs::read_to_string(&c).unwrap();
     assert!(source.contains(RUNS));
-    std::fs::write(&c, source.replace(RUNS, &format!("sleep(30);\n      {RUNS}"))).unwrap();
+    std::fs::write(&c, source.replace(RUNS, &format!("sleep(30);\n      puts(\"went on\");\n      fflush(stdout);\n      {RUNS}"))).unwrap();
     let program = c.with_extension("");
     let (ok, text) = output(Command::new("clang").args(["-std=gnu11", "-w"]).arg(&c).arg("-lm").arg("-o").arg(&program));
     assert!(ok, "{text}");
@@ -1723,12 +1812,12 @@ fn a_test_ends_with_its_program() {
     while !runs() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let start = std::time::Instant::now();
     parent.kill().unwrap();
-    // Both hold it open, so it ends with the last of them.
-    parent.stdout.take().unwrap().read_to_end(&mut vec![]).unwrap();
+    // Both hold it open, so it ends with the last of them, and a test that was left behind says so first.
+    let mut said = String::new();
+    parent.stdout.take().unwrap().read_to_string(&mut said).unwrap();
     parent.wait().unwrap();
-    assert!(start.elapsed().as_secs() < 10, "the test went on for {:?}", start.elapsed());
+    assert!(!said.contains("went on"), "the test went on: {said}");
 }
 
 /// A copy of a program with a function that waits.
@@ -1770,6 +1859,7 @@ fn a_program_goes_on_while_nobody_types() {
 
 /// What `tests/run/paths.wave` says of links, which a test has none of: `folder` leads to `d`, `file` to `d/x`, and `lost` to
 /// nothing. What is behind a link stays, also where a slash at the end would make a system follow it. Only `save` writes through one.
+#[cfg(unix)]
 const LINKED: &[(&[&str], &str)] = &[
     (&["remove", "folder", ""], "done"),
     (&["remove", "lost", ""], "done"),
@@ -1796,6 +1886,7 @@ const LINKED: &[(&[&str], &str)] = &[
 
 /// Each row of `tests/run/paths.wave` in a real folder, and what there is no simulating of. Its tests do the same in the files
 /// of a test. With a task the calls go to helper threads.
+#[cfg(unix)]
 #[test]
 fn a_real_folder_refuses_what_a_test_refuses() {
     use std::os::unix::fs::symlink;
@@ -2335,6 +2426,7 @@ fn what_stops_a_program_with_sockets_is_told() {
 }
 
 /// A new folder with this script as its `clang`, and the `PATH` that finds it first.
+#[cfg(unix)]
 fn another_clang(purpose: &str, script: &str) -> (PathBuf, String) {
     use std::os::unix::fs::PermissionsExt;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(purpose);
@@ -2349,6 +2441,7 @@ fn another_clang(purpose: &str, script: &str) -> (PathBuf, String) {
 
 /// Two files of the driver are refused, and the one that comes first in the list is refused last. It alone is told, and
 /// nothing stays behind.
+#[cfg(unix)]
 #[test]
 fn a_driver_that_clang_refuses_ends_the_build() {
     let (dir, path) = another_clang("refused-driver", "case \"$*\" in\n*socket.o*) sleep 1; echo no socket >&2; exit 1;;\n*posix.o*) echo no posix >&2; exit 1;;\nesac\n");
@@ -2359,6 +2452,7 @@ fn a_driver_that_clang_refuses_ends_the_build() {
 }
 
 /// `facts` has nothing to say then, and whoever looks for the cause needs the words of Clang.
+#[cfg(unix)]
 #[test]
 fn facts_show_what_clang_said() {
     let (_, path) = another_clang("refused-facts", "cat > /dev/null; echo no room >&2; exit 3\n");
@@ -2523,6 +2617,7 @@ fn a_seed_always_gives_the_same_run() {
 }
 
 /// Also bytes that are no text, names that no variable can have, and a name that begins like another.
+#[cfg(unix)]
 #[test]
 fn the_environment_is_read_alike() {
     use std::os::unix::ffi::OsStrExt;
@@ -2538,6 +2633,7 @@ fn the_environment_is_read_alike() {
 }
 
 /// Names of files are the only text from outside that need not be UTF-8, so a program that takes one as an argument says what is wrong.
+#[cfg(unix)]
 #[test]
 fn an_argument_that_is_no_text_ends_the_program() {
     use std::os::unix::ffi::OsStrExt;

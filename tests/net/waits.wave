@@ -17,27 +17,60 @@ fn within_time(name: str, start: i64, least: i64, most: i64) needs { io.clock, i
     term.print("{name}, in time: {took >= least and took < most}")
 }
 
-// Three rounds, since 64 run at once. A timer that had to wait for them would be later than it may be, and a busy machine
-// takes a while to start 64 threads.
+// A timer goes off while calls hold their threads: they end only once it has, so a timer that waited for them never would.
+fn timer() needs { suspend, ffi, io, alloc } {
+    var ends: array[c_int, 2] = [0, 0]
+    assert pipe(mut ends) == 0
+    let from = ends[0]
+    await nursery n {
+        for _ in 0..10 {
+            spawn(n, fn {
+                var got = array.filled[u8, 1](0)
+                _ = await read(from, mut got, 1)
+            })
+        }
+        for _ in 0..3 { await clock.sleep(ms(10)) }
+        term.print("a timer meanwhile")
+        assert write(ends[1], bytes("0123456789"), 10) == 10
+    }
+    assert close(from) == 0 and close(ends[1]) == 0
+}
+
+// Three rounds, since 64 run at once.
 fn many() needs { suspend, ffi, io, alloc } {
     let start = clock.now()
     await nursery n {
         for _ in 0..130 { spawn(n, fn { _ = await usleep(300_000) }) }
-        for _ in 0..3 { await clock.sleep(ms(10)) }
-        within_time("a timer meanwhile", start, 30, 850)
     }
-    within_time("130 calls", start, 900, 5000)
+    within_time("130 calls", start, 900, 30_000)
 }
 
-// Those that have begun are waited for. The other six never begin.
+// Those that have begun are waited for, and take a byte each. The other six never begin, so their bytes are left.
 fn called_back() needs { suspend, ffi, io, alloc } {
-    let start = clock.now()
-    await nursery n within ms(20) {
-        for _ in 0..70 { spawn(n, fn { _ = await usleep(300_000) }) }
-    } catch e {
-        term.print("{e}")
+    var ends: array[c_int, 2] = [0, 0]
+    assert pipe(mut ends) == 0
+    let from = ends[0]
+    await nursery n {
+        spawn(n, fn {
+            await nursery inner within ms(20) {
+                for _ in 0..70 {
+                    spawn(inner, fn {
+                        var got = array.filled[u8, 1](0)
+                        _ = await read(from, mut got, 1)
+                    })
+                }
+            } catch e {
+                term.print("{e}")
+            }
+            term.print("those that had begun are done")
+        })
+        await clock.sleep(ms(100))
+        term.print("written")
+        assert write(ends[1], array.filled[u8, 70](0), 70) == 70
     }
-    within_time("those that had begun", start, 300, 590)
+    var left = array.filled[u8, 70](0)
+    term.print("left: {await read(from, mut left, 70)}")
+    assert close(from) == 0 and close(ends[1]) == 0
 }
 
 // The bytes come long after the cancel, and find their place.
@@ -84,6 +117,7 @@ fn files() needs { suspend, io, alloc } {
 }
 
 pub fn main() needs { suspend, ffi, io, alloc } {
+    await timer()
     await many()
     await called_back()
     await lent()

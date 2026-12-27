@@ -1,0 +1,176 @@
+// Where the parser is among the tokens, and what every part of it does there.
+import diag
+import names
+import span
+import token
+import tree
+
+pub type parser = struct {
+    pub tree: tree,
+    pub toks: vec[token],
+    pub i: i64,
+    // How many levels stand around this place.
+    pub deep: i64,
+    // How many are in the tallest thing read since a level was last entered.
+    pub tall: i64,
+    // Mistakes whose meaning is plain, so parsing goes on behind them.
+    pub slips: vec[diag],
+}
+
+pub fn at(p: parser) -> span { p.toks[p.i].at }
+
+pub fn kind_at(p: parser, ahead: i64) -> token.kind {
+    if p.i + ahead < len(p.toks) { p.toks[p.i + ahead].kind } else { token.kind.t_end }
+}
+
+pub fn text_at(p: parser, i: i64) -> str from p { p.tree.src[p.toks[i].at.start..p.toks[i].at.end] }
+
+// Whether the token `ahead` of here is the keyword or operator `s`.
+pub fn ahead_is(p: parser, ahead: i64, s: str) -> bool { kind_at(p, ahead) == t_sym and text_at(p, p.i + ahead) == s }
+
+pub fn is(p: parser, s: str) -> bool { ahead_is(p, 0, s) }
+
+// Whether the token `ahead` is that name, which the language gives a meaning in one place only.
+pub fn name_is(p: parser, ahead: i64, s: str) -> bool { kind_at(p, ahead) == t_name and text_at(p, p.i + ahead) == s }
+
+pub fn one_of(p: parser, set: slice[string]) -> bool { is_one_of(p.toks[p.i], p.tree.src, set) }
+
+pub fn opt(p: mut parser, s: str) -> bool {
+    let hit = is(p, s)
+    if hit { p.i += 1 }
+    hit
+}
+
+pub fn expected(p: parser, want: str) -> diag needs { alloc } {
+    let what = match p.toks[p.i].kind {
+        t_newline => "the end of the line",
+        t_end => "the end of the file",
+        t_name | t_sym | t_int | t_float | t_str | t_raw | t_char => "`{text_at(p, p.i)}`",
+    }
+    diag.syntax(at(p), "expected {want}, found {what}")
+}
+
+pub fn eat(p: mut parser, s: str) -> span fails diag needs { alloc } {
+    let here = at(p)
+    if not opt(mut p, s) { fail expected(p, "`{s}`") }
+    here
+}
+
+pub fn name(p: mut parser) -> tree.name fails diag needs { alloc } {
+    let t = p.toks[p.i]
+    if t.kind != t_name {
+        let word = text_at(p, p.i)
+        if t.kind == t_sym and len(word) > 0 and word[0] >= 'a' and word[0] <= 'z' {
+            fail diag.syntax(t.at, "`{word}` is a word of the language, so it cannot be a name")
+        }
+        fail expected(p, "a name")
+    }
+    let sym = names.intern(mut p.tree.names, p.tree.src[t.at.start..t.at.end])
+    p.i += 1
+    tree.name(at: t.at, sym: sym)
+}
+
+pub fn newlines(p: mut parser) { while p.toks[p.i].kind == t_newline { p.i += 1 } }
+
+// From `from` to the last token taken.
+pub fn since(p: parser, from: span) -> span
+    requires 0 <= p.i and p.i <= len(p.toks) and len(p.toks) > 0
+    ensures result.start == from.start and result.end >= from.end
+{
+    let last = p.toks[max(p.i - 1, 0)].at.end
+    span(line: from.line, col: from.col, start: from.start, end: max(last, from.end))
+}
+
+pub fn fits(p: parser) fails diag needs { alloc } { if p.deep + p.tall > diag.DEEP { fail diag.too_deep(at(p)) } }
+
+// Before reading something that is `more` levels further in than what it is read for. `leave` takes what this gives.
+pub fn enter(p: mut parser, more: i64) -> i64 fails diag needs { alloc } {
+    let before = p.tall
+    p.tall = 0
+    p.deep += more
+    try fits(p)
+    before
+}
+
+pub fn leave(p: mut parser, before: i64, more: i64) {
+    p.deep -= more
+    p.tall = max(before, p.tall + more)
+}
+
+// What was just read becomes a part of something that begins where it does, as `a` and then `a + b` in `a + b + c`.
+pub fn grown(p: mut parser) fails diag needs { alloc } {
+    p.tall += 1
+    try fits(p)
+}
+
+// Whether the line ends without the comma that it needs, because the next one is an arm of a `match` or a field.
+fn forgot_comma(p: mut parser) -> bool needs { alloc } {
+    var next = p.i
+    while next < len(p.toks) and p.toks[next].kind == t_newline { next += 1 }
+    if next == p.i or next == len(p.toks) { return false }
+    var forgot = p.toks[next].kind == t_name and ahead_is(p, next - p.i + 1, ":")
+    var k = next
+    while not forgot and k < len(p.toks) and p.toks[k].kind != t_newline {
+        forgot = ahead_is(p, k - p.i, "=>")
+        k += 1
+    }
+    if forgot {
+        push(mut p.slips, diag.syntax(p.toks[p.i - 1].at, "a `,` is missing at the end of this line"))
+        newlines(mut p)
+    }
+    forgot
+}
+
+// Comma-separated, up to `close`; a trailing comma is allowed.
+pub fn list[t](p: mut parser, close: str, one: fnptr(mut parser) -> t fails diag needs { alloc }) -> vec[t]
+    fails diag
+    needs { alloc }
+{
+    var out = vec.new[t]()
+    newlines(mut p)
+    while not is(p, close) {
+        push(mut out, try one(mut p))
+        if forgot_comma(mut p) { continue }
+        newlines(mut p)
+        if not opt(mut p, ",") { break }
+        newlines(mut p)
+    }
+    let end = try eat(mut p, close)
+    push(mut p.tree.lists, end)
+    out
+}
+
+// One or more, with `sep` between.
+pub fn chain[t](p: mut parser, sep: str, one: fnptr(mut parser) -> t fails diag needs { alloc }) -> vec[t]
+    fails diag
+    needs { alloc }
+{
+    var out = vec.new[t]()
+    push(mut out, try one(mut p))
+    while opt(mut p, sep) { push(mut out, try one(mut p)) }
+    out
+}
+
+pub fn path(p: mut parser) -> tree.path fails diag needs { alloc } {
+    let from = at(p)
+    var parts = vec.new[names.symbol]()
+    while true {
+        let n = try name(mut p)
+        push(mut parts, n.sym)
+        if not opt(mut p, ".") { break }
+    }
+    tree.path(at: since(p, from), parts: move parts)
+}
+
+// `any`, `par` and `box` are keywords that also name a bound, an effect and a type.
+pub fn path_or(p: mut parser, word: str) -> tree.path fails diag needs { alloc } {
+    let here = at(p)
+    if not opt(mut p, word) { return try path(mut p) }
+    var parts = vec.new[names.symbol]()
+    push(mut parts, names.intern(mut p.tree.names, word))
+    tree.path(at: here, parts: move parts)
+}
+
+pub fn mode(p: mut parser) -> tree.mode {
+    if opt(mut p, "mut") { tree.mode.m_mut } else if opt(mut p, "move") { tree.mode.m_move } else { tree.mode.m_read }
+}

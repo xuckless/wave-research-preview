@@ -3,15 +3,14 @@
 
     python3 tests/http/cores.py [WAY]    after `cargo build`. WAY is `shipped`, `thread` for the thread sanitizer, or `run`
 """
-import os, shutil, socket, subprocess, sys, tempfile, time
-from concurrent.futures import ThreadPoolExecutor
+import os, select, shutil, socket, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path += [os.path.dirname(HERE), os.path.join(os.path.dirname(os.path.dirname(HERE)), "tools")]
 import alarm, cache, par
 from net import LONGEST, crowd, dial, without_report
 
-CORES, SESSIONS, GRACE, WORK = 4, 40, 2, 0.4
+CORES, SESSIONS, GRACE = 4, 40, 8
 # A server hears one signal and ends. Where that disturbs the other threads, the sanitizer sees it in two of three, so there are more.
 ENDS = 5
 PROGRAM = os.path.join(HERE, "cores.wave")
@@ -56,28 +55,41 @@ class Client:
         self.socket.close()
 
 
-def works(pool, there):
-    start = time.monotonic()
-    assert list(pool.map(lambda c: c.told(b"/works"), there)) == [b"hello"] * len(there)
-    return time.monotonic() - start
+def running(pid):
+    """How many threads of the server the system has running, or ready to, at this moment."""
+    states = []
+    for task in os.listdir(f"/proc/{pid}/task"):
+        with open(f"/proc/{pid}/task/{task}/stat") as f:
+            states.append(f.read().rpartition(")")[2].split()[0])
+    return states.count("R")
 
 
-def finds_the_idle_core(port, _errors):
+def at_once(pid, there):
+    """The most threads that stay running for some looks in a row while each is asked for work that holds its core."""
+    for c in there:
+        c.asks(b"/holds")
+    seen, most = [0] * 5, 0
+    while not select.select([c.socket for c in there], [], [], 0.02)[0]:
+        seen = [*seen[1:], running(pid)]
+        most = max(most, min(seen))
+    assert [c.hears() for c in there] == [b"hello"] * len(there)
+    return most
+
+
+def finds_the_idle_core(pid, port, _errors):
     """One connection for each core, and all of them at work at once. Whoever comes for one that left gets its core."""
-    with ThreadPoolExecutor(CORES) as pool:
-        there = []
-        for left in [None, 0, 2, 1, 3, 3, 0]:
-            if left is not None:
-                there.pop(left).close()
-                time.sleep(0.1)
-            while len(there) < CORES:
-                there.append(Client(port))
-                assert there[-1].told(b"/") == b"hello"
-            # Two on one core take twice as long each time. Where others need the machine, one time says nothing.
-            took = min(works(pool, there) for _ in range(3))
-            assert took < 1.8 * WORK, f"after {left} left, {CORES} answers of {WORK} s each took {took:.2f} s, so two were on one core"
-        for c in there:
-            c.close()
+    there = []
+    for left in [None, 0, 2, 1, 3, 3, 0]:
+        if left is not None:
+            there.pop(left).close()
+            time.sleep(0.1)
+        while len(there) < CORES:
+            there.append(Client(port))
+            assert there[-1].told(b"/") == b"hello"
+        most = at_once(pid, there)
+        assert most >= CORES, f"after {left} left, only {most} threads ran for {CORES} answers, so two were on one core"
+    for c in there:
+        c.close()
 
 
 def ends_alone(port, errors):
@@ -128,22 +140,23 @@ def ends_in_order(port, process):
         start = time.monotonic()
         process.terminate()
         assert [c.hears() for c in busy] == [b"hello"] * len(busy)
-        assert time.monotonic() - start < GRACE, "an answer took all of the grace"
+        assert not select.select([c.socket for c in quiet], [], [], 0)[0], "an answer took all of the grace"
     assert [c.hears() for c in quiet] == [None] * len(quiet)
     took = time.monotonic() - start
-    assert GRACE - 0.2 < took < GRACE + 2, f"the silent ones left after {took:.1f} s"
-    assert process.wait(20) == 0 and process.stdout.read() == "over\n"
+    # Only too early can be told. What never comes ends at the time limit of a socket.
+    assert GRACE - 0.2 < took, f"the silent ones left after {took:.1f} s"
+    assert process.wait(60) == 0 and process.stdout.read() == "over\n"
 
 
 def serves(command, folder, parts):
-    """One server goes through the parts and is asked to end."""
+    """One server goes through the parts and is asked to end. The first part is given its number too."""
     with open(os.path.join(folder, "errors"), "w+") as errors:
         process = subprocess.Popen([*command, str(CORES)], stdout=subprocess.PIPE, stderr=errors, text=True, preexec_fn=alarm.after(LONGEST))
         try:
             port = int(process.stdout.readline().removeprefix("port "))
             hears = open(errors.name)
             for part in parts:
-                part(port, hears)
+                part(*([process.pid] if part is finds_the_idle_core else []), port, hears)
             ends_in_order(port, process)
             assert not (said := hears.read()), said
         finally:
@@ -159,7 +172,7 @@ def main():
     try:
         command = started(folder, way)
         # All items of `wave run` are on one thread.
-        several = way != "run" and os.cpu_count() >= CORES
+        several = way != "run" and os.cpu_count() >= CORES and sys.platform == "linux"
         serves(command, folder, [*([finds_the_idle_core] if several else []), ends_alone, counts_all_together])
         for _ in range(ENDS if way == "thread" else 0):
             serves(command, folder, [])

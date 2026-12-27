@@ -15,7 +15,7 @@ fn fs_error(e: &std::io::Error) -> Value {
         K::IsADirectory => (4, vec![]),
         K::DirectoryNotEmpty => (5, vec![]),
         K::InvalidData => (6, vec![]),
-        _ => (7, vec![whole(e.raw_os_error().unwrap_or(0).into())]),
+        _ => (7, vec![whole(os::number(e).unwrap_or(0).into())]),
     };
     Value::Variant("fs_err".into(), i, parts)
 }

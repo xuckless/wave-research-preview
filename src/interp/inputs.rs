@@ -80,7 +80,8 @@ impl Interp<'_> {
             "map" => {
                 let mut m = Map::default();
                 for _ in 0..rng.below(LONGEST) {
-                    let (k, v) = (self.input(&args[0], rng, depth + 1)?, self.input(&args[1], rng, depth + 1)?);
+                    // What cannot be made leaves the map shorter, as it does a list.
+                    let (Some(k), Some(v)) = (self.input(&args[0], rng, depth + 1), self.input(&args[1], rng, depth + 1)) else { break };
                     let key = format!("{k:?}");
                     if !m.index.contains_key(&key) {
                         m.index.insert(key, m.entries.len());
@@ -89,10 +90,17 @@ impl Interp<'_> {
                 }
                 Some(Value::Map(Box::new(m)))
             }
-            _ => (0..TRIES).find_map(|_| {
-                let v = self.shaped(ty, rng, depth)?;
-                self.unbroken(v, ty)
-            }),
+            _ => {
+                // Only an invariant is worth another try. What cannot be made at all, as a struct with an id in it, would be
+                // tried again at every level around it, `TRIES` to the power of the depth.
+                for _ in 0..TRIES {
+                    let v = self.shaped(ty, rng, depth)?;
+                    if let Some(v) = self.unbroken(v, ty) {
+                        return Some(v);
+                    }
+                }
+                None
+            }
         }
     }
 

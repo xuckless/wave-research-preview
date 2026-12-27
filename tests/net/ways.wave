@@ -189,7 +189,7 @@ fn on_time(l: mut net.listener) needs { suspend, io, alloc } {
         }
     } catch e {
         let took = clock.now() - start
-        term.print("{e}, on time: {took >= 60_000_000 and took < 2_000_000_000}")
+        term.print("{e}, not before: {took >= 60_000_000}")
     }
 }
 

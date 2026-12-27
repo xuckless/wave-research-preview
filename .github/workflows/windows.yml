@@ -1,0 +1,47 @@
+# Linux runs every test before a push. Here is only what Windows can do, and nothing that depends on time or speed.
+name: windows
+on:
+  push:
+    branches: [main, "win-*"]
+    paths-ignore: ["**.md", "experiments/**", "proofs/**"]
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: What works here
+        shell: bash
+        run: |
+          tests=(
+            later_examples_are_refused_as_later
+            errors_show_the_line_and_its_repair
+            one_mistake_gives_one_error
+            good_programs_are_accepted
+            bad_programs_are_rejected_with_their_code
+            a_module_is_checked_like_a_program
+            remarks_are_made_where_due
+            mechanical_fixes_cure_what_they_are_for
+            no_edit_drops_a_failure
+            edits_are_made_whole_or_not_at_all
+            offered_fixes_can_be_made_by_edit
+            a_change_that_does_not_help_is_not_shown
+            edits_reach_every_file
+            a_context_is_enough_for_an_edit
+            the_order_of_functions_says_nothing
+            every_code_has_a_bad_program
+            every_code_is_explained
+            every_module_is_explained
+            options_report_what_they_should
+            what_dbg_says_comes_in_order
+            programs_print_what_they_should
+            what_windows_does_not_have_is_refused_by_name
+          )
+          cargo test --test programs -- --exact "${tests[@]}" 2>&1 | tee said.txt
+          # A test that was renamed would else be left out in silence.
+          grep -q "ok. ${#tests[@]} passed" said.txt

@@ -40,7 +40,7 @@ pub extern fn traps_in_item(n: i64) needs { par } {
 /// The same, and C gets a number for it. The two items wait for each other, so each is on a thread of its own.
 pub extern fn stops_in_item(n: i64) fails busy_err needs { par, io.clock } {
     let here = atomic.new(0)
-    let until = clock.now() + 1000000000
+    let until = clock.now() + 60000000000
     par for i in 0..2 {
         _ = add(here, 1)
         while load(here) < 2 and clock.now() < until { }

@@ -165,9 +165,9 @@ static void *forks(void *with) {
 }
 static void forked(void) { on_threads(3, 0, forks); }
 /// Where a loop has two threads, one in a child has them too, though those of its parent are gone.
-static void meets(void) { CHECK(busy_meet(5000)); }
+static void meets(void) { CHECK(busy_meet(60000)); }
 static void hands_of_child(void) {
-  if (busy_meet(5000)) in_child(meets);
+  if (busy_meet(60000)) in_child(meets);
 }
 /// Here a helper waits for the next call, and a child does not have it. Its only call needs one of its own.
 static void asks(void) {

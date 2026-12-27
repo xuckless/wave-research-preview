@@ -1,0 +1,649 @@
+// Tokens and tree in one plain form, which the Rust compiler prints as well (`wave dump`), so that the two can be compared
+// line by line. A line is a label, the place if the part has one, and what else it says. Parts stand two blanks further in.
+import diag
+import literal
+import math
+import names
+import span
+import token
+import tree
+import wide
+
+// Whether places are printed. Without them, two texts that differ only in layout print alike.
+pub type places = copy enum { places_shown, places_hidden } derives eq
+
+pub type printer = struct { pub out: string, depth: i64, places: places }
+
+pub fn new(places: places) -> printer { printer(out: "", depth: 0, places: places) }
+
+fn placed(at: span) -> string needs { alloc } { "{at.line}:{at.col} {at.start}..{at.end}" }
+
+fn line(w: mut printer, label: str, rest: str) needs { alloc } {
+    for i in 0..w.depth { append(mut w.out, "  ") }
+    append(mut w.out, label)
+    if len(rest) > 0 {
+        append(mut w.out, " ")
+        append(mut w.out, rest)
+    }
+    append(mut w.out, "\n")
+}
+
+// A line for a part with a place. What follows up to `close` is in it.
+fn open(w: mut printer, label: str, at: span, detail: str) needs { alloc } {
+    let shown = w.places == places_shown
+    let gap = if shown and len(detail) > 0 { " " } else { "" }
+    let place = if shown { placed(at) } else { "" }
+    line(mut w, label, "{place}{gap}{detail}")
+    w.depth += 1
+}
+
+// The same for what has no place of its own.
+fn group(w: mut printer, label: str, detail: str) needs { alloc } {
+    line(mut w, label, detail)
+    w.depth += 1
+}
+
+fn close(w: mut printer) { w.depth -= 1 }
+
+fn escaped(s: str) -> string needs { alloc } { replace_all(replace_all(replace_all(s, "\\", "\\\\"), "\n", "\\n"), "\r", "\\r") }
+
+pub fn tokens(w: mut printer, src: str, toks: slice[token]) needs { alloc } {
+    for t in toks {
+        let detail = match t.kind {
+            t_name => "name",
+            t_sym => "sym",
+            t_int => "int {wide.decimal(literal.whole(text(t, src)) else { wide.zero() })}",
+            t_float => "float {float_bits(text(t, src))}",
+            t_str => "str",
+            t_raw => "raw",
+            t_char => "char {char_code(src, t.at)}",
+            t_newline => "newline",
+            t_end => "end",
+        }
+        open(mut w, "tok", t.at, detail)
+        close(mut w)
+    }
+}
+
+fn float_bits(written: str) -> u64 {
+    match parse_f64(written) {
+        some(x) => math.bits(x),
+        none => 0x7ff0_0000_0000_0000,
+    }
+}
+
+fn char_code(src: str, at: span) -> u32 needs { alloc } {
+    var i = 1
+    literal.character(src[at.start..at.end - 1], mut i, at) catch _ { 0 }
+}
+
+// A line that says what follows.
+pub fn mark(w: mut printer, word: str) needs { alloc } { line(mut w, word, "") }
+
+pub fn mistake(w: mut printer, d: diag) needs { alloc } {
+    let place = placed(d.at)
+    line(mut w, "error", "{d.code} {place}")
+}
+
+// ---- the tree
+
+pub fn file(w: mut printer, t: tree) needs { alloc } {
+    for at in t.lists {
+        if w.places == places_shown {
+            open(mut w, "list", at, "")
+            close(mut w)
+        }
+    }
+    for p in t.imports { path(mut w, t, "import", p) }
+    for i in t.items { item(mut w, t, i) }
+}
+
+fn name(w: mut printer, t: tree, label: str, n: tree.name) needs { alloc } {
+    open(mut w, label, n.at, names.shown(t.names, n.sym))
+    close(mut w)
+}
+
+fn path(w: mut printer, t: tree, label: str, p: tree.path) needs { alloc } {
+    open(mut w, label, p.at, tree.path_text(t, p))
+    close(mut w)
+}
+
+fn mode_word(m: tree.mode) -> string {
+    match m {
+        m_read => "read",
+        m_mut => "mut",
+        m_move => "move",
+    }
+}
+
+fn item(w: mut printer, t: tree, i: tree.item) needs { alloc } {
+    open(mut w, "item", i.at, "public={i.public}")
+    match i.kind {
+        i_type(d) => type_def(mut w, t, d),
+        i_const(called, ty, value) => {
+            name(mut w, t, "const", called)
+            type_of(mut w, t, ty)
+            expr(mut w, t, value)
+        },
+        i_interface(called, heads) => {
+            name(mut w, t, "interface", called)
+            for h in heads { head(mut w, t, h) }
+        },
+        i_impl(given, of, target, fns) => {
+            group(mut w, "impl", "")
+            generics(mut w, t, given)
+            path(mut w, t, "path", of)
+            type_of(mut w, t, target)
+            for f in fns { fn_def(mut w, t, f) }
+            close(mut w)
+        },
+        i_fn(f) => fn_def(mut w, t, f),
+        i_extern(language, f) => {
+            name(mut w, t, "extern", language)
+            fn_def(mut w, t, f)
+        },
+        i_test(title, body) => {
+            group(mut w, "test", escaped(title))
+            block(mut w, t, body)
+            close(mut w)
+        },
+    }
+    close(mut w)
+}
+
+fn generics(w: mut printer, t: tree, given: slice[tree.generic]) needs { alloc } {
+    for g in given {
+        name(mut w, t, "generic", g.name)
+        for b in g.bounds { path(mut w, t, "bound", b) }
+    }
+}
+
+fn kind_word(k: tree.data_kind) -> string {
+    match k {
+        d_plain => "plain",
+        d_copy => "copy",
+        d_linear => "linear",
+        d_extern => "extern",
+        d_linear_extern => "linear_extern",
+    }
+}
+
+fn type_def(w: mut printer, t: tree, d: tree.type_def) needs { alloc } {
+    group(mut w, "type", kind_word(d.kind))
+    name(mut w, t, "name", d.name)
+    generics(mut w, t, d.generics)
+    match d.shape {
+        sh_struct(fields) => {
+            group(mut w, "struct", "")
+            for f in fields {
+                group(mut w, "field", "public={f.public}")
+                name(mut w, t, "name", f.name)
+                type_of(mut w, t, f.ty)
+                close(mut w)
+            }
+            close(mut w)
+        },
+        sh_enum(variants) => {
+            group(mut w, "enum", "")
+            for v in variants {
+                name(mut w, t, "variant", v.name)
+                for c in v.carried { type_of(mut w, t, c) }
+            }
+            close(mut w)
+        },
+        sh_id => line(mut w, "id", ""),
+    }
+    for n in d.derived { name(mut w, t, "derives", n) }
+    for e in d.invariants {
+        group(mut w, "invariant", "")
+        expr(mut w, t, e)
+        close(mut w)
+    }
+    close(mut w)
+}
+
+fn type_of(w: mut printer, t: tree, id: tree.type_id) needs { alloc } {
+    let ty = t.types[id]
+    match ty.kind {
+        t_path(parts, args) => {
+            var called = ""
+            for i, s in parts {
+                if i > 0 { append(mut called, ".") }
+                append(mut called, names.shown(t.names, s))
+            }
+            open(mut w, "ty", ty.at, "path {called}")
+            for a in args { type_of(mut w, t, a) }
+        },
+        t_int(n) => open(mut w, "ty", ty.at, "int {wide.decimal(n)}"),
+        t_fn(f) => {
+            open(mut w, "ty", ty.at, "fn pointer={f.pointer} mode={mode_word(f.mode)}")
+            for p in f.params {
+                group(mut w, "mtype", mode_word(p.mode))
+                type_of(mut w, t, p.ty)
+                close(mut w)
+            }
+            if f.ret is some(r) {
+                group(mut w, "ret", "")
+                type_of(mut w, t, r)
+                close(mut w)
+            }
+            for p in f.failing { path(mut w, t, "fails", p) }
+            if f.needed is some(needed) {
+                // Without places a function type says the same with `needs {}` and without.
+                if w.places == places_shown or len(needed) > 0 {
+                    group(mut w, "needs", "")
+                    effects(mut w, t, needed)
+                    close(mut w)
+                }
+            }
+        },
+    }
+    close(mut w)
+}
+
+fn effects(w: mut printer, t: tree, needed: slice[tree.effect]) needs { alloc } {
+    for e in needed {
+        group(mut w, "effect", "wait={e.wait}")
+        path(mut w, t, "path", e.path)
+        close(mut w)
+    }
+}
+
+fn head(w: mut printer, t: tree, h: tree.head) needs { alloc } {
+    group(mut w, "head", "")
+    name(mut w, t, "name", h.name)
+    generics(mut w, t, h.generics)
+    for p in h.params { param(mut w, t, p) }
+    match h.ret {
+        some(r) => {
+            open(mut w, "ret", r.at, "mutable={r.mutable} optional={r.optional}")
+            type_of(mut w, t, r.ty)
+            close(mut w)
+            for n in r.from { name(mut w, t, "from", n) }
+        },
+        none => { },
+    }
+    for p in h.failing { path(mut w, t, "fails", p) }
+    effects(mut w, t, h.needed)
+    open(mut w, "needs_at", h.needs_at, "")
+    close(mut w)
+    close(mut w)
+}
+
+fn param(w: mut printer, t: tree, p: tree.param) needs { alloc } {
+    group(mut w, "param", mode_word(p.mode))
+    name(mut w, t, "name", p.name)
+    type_of(mut w, t, p.ty)
+    close(mut w)
+}
+
+fn kind_of(k: tree.fn_kind) -> string {
+    match k {
+        fn_plain => "plain",
+        fn_access => "access",
+        fn_iter => "iter",
+        fn_interrupt => "interrupt",
+        fn_extern => "extern",
+        fn_callback => "callback",
+        fn_handler => "handler",
+        fn_c => "c",
+    }
+}
+
+fn fn_def(w: mut printer, t: tree, f: tree.fn_def) needs { alloc } {
+    open(mut w, "fndef", f.at, kind_of(f.kind))
+    head(mut w, t, f.head)
+    for c in f.clauses { clause(mut w, t, c) }
+    if f.fallback is some(e) {
+        group(mut w, "fallback", "")
+        expr(mut w, t, e)
+        close(mut w)
+    }
+    block(mut w, t, f.body)
+    close(mut w)
+}
+
+fn clause(w: mut printer, t: tree, c: tree.clause) needs { alloc } {
+    let word = match c.kind {
+        c_requires(_) => "requires",
+        c_ensures(_) => "ensures",
+        c_example(_) => "example",
+        c_traps(_) => "traps",
+        c_changes(_) => "changes",
+    }
+    open(mut w, "clause", c.at, "audit={c.audited} {word}")
+    match c.kind {
+        c_requires(e) | c_ensures(e) | c_example(e) | c_traps(e) => expr(mut w, t, e),
+        c_changes(paths) => { for p in paths { path(mut w, t, "path", p) } },
+    }
+    close(mut w)
+}
+
+fn block(w: mut printer, t: tree, id: tree.block_id) needs { alloc } {
+    let b = t.blocks[id]
+    let end = if w.places == places_shown { "end={placed(b.end)}" } else { "" }
+    open(mut w, "block", b.at, end)
+    for s in b.stmts { stmt(mut w, t, s) }
+    close(mut w)
+}
+
+fn across_word(a: tree.across) -> string {
+    match a {
+        a_turn => "turn",
+        a_await => "await",
+        a_par => "par",
+        a_await_par => "await_par",
+    }
+}
+
+fn bin_word(op: tree.bin_op) -> string {
+    match op {
+        op_or => "or",
+        op_and => "and",
+        op_eq => "==",
+        op_ne => "!=",
+        op_lt => "<",
+        op_le => "<=",
+        op_gt => ">",
+        op_ge => ">=",
+        op_range => "..",
+        op_add => "+",
+        op_sub => "-",
+        op_add_wrap => "+%",
+        op_sub_wrap => "-%",
+        op_bit_or => "|",
+        op_bit_xor => "^",
+        op_mul => "*",
+        op_div => "/",
+        op_rem => "%",
+        op_mul_wrap => "*%",
+        op_bit_and => "&",
+        op_shl => "<<",
+        op_shr => ">>",
+    }
+}
+
+fn un_word(op: tree.un_op) -> string {
+    match op {
+        u_neg => "neg",
+        u_not => "not",
+        u_bit_not => "bitnot",
+        u_try => "try",
+        u_await => "await",
+        u_box => "box",
+        u_copy => "copy",
+        u_move => "move",
+        u_catch => "catch",
+    }
+}
+
+fn stmt_word(t: tree, k: tree.stmt_kind) -> string needs { alloc } {
+    match k {
+        s_let(mutable, _, _, _) => "let mutable={mutable}",
+        s_destructure(mutable, _, _, _) => "destructure mutable={mutable}",
+        s_assign(op, _, _) => match op {
+            some(o) => "assign op={bin_word(o)}",
+            none => "assign op=none",
+        },
+        s_defer(on_error, _) => "defer on_error={on_error}",
+        s_return(_) => "return",
+        s_break => "break",
+        s_continue => "continue",
+        s_fail(_) => "fail",
+        s_yield(mutable, _) => "yield mutable={mutable}",
+        s_assert(_) => "assert",
+        s_for(across, _, _, _) => "for across={across_word(across)}",
+        s_while(_, _) => "while",
+        s_mut_ref(_) => "mutref",
+        s_expr(_) => "expr",
+    }
+}
+
+fn stmt(w: mut printer, t: tree, id: tree.stmt_id) needs { alloc } {
+    let s = t.stmts[id]
+    open(mut w, "stmt", s.at, stmt_word(t, s.kind))
+    match s.kind {
+        s_let(_, called, ty, value) => {
+            name(mut w, t, "name", called)
+            if ty is some(written) { type_of(mut w, t, written) }
+            expr(mut w, t, value)
+        },
+        s_destructure(_, of, taken, value) => {
+            name(mut w, t, "name", of)
+            for n in taken { name(mut w, t, "takes", n) }
+            expr(mut w, t, value)
+        },
+        s_assign(_, place, value) => {
+            expr(mut w, t, place)
+            expr(mut w, t, value)
+        },
+        s_defer(_, inner) => stmt(mut w, t, inner),
+        s_return(value) => if value is some(e) { expr(mut w, t, e) },
+        s_break | s_continue => { },
+        s_fail(e) | s_assert(e) | s_mut_ref(e) | s_expr(e) => expr(mut w, t, e),
+        s_yield(_, e) => expr(mut w, t, e),
+        s_for(_, binds, seq, body) => {
+            binds_of(mut w, t, binds)
+            expr(mut w, t, seq)
+            block(mut w, t, body)
+        },
+        s_while(cond, body) => {
+            expr(mut w, t, cond)
+            block(mut w, t, body)
+        },
+    }
+    close(mut w)
+}
+
+fn binds_of(w: mut printer, t: tree, binds: slice[tree.bind]) needs { alloc } {
+    for b in binds {
+        group(mut w, "bind", "mutable={b.mutable}")
+        name(mut w, t, "name", b.name)
+        close(mut w)
+    }
+}
+
+fn expr_word(t: tree, k: tree.expr_kind) -> string needs { alloc } {
+    match k {
+        e_int(n) => "int {wide.decimal(n)}",
+        e_float(bits) => "float {bits}",
+        e_char(c) => "char {c}",
+        e_bool(b) => "bool {b}",
+        e_str(_) => "str",
+        e_hole => "hole",
+        e_name(s) => "name {names.shown(t.names, s)}",
+        e_field(_, _) => "field",
+        e_index(_, _) => "index",
+        e_call(_, _) => "call",
+        e_unary(op, _) => "unary {un_word(op)}",
+        e_binary(op, _, _) => "binary {bin_word(op)}",
+        e_between(_, first, _, second, _) => "between {bin_word(first)} {bin_word(second)}",
+        e_catch(_, _, _) => "catch",
+        e_else(_, _) => "else",
+        e_block(_) => "block",
+        e_if(_, _, _) => "if",
+        e_with(_, _, _, _) => "with",
+        e_match(mode, _, _) => "match {mode_word(mode)}",
+        e_closure(_, _, _) => "closure",
+        e_array(_) => "array",
+        e_quant(every, _, _, _) => "quant all={every}",
+        e_nursery(_, size, _, _) => match size {
+            some(n) => "nursery size={wide.decimal(n)}",
+            none => "nursery size=none",
+        },
+    }
+}
+
+fn expr(w: mut printer, t: tree, id: tree.expr_id) needs { alloc } {
+    let e = t.exprs[id]
+    open(mut w, "expr", e.at, expr_word(t, e.kind))
+    match e.kind {
+        e_int(_) | e_float(_) | e_char(_) | e_bool(_) | e_hole | e_name(_) => { },
+        e_str(parts) => {
+            for p in parts {
+                match p {
+                    p_text(text) => line(mut w, "text", escaped(text)),
+                    p_value(v) => expr(mut w, t, v),
+                }
+            }
+        },
+        e_field(base, called) => {
+            expr(mut w, t, base)
+            name(mut w, t, "name", called)
+        },
+        e_index(base, brackets) => {
+            expr(mut w, t, base)
+            for b in brackets {
+                match b {
+                    b_expr(v) => {
+                        group(mut w, "at", "")
+                        expr(mut w, t, v)
+                        close(mut w)
+                    },
+                    b_type(ty) => {
+                        group(mut w, "type", "")
+                        type_of(mut w, t, ty)
+                        close(mut w)
+                    },
+                    b_from(v) => {
+                        group(mut w, "from", "")
+                        expr(mut w, t, v)
+                        close(mut w)
+                    },
+                }
+            }
+        },
+        e_call(callee, args) => {
+            expr(mut w, t, callee)
+            for a in args {
+                group(mut w, "arg", "mutable={a.mutable}")
+                if a.label is some(label) { name(mut w, t, "label", label) }
+                expr(mut w, t, a.value)
+                close(mut w)
+            }
+        },
+        e_unary(_, v) => expr(mut w, t, v),
+        e_binary(_, a, b) => {
+            expr(mut w, t, a)
+            expr(mut w, t, b)
+        },
+        e_between(a, _, b, _, c) => {
+            expr(mut w, t, a)
+            expr(mut w, t, b)
+            expr(mut w, t, c)
+        },
+        e_catch(v, called, body) => {
+            expr(mut w, t, v)
+            name(mut w, t, "name", called)
+            block(mut w, t, body)
+        },
+        e_else(v, body) => {
+            expr(mut w, t, v)
+            block(mut w, t, body)
+        },
+        e_block(body) => block(mut w, t, body),
+        e_if(cond, then, other) => {
+            expr(mut w, t, cond)
+            block(mut w, t, then)
+            if other is some(v) { expr(mut w, t, v) }
+        },
+        e_with(binds, value, body, other) => {
+            binds_of(mut w, t, binds)
+            expr(mut w, t, value)
+            block(mut w, t, body)
+            if other is some(b) { block(mut w, t, b) }
+        },
+        e_match(_, value, arms) => {
+            expr(mut w, t, value)
+            for a in arms {
+                group(mut w, "arm", "")
+                for p in a.patterns { pattern(mut w, t, p) }
+                stmt(mut w, t, a.body)
+                close(mut w)
+            }
+        },
+        e_closure(captures, params, body) => {
+            for c in captures {
+                group(mut w, "capture", mode_word(c.mode))
+                name(mut w, t, "name", c.name)
+                close(mut w)
+            }
+            for p in params { param(mut w, t, p) }
+            block(mut w, t, body)
+        },
+        e_array(values) => { for v in values { expr(mut w, t, v) } },
+        e_quant(_, called, range, body) => {
+            name(mut w, t, "name", called)
+            expr(mut w, t, range)
+            expr(mut w, t, body)
+        },
+        e_nursery(called, _, limit, body) => {
+            name(mut w, t, "name", called)
+            if limit is some(v) { expr(mut w, t, v) }
+            block(mut w, t, body)
+        },
+    }
+    close(mut w)
+}
+
+fn pattern(w: mut printer, t: tree, id: tree.pattern_id) needs { alloc } {
+    let p = t.patterns[id]
+    let word = match p.kind {
+        p_any => "any",
+        p_int(negative, n) => {
+            let sign = if negative and not wide.is_zero(n) { "-" } else { "" }
+            "int {sign}{wide.decimal(n)}"
+        },
+        p_float => "float",
+        p_bool(b) => "bool {b}",
+        p_string(s) => "string {escaped(s)}",
+        p_name(s) => "name {names.shown(t.names, s)}",
+        p_variant(of, _) => "variant {tree.path_text(t, of)}",
+    }
+    open(mut w, "pattern", p.at, word)
+    if p.kind is p_variant(of, inner) {
+        path(mut w, t, "path", of)
+        for i in inner { pattern(mut w, t, i) }
+    }
+    close(mut w)
+}
+
+// ---- places
+
+// Whether the place of every part of the tree lies in that of the part around it, and in the file. It is read off the printed
+// tree, which has every part, so that no second walk can forget one.
+pub fn nested(t: tree) -> bool needs { alloc } {
+    var w = new(places_shown)
+    file(mut w, t)
+    // The places that are around the line at hand, and how far in each of them stands.
+    var around = vec.new[span]()
+    var depths = vec.new[i64]()
+    for written in lines(w.out) {
+        var indent = 0
+        while indent < len(written) and written[indent] == ' ' { indent += 1 }
+        while len(depths) > 0 and depths[len(depths) - 1] >= indent {
+            _ = pop(mut depths)
+            _ = pop(mut around)
+        }
+        if place_of(written[indent..]) is some(at) {
+            let outer = if len(around) > 0 { around[len(around) - 1] } else { span.whole(t.src) }
+            if not holds(outer, at) or at.start > at.end { return false }
+            push(mut around, at)
+            push(mut depths, indent)
+        }
+    }
+    true
+}
+
+// The place in a printed line: what stands behind the label, if it is `line:col start..end`.
+fn place_of(written: str) -> option[span] {
+    let label = find(written, " ") else { return none }
+    let rest = written[label + 1..]
+    let gap = find(rest, " ") else { return none }
+    let behind = rest[gap + 1..]
+    let range = behind[..(find(behind, " ") else { len(behind) })]
+    let dots = find(range, "..") else { return none }
+    let start = parse_i64(range[..dots]) else { return none }
+    let end = parse_i64(range[dots + 2..]) else { return none }
+    some(span(line: 1, col: 1, start: start, end: end))
+}

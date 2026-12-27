@@ -1,0 +1,155 @@
+// The tokens as the formatter sees them: each with the comments and line ends in front of it, and what is settled about
+// them before any line is written.
+import set
+import span
+import token
+import tree
+import utf8
+
+pub type comment = copy struct { pub start: i64, pub end: i64, pub newlines: i64 }
+
+pub type piece = struct {
+    pub tok: token,
+    // The parser sees a new statement, item or member here.
+    pub starts: bool,
+    pub comments: vec[comment],
+    pub newlines: i64,
+}
+
+pub fn text_of(p: piece, src: str) -> str from src { src[p.tok.at.start..p.tok.at.end] }
+
+pub fn is_any(p: piece, src: str, words: slice[string]) -> bool { is_one_of(p.tok, src, words) }
+
+// The next token behind `i` that is no end of a line.
+fn next_word(toks: slice[token], i: i64) -> option[token] {
+    var k = i + 1
+    while k < len(toks) {
+        if toks[k].kind != t_newline { return some(toks[k]) }
+        k += 1
+    }
+    none
+}
+
+// Where each comma-separated list closes.
+pub fn closers(lists: slice[span]) -> set[i64] needs { alloc } {
+    var out = set.new[i64]()
+    for at in lists { _ = add(mut out, at.start) }
+    out
+}
+
+// The tokens with what stands between them. A comma behind the last thing in a list is left out: its layout says whether
+// it has one.
+pub fn pieces(src: str, toks: slice[token], closing: set[i64]) -> vec[piece] needs { alloc } {
+    var out = vec.new[piece]()
+    var done = 0
+    var starts = true
+    for i, t in toks {
+        if t.kind == t_newline {
+            starts = true
+            continue
+        }
+        if t.kind == t_sym and text(t, src) == "," {
+            if next_word(toks, i) is some(n) {
+                if contains(closing, n.at.start) { continue }
+            }
+        }
+        var comments = vec.new[comment]()
+        var newlines = 0
+        var from = done
+        while from < t.at.start {
+            let gap = src[from..t.at.start]
+            let width = find(gap, "\n") else { -1 }
+            let line = gap[..if width < 0 { len(gap) } else { width }]
+            if find(line, "//") is some(at) {
+                let written = unspaced(line[at..])
+                push(mut comments, comment(start: from + at, end: from + at + written, newlines: newlines))
+                newlines = 0
+            }
+            if width < 0 { break }
+            newlines += 1
+            from += width + 1
+        }
+        push(mut out, piece(tok: t, starts: starts, comments: move comments, newlines: newlines))
+        starts = false
+        done = t.at.end
+    }
+    out
+}
+
+fn is_blank(c: u32) -> bool {
+    c >= 9 and c <= 13 or c == 32 or c == 0x85 or c == 0xa0 or c == 0x1680 or c >= 0x2000 and c <= 0x200a or c == 0x2028
+        or c == 0x2029 or c == 0x202f or c == 0x205f or c == 0x3000
+}
+
+// How long `s` is without the blanks at its end.
+fn unspaced(s: str) -> i64 {
+    var at = 0
+    var end = 0
+    for c in utf8.chars(s) {
+        at += utf8.length_of(c)
+        if not is_blank(c) { end = at }
+    }
+    end
+}
+
+// Where the body of each function opens.
+pub fn bodies(t: tree) -> set[i64] needs { alloc } {
+    var out = set.new[i64]()
+    for item in t.items {
+        match item.kind {
+            i_fn(f) => { _ = add(mut out, t.blocks[f.body].at.start) },
+            i_impl(_, _, _, fns) => { for f in fns { _ = add(mut out, t.blocks[f.body].at.start) } },
+            i_type(_) | i_const(_, _, _) | i_interface(_, _) | i_extern(_, _) | i_test(_, _) => { },
+        }
+    }
+    out
+}
+
+// Where the type ends of each function that is passed in and limited to nothing, though the clause names it. Without its
+// `needs {}` it might need what it likes, so there the words stay.
+pub fn limits(t: tree) -> set[i64] needs { alloc } {
+    var out = set.new[i64]()
+    for item in t.items {
+        match item.kind {
+            i_fn(f) | i_extern(_, f) => limited(t, f.head, mut out),
+            i_impl(_, _, _, fns) => { for f in fns { limited(t, f.head, mut out) } },
+            i_interface(_, heads) => { for h in heads { limited(t, h, mut out) } },
+            i_type(_) | i_const(_, _, _) | i_test(_, _) => { },
+        }
+    }
+    out
+}
+
+fn limited(t: tree, h: tree.head, out: mut set[i64]) needs { alloc } {
+    for p in h.params {
+        for e in h.needed {
+            // A name has no dot, so only a path of one part can be it.
+            if len(e.path.parts) == 1 and e.path.parts[0] == p.name.sym { _ = add(mut out, t.types[p.ty].at.end) }
+        }
+    }
+}
+
+// Leaves out each `needs {}`, which says what saying nothing says. It stays where another `needs` or a `fails` follows,
+// which would else be read as that of the function type in front of it. So the last one is looked at first.
+pub fn drop_unsaid(items: mut vec[piece], src: str, limited: set[i64]) needs { alloc } {
+    var i = len(items) - 4
+    while i >= 0 {
+        if says(items, src, i, "needs") and says(items, src, i + 1, "\{") and says(items, src, i + 2, "}")
+            and not says(items, src, i + 3, "needs") and not says(items, src, i + 3, "fails")
+            and not contains(limited, items[i + 2].tok.at.start + 1) {
+                // What stood around the words stays in front of what follows. The last piece is the end of the file.
+                var comments = vec.new[comment]()
+                for _ in 0..3 {
+                    let gone = remove_at(mut items, i)
+                    append(mut comments, gone.comments)
+                }
+                append(mut comments, items[i].comments)
+                items[i].comments = move comments
+            }
+        i -= 1
+    }
+}
+
+fn says(items: slice[piece], src: str, i: i64, word: str) -> bool {
+    i < len(items) and items[i].tok.kind == t_sym and text_of(items[i], src) == word
+}

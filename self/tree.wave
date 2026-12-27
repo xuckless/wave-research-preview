@@ -1,0 +1,295 @@
+// The tree of one file. It covers the whole grammar. A part that holds further parts of its kind is named by an id into
+// a store, and every place lies in the file that the tree keeps.
+import names
+import span
+import wide
+
+pub type expr_id = id
+pub type type_id = id
+pub type stmt_id = id
+pub type pattern_id = id
+pub type block_id = id
+
+pub type tree = struct {
+    pub src: string,
+    pub names: names,
+    pub exprs: store[expr_id, expr],
+    pub types: store[type_id, ty],
+    pub stmts: store[stmt_id, stmt],
+    pub patterns: store[pattern_id, pattern],
+    pub blocks: store[block_id, block],
+    // Where each comma-separated list closes. The formatter ends such a list with a comma if it covers several lines.
+    pub lists: vec[span],
+    pub imports: vec[path],
+    pub items: vec[item],
+}
+
+pub fn new(src: move string) -> tree needs { alloc } {
+    tree(
+        src: move src, names: names.new(), exprs: store.new(), types: store.new(), stmts: store.new(), patterns: store.new(),
+        blocks: store.new(), lists: [], imports: [], items: [],
+    )
+}
+
+pub type name = copy struct { pub at: span, pub sym: names.symbol }
+
+pub type path = struct { pub at: span, pub parts: vec[names.symbol] }
+
+pub fn path_text(t: tree, p: path) -> string needs { alloc } {
+    var out = ""
+    for i, s in p.parts {
+        if i > 0 { append(mut out, ".") }
+        append(mut out, shown(t.names, s))
+    }
+    out
+}
+
+// How a value is passed or bound. `m_read` is the default and is never written.
+pub type mode = copy enum { m_read, m_mut, m_move } derives eq
+
+pub type ty = struct { pub at: span, pub kind: type_kind }
+
+pub type type_kind = enum {
+    t_path(vec[names.symbol], vec[type_id]),
+    t_int(wide),
+    t_fn(fn_type),
+}
+
+// One entry of `needs`. `await f` allows for `f` to pause.
+pub type effect = struct { pub wait: bool, pub path: path }
+
+pub type mode_type = struct { pub mode: mode, pub ty: type_id }
+
+pub type fn_type = struct {
+    // `fnptr`, or `fn` with the mode it is called by.
+    pub pointer: bool,
+    pub mode: mode,
+    pub params: vec[mode_type],
+    pub ret: option[type_id],
+    pub failing: vec[path],
+    pub needed: option[vec[effect]],
+}
+
+pub type item = struct { pub at: span, pub public: bool, pub kind: item_kind }
+
+pub type item_kind = enum {
+    i_type(type_def),
+    i_const(name, type_id, expr_id),
+    i_interface(name, vec[head]),
+    // Generics, the interface, the type it is for, and the functions.
+    i_impl(vec[generic], path, type_id, vec[fn_def]),
+    i_fn(fn_def),
+    // The language in quotes, and a function whose body is empty here.
+    i_extern(name, fn_def),
+    i_test(string, block_id),
+}
+
+pub type generic = struct { pub name: name, pub bounds: vec[path] }
+
+pub type data_kind = copy enum {
+    d_plain,
+    d_copy,
+    d_linear,
+    // Laid out as in C. Of a `linear` one only C knows what is in it.
+    d_extern,
+    d_linear_extern,
+}
+
+pub type type_def = struct {
+    pub name: name,
+    pub generics: vec[generic],
+    pub kind: data_kind,
+    pub shape: shape,
+    pub derived: vec[name],
+    pub invariants: vec[expr_id],
+}
+
+pub type field = struct { pub public: bool, pub name: name, pub ty: type_id }
+
+pub type variant = struct { pub name: name, pub carried: vec[type_id] }
+
+pub type shape = enum { sh_struct(vec[field]), sh_enum(vec[variant]), sh_id }
+
+pub type fn_kind = copy enum {
+    fn_plain,
+    fn_access,
+    fn_iter,
+    fn_interrupt,
+    // `pub extern fn`: what a library shows to C.
+    fn_extern,
+    // `extern fn` without `pub`: C calls it while a call into C lasts.
+    fn_callback,
+    // The same with an `else`: C keeps it.
+    fn_handler,
+    // Declared by `extern "c"`: its body is elsewhere.
+    fn_c,
+} derives eq
+
+pub type fn_def = struct {
+    // Without `pub`, and without what kind of function it is.
+    pub at: span,
+    pub kind: fn_kind,
+    pub head: head,
+    pub clauses: vec[clause],
+    pub fallback: option[expr_id],
+    pub body: block_id,
+}
+
+pub type head = struct {
+    pub name: name,
+    pub generics: vec[generic],
+    pub params: vec[param],
+    pub ret: option[ret],
+    pub failing: vec[path],
+    pub needed: vec[effect],
+    // The `needs` clause, or where the signature ends if it says none.
+    pub needs_at: span,
+}
+
+pub type param = struct { pub name: name, pub mode: mode, pub ty: type_id }
+
+pub type ret = struct {
+    // Up to where `from` stands or would stand.
+    pub at: span,
+    pub mutable: bool,
+    pub ty: type_id,
+    // `t?`: may return nothing.
+    pub optional: bool,
+    pub from: vec[name],
+}
+
+pub type clause = struct { pub at: span, pub audited: bool, pub kind: clause_kind }
+
+pub type clause_kind = enum {
+    c_requires(expr_id),
+    c_ensures(expr_id),
+    c_example(expr_id),
+    c_traps(expr_id),
+    c_changes(vec[path]),
+}
+
+pub type block = struct {
+    pub at: span,
+    // The closing brace, where the value leaves and owned locals end.
+    pub end: span,
+    pub stmts: vec[stmt_id],
+}
+
+pub type stmt = struct { pub at: span, pub kind: stmt_kind }
+
+// How a `for` runs its items: in turn, as they come from a channel, on every core, or on every core where each may wait.
+pub type across = copy enum { a_turn, a_await, a_par, a_await_par } derives eq
+
+pub type bind = struct { pub mutable: bool, pub name: name }
+
+pub type stmt_kind = enum {
+    // Mutable, the name, its type, and the value.
+    s_let(bool, name, option[type_id], expr_id),
+    s_destructure(bool, name, vec[name], expr_id),
+    // With what is done to what is there, the place, and the value.
+    s_assign(option[bin_op], expr_id, expr_id),
+    // `errdefer` where it is true.
+    s_defer(bool, stmt_id),
+    s_return(option[expr_id]),
+    s_break,
+    s_continue,
+    s_fail(expr_id),
+    s_yield(bool, expr_id),
+    s_assert(expr_id),
+    s_for(across, vec[bind], expr_id, block_id),
+    s_while(expr_id, block_id),
+    s_mut_ref(expr_id),
+    s_expr(expr_id),
+}
+
+pub type expr = struct { pub at: span, pub kind: expr_kind }
+
+pub type expr_kind = enum {
+    e_int(wide),
+    // The bits of an `f64`.
+    e_float(u64),
+    e_char(u32),
+    e_bool(bool),
+    e_str(vec[part]),
+    e_hole,
+    e_name(names.symbol),
+    e_field(expr_id, name),
+    e_index(expr_id, vec[bracket]),
+    e_call(expr_id, vec[arg]),
+    e_unary(un_op, expr_id),
+    e_binary(bin_op, expr_id, expr_id),
+    // `a <= x < b`, with `x` worked out once.
+    e_between(expr_id, bin_op, expr_id, bin_op, expr_id),
+    e_catch(expr_id, name, block_id),
+    // `f() else { … }`.
+    e_else(expr_id, block_id),
+    e_block(block_id),
+    e_if(expr_id, block_id, option[expr_id]),
+    // Bindings, the value, the body, and the `else`.
+    e_with(vec[bind], expr_id, block_id, option[block_id]),
+    e_match(mode, expr_id, vec[arm]),
+    e_closure(vec[capture], vec[param], block_id),
+    e_array(vec[expr_id]),
+    // `all` where it is true, else `any`.
+    e_quant(bool, name, expr_id, expr_id),
+    // The name, the number in the brackets, the `within`, and the body.
+    e_nursery(name, option[wide], option[expr_id], block_id),
+}
+
+pub type capture = struct { pub mode: mode, pub name: name }
+
+// What stands between `[ ]`. Names decide later whether an expression is really a type.
+pub type bracket = enum {
+    b_expr(expr_id),
+    b_type(type_id),
+    // `v[a..]`.
+    b_from(expr_id),
+}
+
+pub type part = enum { p_text(string), p_value(expr_id) }
+
+pub type arg = struct { pub label: option[name], pub mutable: bool, pub value: expr_id }
+
+pub type arm = struct { pub patterns: vec[pattern_id], pub body: stmt_id }
+
+pub type pattern = struct { pub at: span, pub kind: pattern_kind }
+
+pub type pattern_kind = enum {
+    p_any,
+    // Below zero where it is true.
+    p_int(bool, wide),
+    // None matches one, so its number is of no use.
+    p_float,
+    p_bool(bool),
+    p_string(string),
+    // A binding or a variant without data; the matched type decides.
+    p_name(names.symbol),
+    p_variant(path, vec[pattern_id]),
+}
+
+pub type un_op = copy enum { u_neg, u_not, u_bit_not, u_try, u_await, u_box, u_copy, u_move, u_catch } derives eq
+
+pub type bin_op = copy enum {
+    op_or,
+    op_and,
+    op_eq,
+    op_ne,
+    op_lt,
+    op_le,
+    op_gt,
+    op_ge,
+    op_range,
+    op_add,
+    op_sub,
+    op_add_wrap,
+    op_sub_wrap,
+    op_bit_or,
+    op_bit_xor,
+    op_mul,
+    op_div,
+    op_rem,
+    op_mul_wrap,
+    op_bit_and,
+    op_shl,
+    op_shr,
+} derives eq

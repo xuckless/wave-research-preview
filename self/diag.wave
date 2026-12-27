@@ -1,0 +1,13 @@
+// What is wrong, and where.
+import span
+
+pub type diag = struct { pub code: string, pub at: span, pub message: string }
+
+// How many levels what is written may have: blocks, brackets, operators, types and patterns that are parts of each other.
+// Every pass goes down them.
+pub const DEEP: i64 = 1000
+
+// Text that the grammar has no meaning for.
+pub fn syntax(at: span, message: move string) -> diag { diag(code: "E0002", at: at, message: move message) }
+
+pub fn too_deep(at: span) -> diag needs { alloc } { syntax(at, "this is more than {DEEP} levels deep in what is around it") }
