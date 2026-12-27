@@ -1131,12 +1131,12 @@ impl World {
         self.class(ty) == Class::Copy || ty.is("blob")
     }
 
-    /// Whether a `Copy` type has an array inside. A slice of that must point at the original, so reading it lends it.
     /// Whether reading a value takes a copy, which refers to nothing. A type parameter may stand for more, so never one.
     pub fn copied(&self, ty: &Ty) -> bool {
         self.class(ty) == Class::Copy && !self.holds_array(ty)
     }
 
+    /// Whether a `Copy` type has an array inside. A slice of that must point at the original, so reading it lends it.
     pub fn holds_array(&self, ty: &Ty) -> bool {
         let (mut todo, mut seen) = (vec![ty.clone()], Vec::new());
         while let Some(ty) = todo.pop() {
