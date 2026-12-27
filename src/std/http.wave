@@ -1107,7 +1107,11 @@ fn shared_out(
     l: mut net.listener, places: channel.receiver[i64], cores: channel.receiver[cored], there: slice[atomic[i64]],
 ) fails ends needs { suspend, par, io.net.listen, io.clock, alloc } {
     var open: vec[cored] = []
-    match await recv(cores) { some(one) => push(mut open, move one), none => { return } }
+    // A core that has not begun would be given nothing while another has work. A loop has so many items under way, however few
+    // the cores of the machine, and more need not begin, so no more are waited for. See SPEC.md.
+    while len(open) < min(len(there), 4) {
+        match await recv(cores) { some(one) => push(mut open, move one), none => { return } }
+    }
     var last = 0
     while true {
         _ = await recv(places)
