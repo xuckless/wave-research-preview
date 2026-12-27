@@ -1,0 +1,4 @@
+// E0905 the file is a link to one outside of the folder
+import embed
+
+const page: str = embed.text("away.txt")

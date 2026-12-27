@@ -1,0 +1,4 @@
+// E0905 a folder on the way is a link that leads outside
+import embed
+
+const page: str = embed.text("away/about.txt")

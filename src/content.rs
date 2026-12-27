@@ -7,7 +7,7 @@ use std::path::Path;
 
 /// How much a package may hold.
 const FILES: usize = 10_000;
-const FILE: u64 = 16 << 20;
+pub const FILE: u64 = 16 << 20;
 const ALL: u64 = 64 << 20;
 const PATH: usize = 200;
 

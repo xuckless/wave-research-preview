@@ -6,7 +6,7 @@ use crate::ast::{self, ClauseKind, FnDef, FnKind, Generic, Item, ItemKind, Mode,
 use crate::check::peel;
 use crate::context::{self, Node};
 use crate::defs::{self, Def};
-use crate::hir::{Ex, Program};
+use crate::hir::{Ex, ExKind, Program};
 use crate::lex::Tok;
 use crate::project::Project;
 use crate::sha256::sha256;
@@ -265,7 +265,7 @@ impl Reader<'_> {
             ItemKind::Const(name, _, value) => {
                 lines.push((Kind::Is, format!("const {}", self.w.consts.get(&own(&name.text))?)));
                 let made = self.p.consts.iter().find(|c| c.0 == own(&name.text));
-                lines.push((Kind::Value, self.clause("", value.at, made.iter().map(|c| &c.2).collect(), def)));
+                lines.push((Kind::Value, self.clause("", value.at, made.iter().map(|c| &c.2).collect(), def) + &self.held(def.at)));
                 name.text.clone()
             }
             ItemKind::Impl { interface, target, .. } => {
@@ -357,6 +357,12 @@ impl Reader<'_> {
         if hash.is_empty() { format!("{word}{text}") } else { format!("{word}{text}{HASH}{hash}") }
     }
 
+    /// The hash of the file that the constant in this definition holds, which its source only names.
+    fn held(&self, def: Span) -> String {
+        let file = self.p.consts.iter().filter(|c| def.start <= c.2.at.start && c.2.at.end <= def.end).find_map(|c| if let ExKind::File(file) = &c.2.kind { Some(file) } else { None });
+        file.map_or(String::new(), |f| format!("{HASH}{}", &sha256(f.bytes())[..16]))
+    }
+
     /// The hash of the source of these definitions and of all that they call, or nothing where they are of the library.
     fn reached(&self, names: BTreeSet<String>, except: Option<&str>) -> String {
         let within = |name: &str, def: &Def| name == def.name || name.strip_prefix(&def.name).is_some_and(|rest| rest.starts_with('.'));
@@ -368,7 +374,7 @@ impl Reader<'_> {
                 if !found.contains_key(&own) {
                     let written = self.written(n.def.at);
                     // It does the same for whoever may call it.
-                    found.insert(own, written.strip_prefix("pub ").unwrap_or(&written).into());
+                    found.insert(own, format!("{}{}", written.strip_prefix("pub ").unwrap_or(&written), self.held(n.def.at)));
                     todo.extend(n.uses.iter().map(|u| u.0.clone()));
                 }
             }

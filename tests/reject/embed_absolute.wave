@@ -1,0 +1,4 @@
+// E0905 a path starts in the folder of the package
+import embed
+
+const page: str = embed.text("/dev/zero")

@@ -4,6 +4,7 @@
 use crate::ast::{BinOp, FnKind, Mode, Span};
 use crate::check::impl_types;
 use crate::crew::Turn;
+use crate::embed::Embedded;
 use crate::hir::*;
 use crate::types::{Class, DOWN, INTS, ShapeTy, Ty, World, bind_args, impl_module, int_range, width};
 use crate::memory::held;
@@ -36,6 +37,7 @@ mod under;
 mod wishes;
 
 pub use files::Files;
+pub use os::open_at_once;
 use stack::Stack;
 use tasks::{End, Tasks};
 
@@ -51,6 +53,8 @@ pub enum Value {
     Float(f64, bool),
     Bool(bool),
     Str(String),
+    /// A file that a constant holds. Whoever reads it sees a text or a list of bytes, and no copy is made until `copy`.
+    Embedded(Embedded),
     /// Also what a nursery is known by while it is open.
     Id(usize),
     Handle(usize, u32),
@@ -483,6 +487,7 @@ impl<'a> Interp<'a> {
     /// What is at the end of a path, unless that is a byte of a text, which is stored as no value of its own.
     fn there(&self, p: &Place) -> Option<Look<'_>> {
         let mut now = match &self.slots[p.slot] {
+            Some(v @ Value::Embedded(_)) => plain(v),
             Some(v) => Look::Value(v),
             None => panic!("internal error: slot {} was moved, and the checker let it be read", p.slot),
         };
@@ -505,6 +510,10 @@ impl<'a> Interp<'a> {
                 (Look::Value(Value::Str(_)) | Look::Text(_) | Look::Bytes(_), Step::Element(_)) => return None,
                 _ => panic!("internal error: a path that does not fit its value"),
             };
+            // A table of texts may hold one.
+            if let Look::Value(v @ Value::Embedded(_)) = now {
+                now = plain(v);
+            }
         }
         Some(now)
     }
@@ -590,6 +599,7 @@ impl<'a> Interp<'a> {
                 Look::Value(v @ Value::Ref(_)) => self.seen(v),
                 other => other,
             },
+            v @ Value::Embedded(_) => plain(v),
             v => Look::Value(v),
         }
     }
@@ -758,6 +768,7 @@ impl<'a> Interp<'a> {
             ExKind::Float(x) => float(*x, e.ty.is("f32")),
             ExKind::Bool(b) => Value::Bool(*b),
             ExKind::Str(s) => Value::Str(s.clone()),
+            ExKind::File(held) => Value::Embedded(held.clone()),
             ExKind::Join(parts) => {
                 let mut out = String::new();
                 for p in parts {
@@ -887,7 +898,12 @@ impl<'a> Interp<'a> {
             }
             ExKind::Copy(a) => {
                 let v = self.eval(a)?;
-                self.own(v)
+                match self.own(v) {
+                    // What is copied may be changed.
+                    Value::Embedded(Embedded::Text(s)) => Value::Str(s.to_string()),
+                    Value::Embedded(Embedded::Bytes(b)) => Value::List(byte_values(&b)),
+                    v => v,
+                }
             }
             ExKind::Move(a) => match &a.kind {
                 ExKind::Local(i) => {
@@ -1439,7 +1455,7 @@ impl<'a> Interp<'a> {
                     if vs.is_empty() { name } else { format!("{name}({})", all(vs)) }
                 }
                 Value::OneOf(_, v) => self.show(v),
-                Value::File(_) | Value::Signal(_) | Value::Numbers(_) | Value::Atomic(_) | Value::End(_) | Value::List(_) | Value::Buf(..) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(_)
+                Value::File(_) | Value::Signal(_) | Value::Numbers(_) | Value::Atomic(_) | Value::End(_) | Value::List(_) | Value::Buf(..) | Value::Str(_) | Value::Embedded(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(_)
                 | Value::Nothing | Value::Fn(_) | Value::Closure(..) => "…".into(),
             },
         }
@@ -1808,6 +1824,8 @@ impl<'a> Interp<'a> {
             Value::Bool(_) => name == "bool",
             Value::Unit => name == "unit",
             Value::Str(_) => ["string", "str"].contains(&name),
+            Value::Embedded(Embedded::Text(_)) => name == "str",
+            Value::Embedded(Embedded::Bytes(_)) => name == "slice",
             Value::List(_) => ["vec", "array", "store", "slice", "blob", "simd.u8x16"].contains(&name),
             Value::Buf(..) => name == "buf" || name == "ringbuf",
             Value::Map(_) => name == "map",
@@ -2206,6 +2224,7 @@ const BYTES: usize = 16;
 fn weight(v: &Value) -> usize {
     match v {
         Value::Str(s) => s.len() / BYTES,
+        Value::Embedded(_) => 0,
         Value::List(vs) | Value::Buf(vs, _) | Value::Struct(_, vs) | Value::Variant(_, _, vs) | Value::Closure(_, _, vs) => weights(vs),
         Value::OneOf(_, v) => weight(v),
         Value::Map(m) => m.entries.len() + m.entries.iter().flatten().map(|(k, v)| weight(k) + weight(v)).sum::<usize>(),
@@ -2229,6 +2248,8 @@ fn trap_only(l: Leave) -> Option<Box<Trap>> {
 fn plain(v: &Value) -> Look<'_> {
     match v {
         Value::Str(s) => Look::Text(s),
+        Value::Embedded(Embedded::Text(s)) => Look::Text(s),
+        Value::Embedded(Embedded::Bytes(b)) => Look::Bytes(b),
         Value::List(v) | Value::Buf(v, _) => Look::List(v),
         v => Look::Value(v),
     }

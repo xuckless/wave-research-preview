@@ -1,0 +1,5 @@
+// E0201 only the constant that names the file is a reference to it
+import embed
+
+const own: slice[u8] = embed.bytes("const_slice_named.wave")
+const again: slice[u8] = own

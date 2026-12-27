@@ -187,6 +187,85 @@ fn good_programs_are_accepted() {
     all_of(&all, |p| Some(check(p)).filter(|(ok, _)| !ok).map(|(_, text)| format!("{}: {text}", p.display())));
 }
 
+/// What no repository can hold as a test file: a file that is too large, a pipe, a socket; and files of other packages.
+#[cfg(unix)]
+#[test]
+fn a_constant_holds_only_a_file_of_its_package() {
+    let root = std::env::temp_dir().join(format!("wave-embed-{}", std::process::id()));
+    let put = |name: &str, text: &[u8]| {
+        let to = root.join(name);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    };
+    put("sizes/limit", b"");
+    std::fs::File::options().write(true).open(root.join("sizes/limit")).unwrap().set_len(16 << 20).unwrap();
+    std::fs::File::create(root.join("sizes/more")).unwrap().set_len((16 << 20) + 1).unwrap();
+    assert!(Command::new("mkfifo").arg(root.join("sizes/pipe")).status().unwrap().success());
+    std::os::unix::net::UnixListener::bind(root.join("sizes/socket")).unwrap();
+    std::os::unix::fs::symlink("pipe", root.join("sizes/to_pipe")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", root.join("sizes/device")).unwrap();
+    for (file, wrong) in [("limit", None), ("more", Some("has 16777217 bytes")), ("pipe", Some("is no regular file")), ("socket", Some("is no regular file")), ("to_pipe", Some("is no regular file")), ("device", Some("leads out"))] {
+        put("sizes/main.wave", format!("import embed\n\nconst held: slice[u8] = embed.bytes(\"{file}\")\n\nfn main() {{}}\n").as_bytes());
+        let (ok, text) = check(&root.join("sizes/main.wave"));
+        assert!(wrong.map_or(ok, |w| !ok && text.contains("E0905") && text.contains(w)), "{file}: {text}");
+    }
+
+    // A file of a package is found in that package, also where the program has one of the same name, and a changed one
+    // changes what the package promises.
+    let package = |name: &str, more: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\ntoolchain = \"0.3\"\nneeds = []\n{more}");
+    put("lib/wave.toml", package("lib", "public = [\"lib\"]\n").as_bytes());
+    put("lib/lib.wave", b"import embed\n\nconst own: str = embed.text(\"page\")\npub const page: str = embed.text(\"page\")\npub const size: i64 = len(own)\n");
+    put("lib/page", b"of the lib");
+    put("app/wave.toml", package("app", "\n[deps]\nlib = { path = \"../lib\", needs = [] }\n").as_bytes());
+    put("app/page", b"of the app");
+    put("app/main.wave", b"import lib\n\nfn main() {}\n\ntest \"its own\" { assert(lib.page == \"of the lib\" and lib.size == 10) }\n");
+    let (ok, text) = check(&root.join("app/main.wave"));
+    assert!(ok, "{text}");
+    let wave_in = |args: &[&str]| output(Command::new(env!("CARGO_BIN_EXE_wave")).args(args).current_dir(root.join("lib")));
+    assert!(wave_in(&["accept"]).0);
+    put("lib/page", b"of the lib, changed");
+    let (_, text) = wave_in(&["check"]);
+    assert!(["lib.page", "lib.size"].iter().all(|def| text.contains(&format!("spec.lock: unknown {def} value"))), "{text}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Links, which no program can make, are followed to where they end. `tests/run/real_paths` says where each of its
+/// arguments leads, and then where it stands.
+#[cfg(unix)]
+#[test]
+fn fs_says_where_a_path_leads() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!("wave-real-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("files/inner")).unwrap();
+    std::fs::write(root.join("files/inner/target"), "x").unwrap();
+    std::fs::write(root.join(std::ffi::OsStr::from_bytes(b"caf\xe9")), "x").unwrap();
+    let real = std::fs::canonicalize(&root).unwrap().display().to_string();
+    let link = |to: &Path, name: &str| symlink(to, root.join(name)).unwrap();
+    link(Path::new("files/inner/target"), "relative");
+    link(&root.join("files"), "absolute");
+    link(Path::new("relative"), "chain");
+    link(Path::new("loop"), "loop");
+    link(Path::new("nowhere"), "dangling");
+    link(Path::new(std::ffi::OsStr::from_bytes(b"caf\xe9")), "bytes");
+    let looped = if cfg!(target_os = "macos") { "io_failed(62)" } else { "io_failed(40)" };
+    let file = format!("{real}/files/inner/target");
+    let asked: &[(&str, &str)] = &[
+        ("relative", &file), ("chain", &file), ("absolute/inner/target", &file), ("files/inner/../../relative", &file),
+        ("absolute/inner/..", &format!("{real}/files")), ("absolute/", &format!("{real}/files")), ("bytes", &format!("{real}/caf\0e9")),
+        ("loop", looped), ("dangling", "not_found"), ("relative/", "not_a_directory"), ("chain/x", "not_a_directory"),
+    ];
+    let wanted: String = asked.iter().map(|a| format!("{}\n", a.1)).chain([format!("{real}\n")]).collect();
+    let args = asked.iter().map(|a| a.0);
+    let source = wave("tests/run/real_paths");
+    let interpreted = Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(&source).args(args.clone()).current_dir(&root).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&interpreted.stdout), wanted, "{}", String::from_utf8_lossy(&interpreted.stderr));
+    let built = build(&source, "real", &[]).unwrap();
+    let compiled = sanitized(&built).args(args).current_dir(&root).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&compiled.stdout), wanted, "{}", String::from_utf8_lossy(&compiled.stderr));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The first line of a rejected program is `// CODE why`.
 #[test]
 fn bad_programs_are_rejected_with_their_code() {
@@ -1011,6 +1090,7 @@ const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
 
 /// Program, arguments, what it prints, and its exit code.
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
+    ("tests/run/embedded/embedded", &[], "47 256 32640\nline \"two\"? $x .include\nabout and about\npage: about\n0 0\n300 ab\n", 0),
     ("tests/run/unchanging_functions", &[], "12 12 46 46 18 18 79\n12 46\n18 12 46\n18 12 58\n8 4 8 8 8\n-8 -1 -1 -8 -1\n10 15 10\n18 18\n", 0),
     ("tests/run/named_assigned", &[], "loud\nloud\nloud\nsays\n", 0),
     ("tests/run/mut_fn_in_a_variable", &[], "3\n2\n5\n6\n11\n", 0),

@@ -302,6 +302,10 @@ pub const ENTRIES: &[Entry] = entries! {
         "A file is called by the last part of its import, so two with the same last part cannot be told apart. No file is called like a module of the library, and none is imported twice.";
     "E0903", "reject/module_link_out" "module_link_out", "explain/E0903" "E0903" "geo/sea",
         "`import geo.sea` reads the file `geo/sea.wave`, from the folder of the file that `wave` was given. It is a file of its own under exactly that name, which can be read and lies in that folder, also when links are followed.";
+    "E0904", "reject/embed_in_function", "explain/E0904" "E0904",
+        "A function of `embed` stands only as the whole value of a `const`, with the path written there as a text. So which files a program holds is known by looking, and nothing that runs reads one. Whoever needs the file uses the constant.";
+    "E0905", "reject/embed_missing" "embed_missing", "explain/E0905" "E0905",
+        "A constant holds a file of its package, by a path from the folder of the package, or of the file that `wave` was given where there is no `wave.toml`. The path has `/` between its parts, none of them empty, `.` or `..`, in printable ASCII; no link may lead out, and the file is found under exactly that spelling. It is a regular file of at most 16 MiB, and UTF-8 where it is taken as text.";
     "calls_c", "run/test_of_c", "remark/nothing",
         "A test that calls C is run by compiled programs only: by `wave ci`, and by what `wave build --tests` makes. `check` runs no C, and says how many tests it left out. So it is with an `example` that gets to C for which a package answers.";
     "longer", "remark/longer", "remark/nothing",

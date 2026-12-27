@@ -1,0 +1,4 @@
+// E0905 a `str` is UTF-8, and this file is not
+import embed
+
+const page: str = embed.text("page.bin")
