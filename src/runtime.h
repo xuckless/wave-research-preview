@@ -1959,6 +1959,23 @@ static int file_open_under(str root, str name, wave_source *out, wave_pace pace)
   string_drop(&parts);
   return code;
 }
+/// The names on the way from the root to what the path leads to. A test has no links.
+static int disk_real_path(const string *name, string *out, wave_pace pace) {
+  (void)pace;
+  wave_node *n;
+  int code = node_find(str_of(*name), &n);
+  if (code) return code;
+  for (; n != wave_disk.data[THE_ROOT]; n = n->in) {
+    string longer = string_empty;
+    string_c(&longer, "/");
+    string_push(&longer, str_of(n->name));
+    string_push(&longer, str_of(*out));
+    string_drop(out);
+    *out = longer;
+  }
+  if (!out->len) string_c(out, "/");
+  return 0;
+}
 static int disk_look(const string *name, bool follow, wave_facts *out, wave_pace pace) {
   (void)follow, (void)pace;
   wave_node *n;
@@ -2212,6 +2229,15 @@ static int disk_look(const string *name, bool follow, wave_facts *out, wave_pace
   *out = (wave_facts){kind, kind == REGULAR ? own.st_size : 0, {WAVE_CHANGED(own).tv_sec, WAVE_CHANGED(own).tv_nsec}};
   return 0;
 }
+static int disk_real_path(const string *name, string *out, wave_pace pace) {
+  // Each part may be a link, and the system does not say what of that it has in memory.
+  if (pace == AT_ONCE) return WOULD_WAIT;
+  char *found = realpath((const char *)name->data, NULL);
+  if (!found) return errno;
+  *out = string_copy((str){(const uint8_t *)found, (int64_t)strlen(found)});
+  free(found);
+  return 0;
+}
 static int disk_make(const string *name) { return mkdir((const char *)name->data, 0777) ? errno : 0; }
 static int disk_remove(const string *name) { return unlink((const char *)name->data) ? errno : 0; }
 static int disk_remove_directory(const string *name) { return rmdir((const char *)name->data) ? errno : 0; }
@@ -2344,6 +2370,22 @@ static int file_facts(str path, bool follow, wave_facts *out, wave_pace pace) {
   string name;
   if (!path_bytes(path, &name)) return NO_CODE;
   int code = disk_look(&name, follow, out, pace);
+  string_drop(&name);
+  return code;
+}
+static int file_real_path(str path, string *out, wave_pace pace) {
+  *out = string_empty;
+  string name, found = string_empty;
+  if (!path_bytes(path, &name)) return NO_CODE;
+  int code = disk_real_path(&name, &found, pace);
+  // Systems disagree what a slash at the end asks of what is there.
+  if (!code && name.data[name.len - 1] == '/') {
+    wave_facts own;
+    code = disk_look(&name, true, &own, MAY_WAIT);
+    if (!code && own.kind != DIRECTORY) code = ENOTDIR;
+  }
+  if (!code) *out = name_shown(str_of(found));
+  string_drop(&found);
   string_drop(&name);
   return code;
 }

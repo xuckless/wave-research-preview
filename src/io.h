@@ -199,6 +199,7 @@ static void wave_file_next(void *p) {
 static void wave_file_read_at(void *p) { wave_file_call *f = p; f->code = file_read_at(f->lent, f->place, f->size, &f->text, f->pace); }
 static void wave_file_facts(void *p) { wave_file_call *f = p; f->code = file_facts(f->path, false, &f->facts, f->pace); }
 static void wave_file_facts_behind(void *p) { wave_file_call *f = p; f->code = file_facts(f->path, true, &f->facts, f->pace); }
+static void wave_file_real_path(void *p) { wave_file_call *f = p; f->code = file_real_path(f->path, &f->text, f->pace); }
 static void wave_term_read(void *p) { wave_file_call *f = p; f->code = term_read(f->size, &f->text, f->pace); }
 static void wave_file_size(void *p) { wave_file_call *f = p; f->code = file_size(f->path, &f->size, f->pace); }
 /// What is in memory costs less than the way to a helper and back, so that is asked for here first.

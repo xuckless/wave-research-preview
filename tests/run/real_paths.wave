@@ -1,0 +1,49 @@
+// `fs.real_path`: where a path leads. `check` keeps files in memory, which have no links.
+import fs
+import term
+
+fn save(path: str, text: str) fails fs_err needs { suspend, io.fs.write } {
+    var tmp = try await fs.create_temp(path)
+    errdefer await fs.discard(move tmp)
+    try await fs.write(mut tmp, bytes(text))
+    try await fs.persist(move tmp, path)
+}
+
+fn folders(paths: slice[string]) needs { suspend, io.fs.write } {
+    for path in paths { await fs.make_directory(path) catch e { assert false } }
+}
+
+fn real(path: str) -> string needs { suspend, io.fs.read, alloc } {
+    await fs.real_path(path) catch e { "{e}" }
+}
+
+test "a path is walked from the root" {
+    await folders(["a", "a/b"])
+    try await save("a/b/c", "x")
+    assert await real(".") == "/home" and await real("/") == "/"
+    assert await real("a/b/c") == "/home/a/b/c" and await real("/home/a/b/c") == "/home/a/b/c"
+    assert await real("./a/../a/b/") == "/home/a/b" and await real("a//b/.") == "/home/a/b"
+    assert await real("/tmp/..") == "/" and await real("..") == "/"
+}
+
+test "all of it has to be there" {
+    await folders(["a"])
+    try await save("a/c", "x")
+    assert await real("") == "not_found" and await real("a/x") == "not_found"
+    assert await real("x/..") == "not_found"
+    assert await real("a/c/") == "not_a_directory" and await real("a/c/..") == "not_a_directory"
+}
+
+fn say(path: str) needs { suspend, io.fs.read, io.term, alloc } {
+    term.print(await real(path))
+}
+
+pub fn main(args: vec[string]) needs { suspend, io.fs.read, io.term, alloc } {
+    for i in 1..len(args) {
+        await say(args[i])
+    }
+    // From a task it is asked in another way.
+    await nursery n {
+        spawn(n, fn[]() { await say(".") })
+    }
+}

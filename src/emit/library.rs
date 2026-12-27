@@ -327,6 +327,7 @@ const ROWS: &[Row] = &[
     ("fs", "discard", Any, "string_drop($p0)"),
     ("fs", "name_bytes", Any, "string $t; $r.tag = path_bytes($0, &$t); if ($r.tag) $r.as.v1._0 = (__typeof__($r.as.v1._0)){$t.data, $t.len, $t.cap};"),
     ("fs", "size", Any, "int $t = file_size($0, &$r.ok, MAY_WAIT); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
+    ("fs", "real_path", Any, "WAVE_OUTSIDE(t); int $t = file_real_path($0, &$r.ok, MAY_WAIT); WAVE_INSIDE(t); if (!$t) $r.ok = wave_taken_in(t, $r.ok); if ($t) $r = ($O){.err = FS_ERR($E, $t), .failed = true};"),
     ("fs", "list", Any, "wave_names $t = {(void *)wave_nowhere, 0, 0}; WAVE_OUTSIDE(t); int $t_code = dir_read($0, &$t, MAY_WAIT); WAVE_INSIDE(t); $t = wave_names_taken_in(t, $t); $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \
         for (int64_t $t_i = 0; $t_i < $t.len; $t_i++) $R_push(&$r.ok, (__typeof__(*$r.ok.data)){$t.data[$t_i].name, {$t.data[$t_i].kind}}); \
         if ($t.cap) wave_free(ROOM($t)); if ($t_code) $r = ($O){.err = FS_ERR($E, $t_code), .failed = true};"),
@@ -375,6 +376,8 @@ const IO_ROWS: &[Row] = &[
         if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $w.text = wave_taken_in(t, $w.text), $r.ok = ($R){$w.text.data, $w.text.len, $w.text.cap}; }"),
     ("fs", "persist", Any, "$file{($w = (wave_file_call){.path = $1, .more = str_of($0)}, wave_on_helper(t, &$w.call, IN_FILE, wave_file_persist, &$w, $at))} \
         string_drop($p0); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true};"),
+    ("fs", "real_path", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_now(t, &$w, wave_file_real_path, $at))} if (!t->gone) { \
+        if (!$w.code) $w.text = wave_taken_in(t, $w.text); if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.text; }"),
     ("fs", "size", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_now(t, &$w, wave_file_size, $at))} if (!t->gone) { \
         if ($w.code) $r = ($O){.err = FS_ERR($E, $w.code), .failed = true}; else $r.ok = $w.size; }"),
     ("fs", "list", Any, "$file{($w = (wave_file_call){.path = $0}, wave_file_list_near(t, &$w, wave_file_list, $at))} if (!t->gone) { $w.names = wave_names_taken_in(t, $w.names); $r.ok = ($R){(void *)wave_nowhere, 0, 0}; \

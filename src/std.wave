@@ -432,6 +432,9 @@ interface fs {
     // What is at `path`. A symbolic link is told as one, and `facts_behind` tells what it leads to.
     fn facts(path: str) -> fs.facts fails fs_err needs { suspend, io.fs.read }
     fn facts_behind(path: str) -> fs.facts fails fs_err needs { suspend, io.fs.read }
+    // Where `path` really leads, as the system says it: from the root, with every link followed and no `.` or `..` left. All
+    // of it has to be there. A byte that is no text is written as `list` writes it.
+    fn real_path(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc }
     // In bytes, without reading it. A symbolic link is followed. A directory fails as reading one does, and what is
     // neither, such as a pipe, has no size: `io_failed(22)`.
     fn size(path: str) -> i64 fails fs_err needs { suspend, io.fs.read }

@@ -229,6 +229,43 @@ fn a_constant_holds_only_a_file_of_its_package() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Links, which no program can make, are followed to where they end. `tests/run/real_paths` says where each of its
+/// arguments leads, and then where it stands.
+#[cfg(unix)]
+#[test]
+fn fs_says_where_a_path_leads() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!("wave-real-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("files/inner")).unwrap();
+    std::fs::write(root.join("files/inner/target"), "x").unwrap();
+    std::fs::write(root.join(std::ffi::OsStr::from_bytes(b"caf\xe9")), "x").unwrap();
+    let real = std::fs::canonicalize(&root).unwrap().display().to_string();
+    let link = |to: &Path, name: &str| symlink(to, root.join(name)).unwrap();
+    link(Path::new("files/inner/target"), "relative");
+    link(&root.join("files"), "absolute");
+    link(Path::new("relative"), "chain");
+    link(Path::new("loop"), "loop");
+    link(Path::new("nowhere"), "dangling");
+    link(Path::new(std::ffi::OsStr::from_bytes(b"caf\xe9")), "bytes");
+    let looped = if cfg!(target_os = "macos") { "io_failed(62)" } else { "io_failed(40)" };
+    let file = format!("{real}/files/inner/target");
+    let asked: &[(&str, &str)] = &[
+        ("relative", &file), ("chain", &file), ("absolute/inner/target", &file), ("files/inner/../../relative", &file),
+        ("absolute/inner/..", &format!("{real}/files")), ("absolute/", &format!("{real}/files")), ("bytes", &format!("{real}/caf\0e9")),
+        ("loop", looped), ("dangling", "not_found"), ("relative/", "not_a_directory"), ("chain/x", "not_a_directory"),
+    ];
+    let wanted: String = asked.iter().map(|a| format!("{}\n", a.1)).chain([format!("{real}\n")]).collect();
+    let args = asked.iter().map(|a| a.0);
+    let source = wave("tests/run/real_paths");
+    let interpreted = Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(&source).args(args.clone()).current_dir(&root).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&interpreted.stdout), wanted, "{}", String::from_utf8_lossy(&interpreted.stderr));
+    let built = build(&source, "real", &[]).unwrap();
+    let compiled = sanitized(&built).args(args).current_dir(&root).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&compiled.stdout), wanted, "{}", String::from_utf8_lossy(&compiled.stderr));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The first line of a rejected program is `// CODE why`.
 #[test]
 fn bad_programs_are_rejected_with_their_code() {
