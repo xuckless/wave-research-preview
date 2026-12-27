@@ -1014,6 +1014,7 @@ fn served(names: slice[string]) -> i64 needs { suspend, io.clock, alloc } {
 - **Time.** That of the work stands still, and begins again if the function has waited. It begins again too after each turn that others get, which is after 64 questions at the latest. So work that asks without end goes on like work that reads without end: nobody waits for it, and whoever is around can cancel it. Whoever wants a limit for the question writes `await nursery n within …` in the function.
 - **Cancelled** in the middle of a question, the function ends first, with its `defer`s, which may still read the question. Then the work ends with its own.
 - **Only work that waits** can ask. Other work may be on another thread, and may begin twice. `isolate.outside` stands right among what the work takes, and nowhere else.
+- **Generic work** may ask too, and what it asks may name its type parameters. They are found as for any call, from what is written in brackets and from the other arguments, and each `isolate.outside` is given its type with those put in.
 - **Cost.** A question changes heaps twice and copies its answer once, and each session has room for the frame of the function. Work that never asks does nothing more. `experiments/outside` measures both, and no figures are recorded yet.
 
 ### Interrupts
