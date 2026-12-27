@@ -1,7 +1,8 @@
 # self: a compiler of Wave in Wave
 
-So far it lexes, parses and formats. Names, types and checks come next, then the C backend. The compiler in Rust stays the
-one that people use, and the judge of this one.
+So far it lexes, parses, formats, loads a program of several files and collects its names, types and signatures. Bodies,
+ownership and effects come next, then the C backend. The compiler in Rust stays the one that people use, and the judge of
+this one.
 
 ## Layout
 
@@ -18,6 +19,26 @@ Each file imports only files above it, but for `statements`, `expressions` and `
 | `pieces.wave`, `fmt.wave` | The one layout |
 | `dump.wave` | Tokens and tree in the form that `wave dump` prints too |
 | `self.wave` | The commands |
+| `tables.wave` | What the language knows: built-in types, effects, bounds, modules. Written by `wave dump --tables` |
+| `kinds.wave`, `program.wave`, `world.wave` | Types by id; the loaded files; what was collected, and where a name leads |
+| `load.wave` | A file and all that its imports reach, with `std.wave` and `std/` read from `src/` |
+| `convert.wave`, `facts.wave` | Written types to types; class, bounds, sharing |
+| `declare.wave`, `sigs.wave`, `impls.wave`, `collect.wave` | Types, signatures, impls, and the order of it all |
+| `namedump.wave` | What was collected, in the form that `wave dump --names` prints too |
+
+The files from `tables.wave` on import each other as they need. All run from the root of the repository, since `src/` is
+looked for there.
+
+## How the data is laid out
+
+- A `program` (`program.wave`) is `std.wave` and the parts that were loaded, each with its own tree. A place is a part and a
+  span in it, and part -1 is `std.wave`. Nothing behind the loader changes it.
+- A `world` (`world.wave`) is what is known of the program. Names are full names as text, as in the Rust compiler. Types,
+  signatures, constants, interfaces and impls are found by them.
+- A type is a `ty_id` into `world.kinds`, and each type is there once, so two types are the same where their ids are. Only a
+  function type needs `kinds.same`, which does not ask in what order effects stand. Signatures are in a store too.
+- 2b adds a typed tree in stores of its own, whose expressions carry a `ty_id`, and finds each body by the part and item of
+  its signature. It takes `collect.resolved` for granted. 2c walks that tree and changes neither.
 
 ## The judge
 
@@ -27,11 +48,17 @@ cargo test --test programs -- the_compiler_in_wave
 
 It builds `self/` once, under the sanitizers and with `--audit`, and for every `.wave` file of the repository compares what `self dump` and
 `wave dump` print: the tokens with their values, the tree with every place, the layout, or the code and place of each
-mistake of these passes. Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`). By hand:
+mistake of these passes. Then `self names` and `wave dump --names`: the types with their fields, kinds and derived things,
+signatures, constants, impls and where each name leads, or the stage that refused (`parse`, `scope`, `imports`,
+`declarations`) with the code and place of each mistake. What this compiler refuses later, or for C (`E08..`), its dump
+marks and the test leaves aside. The files that differ are rows of `NOT_YET` in the test, with a count and a reason, and a row
+that no longer holds fails it: programs that use dependencies of a package, mistakes in a `wave.toml`, and a link that leads
+out of the folder, which Wave cannot see. Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`). By hand:
 
 ```sh
 cargo run --release -- build --audit self/self.wave -o target/self
 target/self dump FILE...      # as `target/release/wave dump FILE...`
+target/self names FILE...     # as `wave dump --names FILE...`
 target/self fmt FILE          # prints; `wave fmt` writes the file
 target/self verify FILE...
 ```
@@ -40,8 +67,7 @@ target/self verify FILE...
 needs a build with `--audit`, and in any other it says that nothing is checked, and fails. The judge builds it so.
 
 Not compared: the words of a message, its hints and its fixes. Those of `self/` are often shorter, and it has no fixes.
-Not done: loading the files that are imported, and the refusal of what a later version holds (`E0001`), which the Rust
-compiler decides after parsing.
+Not done: dependencies of packages, `wave.toml` itself, everything about C, and the remarks.
 
 ## How fast
 
@@ -58,7 +84,21 @@ are read and the process started once in each run, which is in the number.
 | | parse | 167 (160-275) | 112 (107-135) | 0.67 |
 | | fmt | 206 (203-207) | 185 (182-187) | 0.90 |
 
-On an i7-14700F with 28 threads, shared: the load was 6 to 8, with a busy Python process beside all of it and a Rust build
+`names` loads a program from the disk with all that it imports and collects it, against the same in Rust. 100 rounds in each
+run, milliseconds for one round, the middle of 9 runs and the least and most:
+
+| Input | Rust | self/ | self/ by Rust |
+|---|---|---|---|
+| `src/std/json.wave` | 8.85 (8.75-9.01) | 6.03 (5.98-6.18) | 0.68 |
+| `examples/jq.wave` | 19.2 (14.2-336) | 16.3 (9.7-246) | 0.85 |
+| `examples/server.wave` | 10.6 (10.3-15.6) | 7.4 (7.2-9.4) | 0.69 |
+| `examples/pages/pages.wave` | 19.5 (18.6-39.8) | 13.3 (12.5-23.5) | 0.68 |
+| `self/self.wave` | 22.1 (21.8-22.3) | 15.0 (14.7-15.3) | 0.68 |
+
+Here the load was 7 to 27, which the spread of `jq` shows. Rust also checks what stands between Wave and C, and `self/` does
+not, so the two again do not do quite the same work.
+
+For the first table, on an i7-14700F with 28 threads, shared: the load was 6 to 8, with a busy Python process beside all of it and a Rust build
 at the start. Rust is `cargo build --release`, `self/` is `wave build`.
 
 `self/` is not slower, so nothing was profiled. That it is faster is no statement about the languages: the two do not do

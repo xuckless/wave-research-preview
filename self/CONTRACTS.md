@@ -13,6 +13,9 @@ tests, and in a `wave build --audit`, where `self verify` runs the passes on eve
 | `span.past`: the start moves by the length of the text | Every place behind it is wrong | Plain integer ranges: the first candidate for a prover |
 | `literal.character` requires the start of a character | A slice of text traps on someone's file | That each step ends on a character boundary |
 | `names.intern`: the symbol shows as the text | Two names become one, or one two, in every later pass | That a map and a store stay in step |
+| `kinds.intern`: the id it gives stands for what was asked | Two types count as one, or one as two, in every check of 2b and 2c | That the map and the store stay in step |
+| `collect.resolved`: where nothing was refused, every name in a field, signature or constant is a type that there is | 2b looks up a type that is not there | That each name went through `world.whole` and was found, or a mistake was said |
+| `load.one_each`: a module is one part | Two files define under one name, and a private name is taken for its neighbour's | That `found` has every file that was read |
 | `fmt.same_meaning`: the same tree and comments, and a second time changes nothing | `fmt` changes what a program does | A relation between two runs of the parser. The hardest of the list |
 
 `sound` is read off the printed tree (`dump.nested`), so that no second walk over the tree can forget a part.
