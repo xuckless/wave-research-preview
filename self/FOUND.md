@@ -34,7 +34,7 @@ The same in the code of 2b after its third cut (`hir.wave` to `closures.wave`, 6
 | Wish | Places | What was written instead |
 |---|---|---|
 | A function that gives back a literal as `str` | 3 | `-> string needs { alloc }` for the words of an operator, a mode and a wait |
-| `for` over a store, and a walk over the parts of a value | 2 and 6 | The contract that no expression is `bad` reads the printed tree; what a closure names is gathered in a list while it is checked; six walks over a type, each written out |
+| `for` over a store, and a walk over the parts of a value | 2 and 6 | The contract that no expression is `bad` reads the printed tree; what a closure names, each comparison of a clause, and each type and call of a definition for the size limits, is gathered in a list while it is checked, and two sides of a comparison are compared as printed text; six walks over a type, each written out |
 
 ## Two wishes, split
 

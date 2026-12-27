@@ -279,7 +279,9 @@ fn joined(c: mut context.cx, op: tree.bin_op, x: hir.ex_id, y: hir.ex_id, at: sp
     operands(mut c, op, ty, at)
     if op == op_range { ty = context.of(mut c, "range", ty) } else if compares(op) { ty = c.usual.boolean }
     let kind = if op == op_range { hir.ex_kind.x_range(x, y) } else { hir.ex_kind.x_binary(op, x, y) }
-    context.add(mut c, at, ty, move kind)
+    let made = context.add(mut c, at, ty, move kind)
+    if compares(op) { push(mut c.compared, made) }
+    made
 }
 
 // Whether reading it a second time is the same: nothing is called, made or given away there.
@@ -331,21 +333,23 @@ pub fn between(p: program, c: mut context.cx, a: tree.expr_id, first: tree.bin_o
     if read_again(p, c, x) {
         let right = binary(p, mut c, second, x, b, some(boolean), at)
         let compared = context.add(mut c, at, boolean, x_binary(first, low, middle))
+        push(mut c.compared, compared)
         return context.add(mut c, at, boolean, x_binary(op_and, compared, right))
     }
     let outer = hold(mut c, low)
     let inner = hold(mut c, middle)
     let ty = c.body.locals[inner.local].ty
-    push(mut c.named, inner.local)
-    push(mut c.named, outer.local)
     let again = context.add(mut c, p.parts[c.part].tree.exprs[x].at, ty, x_local(inner.local))
     var told: option[kinds.ty_id] = none
     if ty != c.usual.never { told = some(ty) }
     let other = infer.expr(p, mut c, b, told)
     let right = joined(mut c, second, again, other, at, true)
     let read_low = context.add(mut c, at, c.body.locals[outer.local].ty, x_local(outer.local))
+    push(mut c.named, read_low)
+    push(mut c.named, again)
     let read_middle = context.add(mut c, at, ty, x_local(inner.local))
     let compared = context.add(mut c, at, boolean, x_binary(first, read_low, read_middle))
+    push(mut c.compared, compared)
     let both = context.add(mut c, at, boolean, x_binary(op_and, compared, right))
     let wrapped = held_in(mut c, inner, both)
     held_in(mut c, outer, wrapped)

@@ -75,7 +75,15 @@ pub type cx = struct {
     // How many of the locals are parameters of the function being checked.
     pub params: i64,
     // Every local that was named, in the order in which that happened.
-    pub named: vec[i64],
+    pub named: vec[hir.ex_id],
+    // Every comparison, in the order in which they were made.
+    pub compared: vec[hir.ex_id],
+    // Set inside an `ensures`: the parameters that were moved in and are gone.
+    pub moved_in: option[vec[i64]],
+    // Set where `all` and `any` mean something.
+    pub in_audit: bool,
+    // Set where the file that is checked declares C.
+    pub declares_c: bool,
     // What a call of the value of a local may call, for each that a `let` made.
     pub held: map[i64, holds],
     // Where that value stands, which alone may be a file of the package.
@@ -103,7 +111,7 @@ pub fn new(w: move world) -> cx needs { alloc } {
         text: kinds.plain(mut made.kinds, "string"),
         byte: kinds.plain(mut made.kinds, "u8"),
     )
-    cx(w: move made, part: 0, body: hir.new(), generics: [], fails_like: [], constant: false, params: 0, named: [], held: map.new(), whole_value: none, scopes: [], frames: [], left_loop: false, opened: none, in_function: false, todo: "", usual: ids)
+    cx(w: move made, part: 0, body: hir.new(), generics: [], fails_like: [], constant: false, params: 0, named: [], compared: [], moved_in: none, in_audit: false, declares_c: false, held: map.new(), whole_value: none, scopes: [], frames: [], left_loop: false, opened: none, in_function: false, todo: "", usual: ids)
 }
 
 // `else` may stand behind a call only, so an option that is held goes through this.
@@ -117,6 +125,9 @@ pub fn open(c: mut cx, generics: slice[world.generic], made: move frame) needs {
     c.whole_value = none
     c.params = 0
     _ = replace(mut c.named, [])
+    _ = replace(mut c.compared, [])
+    c.moved_in = none
+    c.in_audit = false
     _ = replace(mut c.held, map.new())
     _ = replace(mut c.scopes, [[]])
     _ = replace(mut c.frames, [move made])
@@ -250,6 +261,8 @@ pub fn need(c: mut cx, effect: str, at: span) needs { alloc } {
         return
     }
     let last = top(c)
+    // Whether the package of the file answers for its C decides what is said here, which is for step 3.
+    if effect == "ffi" and c.declares_c and c.frames[last].gathers != g_everything { missing(mut c, "c") }
     if c.frames[last].locked and not may_be_held(effect) { say(mut c, "E0716", at) }
     for have in c.frames[last].needed { if convert.covers(have, effect) { return } }
     push(mut c.frames[last].needed, "{effect}")

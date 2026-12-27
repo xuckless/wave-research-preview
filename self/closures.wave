@@ -102,7 +102,9 @@ pub fn closure(p: program, c: mut context.cx, captures: slice[tree.capture], par
     // What it names of what is around it, after what it changes there.
     var outside: vec[i64] = []
     for x in listed { if x.mode == m_mut { push(mut outside, x.local) } }
-    for k in named_before..len(c.named) { push(mut outside, c.named[k]) }
+    for k in named_before..len(c.named) {
+        if c.body.exprs[c.named[k]].kind is x_local(i) { push(mut outside, i) }
+    }
     var around: vec[i64] = []
     for i in outside {
         var had = false
@@ -198,7 +200,7 @@ pub fn call_value(p: program, c: mut context.cx, i: i64, args: slice[tree.arg], 
     if copy c.body.exprs[call].kind is x_call(x) { made = some(copy x) }
     let inner = context.opt(made) else { return call }
     var callee = context.add(mut c, name_at, ty, x_local(i))
-    push(mut c.named, i)
+    push(mut c.named, callee)
     // The one call uses it up.
     if fit.is_once(c, ty) { callee = context.add(mut c, name_at, ty, x_move(callee)) }
     var failing = copy inner.failing

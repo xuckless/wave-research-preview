@@ -1,0 +1,615 @@
+// How large types are, how many a type is made of, and how many copies of generic functions a program needs. Each has a
+// limit, the same as in the Rust compiler, and all are looked at only when nothing else is wrong.
+import check
+import context
+import facts
+import hir
+import kinds
+import program
+import requirements
+import solving
+import span
+import typedump
+import wide
+import world
+
+pub const most_types: i64 = 256
+const most_bytes: i64 = 16777216
+const most_copies: i64 = 10000
+// Sizes stop growing here, far above every limit.
+const endless_bytes: i64 = 4611686018427387904
+// `PADDED - 1` in the C.
+const padding: i64 = 127
+
+type sized[s] = struct { name: s, bytes: i64, align: i64 }
+
+// What the C backend has a type of its own for, on a machine of 64 bits.
+const fixed: array[sized[str], 52] = [
+    sized(name: "bool", bytes: 1, align: 1), sized(name: "unit", bytes: 1, align: 1), sized(name: "i8", bytes: 1, align: 1),
+    sized(name: "u8", bytes: 1, align: 1), sized(name: "i16", bytes: 2, align: 2), sized(name: "u16", bytes: 2, align: 2),
+    sized(name: "i32", bytes: 4, align: 4), sized(name: "u32", bytes: 4, align: 4), sized(name: "i64", bytes: 8, align: 8),
+    sized(name: "u64", bytes: 8, align: 8), sized(name: "f32", bytes: 4, align: 4), sized(name: "f64", bytes: 8, align: 8),
+    sized(name: "handle", bytes: 8, align: 4), sized(name: "clock.duration", bytes: 8, align: 8),
+    sized(name: "c_char", bytes: 1, align: 1), sized(name: "c_short", bytes: 2, align: 2),
+    sized(name: "c_ushort", bytes: 2, align: 2), sized(name: "c_int", bytes: 4, align: 4),
+    sized(name: "c_uint", bytes: 4, align: 4), sized(name: "c_long", bytes: 8, align: 8),
+    sized(name: "c_ulong", bytes: 8, align: 8), sized(name: "c_longlong", bytes: 8, align: 8),
+    sized(name: "c_ulonglong", bytes: 8, align: 8), sized(name: "c_size", bytes: 8, align: 8),
+    sized(name: "string", bytes: 24, align: 8), sized(name: "vec", bytes: 24, align: 8),
+    sized(name: "store", bytes: 24, align: 8), sized(name: "buf", bytes: 24, align: 8),
+    sized(name: "ringbuf", bytes: 32, align: 8), sized(name: "blob", bytes: 24, align: 8),
+    sized(name: "map", bytes: 48, align: 8), sized(name: "pool", bytes: 56, align: 8), sized(name: "box", bytes: 8, align: 8),
+    sized(name: "cptr", bytes: 8, align: 8), sized(name: "dyn", bytes: 16, align: 8), sized(name: "str", bytes: 16, align: 8),
+    sized(name: "cstr", bytes: 16, align: 8), sized(name: "slice", bytes: 16, align: 8),
+    sized(name: "slice.gap", bytes: 32, align: 8), sized(name: "fs.file", bytes: 48, align: 8),
+    sized(name: "fs.temp_file", bytes: 24, align: 8), sized(name: "fs.appended", bytes: 4, align: 4),
+    sized(name: "net.reading", bytes: 4, align: 4), sized(name: "net.writing", bytes: 4, align: 4),
+    sized(name: "net.listener", bytes: 4, align: 4), sized(name: "rand.repeatable", bytes: 32, align: 8),
+    sized(name: "simd.u8x16", bytes: 16, align: 8), sized(name: "proc.child", bytes: 8, align: 8),
+    sized(name: "signal", bytes: 24, align: 8), sized(name: "channel.sender", bytes: 8, align: 8),
+    sized(name: "channel.receiver", bytes: 8, align: 8), sized(name: "channel.slot", bytes: 8, align: 8),
+]
+
+// What has a C type with its own name, so that what it is of is elsewhere.
+const own_c_names: array[str, 44] = [
+    "bool", "unit", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "handle", "string",
+    "str", "items[str]", "fs.file", "fs.temp_file", "fs.appended", "net.reading", "net.writing", "net.listener",
+    "cstr", "signal", "rand.repeatable", "simd.u8x16", "channel.sender", "channel.receiver", "channel.slot",
+    "clock.duration", "proc.child", "hook", "hook.id", "mutex.word", "c_char", "c_short", "c_ushort", "c_int",
+    "c_uint", "c_long", "c_ulong", "c_longlong", "c_ulonglong", "c_size",
+]
+
+type layout = copy struct { bytes: i64, align: i64 }
+
+type sizes = struct { known: map[kinds.ty_id, layout], seen: map[kinds.ty_id, bool] }
+
+// Whether `t` is made of more types than one may be. All are counted, not how deep they nest.
+pub fn of_too_many(k: kinds, t: kinds.ty_id) -> bool needs { alloc } {
+    var todo: vec[kinds.ty_id] = [t]
+    var count = 0
+    while len(todo) > 0 {
+        let next = pop(mut todo)
+        count = count + 1
+        if count > most_types { return true }
+        match k.types[next] {
+            y_named(_, every) => append(mut todo, every),
+            y_fn(f) => {
+                for x in f.params { push(mut todo, x.ty) }
+                push(mut todo, f.ret)
+                append(mut todo, f.failing)
+            },
+            y_param(_) | y_int(_) | y_never => { },
+        }
+    }
+    false
+}
+
+fn sum(a: i64, b: i64) -> i64 { if a >= endless_bytes - b { endless_bytes } else { a + b } }
+
+fn times(a: i64, n: i64) -> i64 { if a > endless_bytes / n { endless_bytes } else { a * n } }
+
+fn up(n: i64, align: i64) -> i64 { if n >= endless_bytes { n } else { (n + align - 1) / align * align } }
+
+// One after the other, as C does it.
+fn row(c: mut context.cx, s: mut sizes, parts: slice[kinds.ty_id], room: i64) -> layout needs { alloc } {
+    var end = 0
+    var most = 1
+    for t in parts {
+        let one = laid(mut c, mut s, t)
+        end = sum(up(end, one.align), one.bytes)
+        most = max(most, one.align)
+    }
+    layout(bytes: up(sum(end, room), most), align: most)
+}
+
+// The size and the alignment of a value. A type parameter that stands for nothing yet counts nothing.
+fn laid(c: mut context.cx, s: mut sizes, t: kinds.ty_id) -> layout needs { alloc } {
+    with known = lookup(s.known, t) { return copy known } else { }
+    let found = measured(mut c, mut s, t)
+    insert(mut s.known, t, found)
+    found
+}
+
+fn measured(c: mut context.cx, s: mut sizes, t: kinds.ty_id) -> layout needs { alloc } {
+    var name = ""
+    var args: vec[kinds.ty_id] = []
+    match copy c.w.kinds.types[t] {
+        y_named(n, every) => {
+            name = copy n
+            append_moved(mut args, move every)
+        },
+        y_fn(f) => {
+            if f.pointer { return layout(bytes: 8, align: 8) }
+            var waits = false
+            if not f.open { for n in f.needed { if requirements.pauses(n) { waits = true } } }
+            return layout(bytes: if waits { 24 } else { 16 }, align: 8)
+        },
+        y_param(_) | y_int(_) | y_never => { return layout(bytes: 0, align: 1) },
+    }
+    for one in fixed { if one.name == name { return layout(bytes: max(one.bytes, 1), align: one.align) } }
+    if name == "array" and len(args) == 2 {
+        let of = laid(mut c, mut s, args[0])
+        // C has no array without elements.
+        var n = 1
+        if c.w.kinds.types[args[1]] is y_int(written) {
+            var held = u64(endless_bytes)
+            if wide.narrow(written) is some(small) { held = small }
+            n = max(i64(min(held, u64(endless_bytes))), 1)
+        }
+        return layout(bytes: times(of.bytes, n), align: of.align)
+    }
+    if name == "atomic" { return laid(mut c, mut s, args[0]) }
+    // The word of `src/mutex.h`, and behind it what it guards.
+    if name == "mutex" {
+        let of = laid(mut c, mut s, args[0])
+        let most = max(of.align, 4)
+        return layout(bytes: up(sum(up(4, of.align), of.bytes), most), align: most)
+    }
+    let fields = facts.fields(mut c.w, t)
+    var shape_is_id = false
+    var shape_is_struct = false
+    with info = lookup(c.w.types, name) {
+        match info.shape {
+            st_struct(_) => { shape_is_struct = true },
+            st_id => { shape_is_id = true },
+            st_enum(_) => { },
+        }
+    } else { }
+    if shape_is_struct {
+        var listed: vec[kinds.ty_id] = []
+        for f in fields { push(mut listed, f.ty) }
+        let one = row(mut c, mut s, listed, if name == "atomic.padded" { padding } else { 0 })
+        return layout(bytes: max(one.bytes, 1), align: one.align)
+    }
+    if shape_is_id { return layout(bytes: 4, align: 4) }
+    let listed = variants(mut c, t)
+    var tag = if len(listed) > 256 { 4 } else { 1 }
+    if null_box(c, t, listed) { tag = 0 }
+    var bytes = 0
+    var align = 1
+    for carried in listed {
+        let one = row(mut c, mut s, carried, 0)
+        bytes = max(bytes, one.bytes)
+        align = max(align, one.align)
+    }
+    let most = max(max(align, tag), 1)
+    layout(bytes: max(up(sum(up(tag, align), bytes), most), 1), align: most)
+}
+
+// What each variant carries. A union of errors has each of its enums whole.
+fn variants(c: mut context.cx, t: kinds.ty_id) -> vec[vec[kinds.ty_id]] needs { alloc } {
+    var out: vec[vec[kinds.ty_id]] = []
+    if copy c.w.kinds.types[t] is y_named(name, args) {
+        if name == "one_of" {
+            for a in args { push(mut out, [a]) }
+        } else if name == "option" or name == "maybe" {
+            push(mut out, [])
+            push(mut out, [args[0]])
+        } else if name == "result" {
+            push(mut out, [args[0]])
+            push(mut out, [args[1]])
+        } else {
+            var listed: vec[vec[kinds.ty_id]] = []
+            with info = lookup(c.w.types, name) {
+                if info.shape is st_enum(every) { for v in every { push(mut listed, copy v.carried) } }
+            } else { }
+            let given = facts.bound_args(c.w, name, args)
+            for carried in listed {
+                var filled: vec[kinds.ty_id] = []
+                for x in carried { push(mut filled, kinds.filled(mut c.w.kinds, x, given)) }
+                push(mut out, move filled)
+            }
+        }
+    }
+    out
+}
+
+// Of two variants, one empty and one with a `box` or a pointer in it, which is never null: no tag is needed.
+fn null_box(c: context.cx, t: kinds.ty_id, listed: slice[vec[kinds.ty_id]]) -> bool needs { alloc } {
+    if len(listed) != 2 or kinds.is_named(c.w.kinds, t, "one_of") { return false }
+    if (len(listed[0]) == 0) == (len(listed[1]) == 0) { return false }
+    let full = if len(listed[0]) == 0 { 1 } else { 0 }
+    for x in listed[full] { if kinds.is_named(c.w.kinds, x, "cptr") or kinds.is_named(c.w.kinds, x, "box") { return true } }
+    false
+}
+
+// The part of `t` that is too large by itself, or all of it.
+fn smallest(c: mut context.cx, s: mut sizes, t: kinds.ty_id) -> kinds.ty_id needs { alloc } {
+    var of: vec[kinds.ty_id] = []
+    var lies_in_place = false
+    if copy c.w.kinds.types[t] is y_named(name, args) {
+        if name == "array" or name == "atomic" or name == "mutex" {
+            push(mut of, args[0])
+            lies_in_place = true
+        }
+    }
+    if not lies_in_place { of = held(mut c, t) }
+    for x in of { if laid(mut c, mut s, x).bytes > most_bytes { return smallest(mut c, mut s, x) } }
+    t
+}
+
+// What the fields and the variants of `t` hold.
+fn held(c: mut context.cx, t: kinds.ty_id) -> vec[kinds.ty_id] needs { alloc } {
+    var out: vec[kinds.ty_id] = []
+    for f in facts.fields(mut c.w, t) { push(mut out, f.ty) }
+    for carried in variants(mut c, t) { append(mut out, carried) }
+    out
+}
+
+// The first type that is too large, of `t` and all that it holds or leads to.
+fn too_large(c: mut context.cx, s: mut sizes, t: kinds.ty_id) -> option[kinds.ty_id] needs { alloc } {
+    var todo: vec[kinds.ty_id] = [t]
+    while len(todo) > 0 {
+        let next = pop(mut todo)
+        var name = ""
+        var args: vec[kinds.ty_id] = []
+        match copy c.w.kinds.types[next] {
+            y_named(n, every) => {
+                name = copy n
+                append_moved(mut args, move every)
+            },
+            y_fn(f) => {
+                for x in f.params { push(mut todo, x.ty) }
+                push(mut todo, f.ret)
+                append(mut todo, f.failing)
+                continue
+            },
+            y_param(_) | y_int(_) | y_never => { continue },
+        }
+        // Most are plain names, and what a name stands for does not change.
+        if len(args) == 0 and not contains(c.w.types, name) { continue }
+        if contains(s.seen, next) { continue }
+        insert(mut s.seen, next, true)
+        if of_too_many(c.w.kinds, next) { return some(next) }
+        if laid(mut c, mut s, next).bytes > most_bytes { return some(smallest(mut c, mut s, next)) }
+        // What a `handle` or an end of a channel stands for is elsewhere, and may be larger without end.
+        if not contains(c.w.types, name) and not has_c_name(name) { append(mut todo, args) }
+        var inside = held(mut c, next)
+        append_moved(mut todo, move inside)
+    }
+    none
+}
+
+pub fn has_c_name(name: str) -> bool {
+    for one in own_c_names { if one == name { return true } }
+    false
+}
+
+// What a definition needs beside its types: a copy of a function, or of the methods of a type.
+pub type need = enum {
+    n_nothing,
+    n_texts(vec[kinds.ty_id]),
+    n_dyn(string, kinds.ty_id),
+    n_call(string, vec[kinds.ty_id]),
+    n_method(string, string, vec[kinds.ty_id]),
+}
+
+pub type use = struct { pub at: span, pub ty: kinds.ty_id, pub what: need }
+
+// Code that is there once for each choice of types: a function, a test, a constant or an invariant. The uses of its
+// examples come last, from `examples` on. `name` is that of a function, with its module.
+pub type code = struct {
+    pub part: i64,
+    pub at: span,
+    pub name: string,
+    pub others: vec[kinds.ty_id],
+    pub uses: vec[use],
+    pub examples: i64,
+    pub generics: vec[string],
+}
+
+// The order in which the Rust compiler looks at them.
+type stage = copy enum { s_fn, s_test, s_const, s_invariant } derives eq
+
+type found_code = struct { of_stage: stage, one: i64 }
+
+pub type gathered = struct { pub codes: vec[code], order: vec[found_code], functions: map[string, i64] }
+
+pub fn gather(c: mut context.cx, p: program, defs: slice[check.done]) -> gathered needs { alloc } {
+    var out = gathered(codes: [], order: [], functions: map.new())
+    for d in defs {
+        if d.outcome is done_tree(made) {
+            for one in made {
+                var others: vec[kinds.ty_id] = []
+                for l in one.body.locals { push(mut others, l.ty) }
+                var uses: vec[use] = []
+                var generics: vec[string] = []
+                var at = one.named_at
+                var of_stage = stage.s_test
+                if one.block is some(b) { in_block(c.w.kinds, one.body, b, mut uses) }
+                for list in [copy one.pre, copy one.post, copy one.audit_pre, copy one.audit_post] {
+                    for x in list { in_ex(c.w.kinds, one.body, x, mut uses) }
+                }
+                let examples = len(uses)
+                for e in one.examples { in_ex(c.w.kinds, one.body, e.value, mut uses) }
+                var named = ""
+                if one.fallback is some(x) {
+                    in_ex(c.w.kinds, one.body, x, mut uses)
+                    at = one.body.exprs[x].at
+                }
+                match one.kind {
+                    low_fn(name) => {
+                        of_stage = stage.s_fn
+                        named = copy name
+                        insert(mut out.functions, copy name, len(out.codes))
+                        with id = lookup(c.w.fns, name) {
+                            for g in c.w.sigs[id].generics { push(mut generics, copy g.name) }
+                            push(mut others, c.w.sigs[id].ret)
+                            append(mut others, c.w.sigs[id].failing)
+                        } else { }
+                    },
+                    low_const(_) => { of_stage = stage.s_const },
+                    low_test => { },
+                    low_invariant => { of_stage = stage.s_invariant },
+                }
+                push(mut out.order, found_code(of_stage: of_stage, one: len(out.codes)))
+                push(mut out.codes, code(
+                    part: d.part, at: at, name: move named, others: move others, uses: move uses, examples: examples,
+                    generics: move generics,
+                ))
+            }
+        }
+    }
+    out
+}
+
+fn in_block(k: kinds, b: hir.body, id: hir.block_id, out: mut vec[use]) needs { alloc } {
+    for s in b.blocks[id].stmts { in_stmt(k, b, s, mut out) }
+    if b.blocks[id].value is some(v) { in_ex(k, b, v, mut out) }
+}
+
+fn in_stmt(k: kinds, b: hir.body, s: hir.st, out: mut vec[use]) needs { alloc } {
+    match s.kind {
+        st_let(_, v) | st_destructure(_, v) | st_do(v) | st_discard(v) | st_assert(v) | st_failed(v) | st_yield(v) => in_ex(k, b, v, mut out),
+        st_assign(_, place, v) => {
+            in_ex(k, b, place, mut out)
+            in_ex(k, b, v, mut out)
+        },
+        st_defer(_, inner) => { for one in inner.kind { in_stmt(k, b, hir.st(at: inner.at, kind: copy one), mut out) } },
+        st_for(_, seq, run) | st_while(seq, run) => {
+            in_ex(k, b, seq, mut out)
+            in_block(k, b, run, mut out)
+        },
+        st_par(seq, item) => {
+            in_ex(k, b, seq, mut out)
+            in_ex(k, b, item, mut out)
+        },
+        st_await_par(seq, _, _, run) => {
+            in_ex(k, b, seq, mut out)
+            in_ex(k, b, run, mut out)
+        },
+    }
+}
+
+fn in_ex(k: kinds, b: hir.body, id: hir.ex_id, out: mut vec[use]) needs { alloc } {
+    var what = need.n_nothing
+    match copy b.exprs[id].kind {
+        x_join(parts) => {
+            var of: vec[kinds.ty_id] = []
+            for x in parts { push(mut of, b.exprs[x].ty) }
+            what = need.n_texts(move of)
+        },
+        x_dyn(value) => { what = need.n_dyn("", b.exprs[value].ty) },
+        x_call(c) => {
+            match c.callee {
+                to_fn(m, n) => { what = need.n_call(world.key(m, n), copy c.types) },
+                to_method(i, n) => { what = need.n_method(copy i, copy n, copy c.types) },
+                to_value(_) => { },
+            }
+        },
+        _ => { },
+    }
+    push(mut out, use(at: b.exprs[id].at, ty: b.exprs[id].ty, what: move what))
+    let under = typedump.described_under(k, b, id)
+    for x in under.inside { in_ex(k, b, x, mut out) }
+    for x in under.blocks { in_block(k, b, x, mut out) }
+}
+
+// The types in the text of a `t` that show themselves, and its type parameters, which may stand for such a type.
+fn shown_types(c: mut context.cx, t: kinds.ty_id) -> vec[kinds.ty_id] needs { alloc } {
+    var out: vec[kinds.ty_id] = []
+    var some_show = false
+    for row in c.w.impls { if row.of_interface == "show" { some_show = true } }
+    if not some_show { return out }
+    var todo: vec[kinds.ty_id] = [t]
+    var seen: vec[string] = []
+    while len(todo) > 0 {
+        let next = pop(mut todo)
+        var name = ""
+        var args: vec[kinds.ty_id] = []
+        match copy c.w.kinds.types[next] {
+            y_named(n, every) => {
+                name = copy n
+                append_moved(mut args, move every)
+            },
+            y_param(_) => {
+                push(mut out, next)
+                continue
+            },
+            y_fn(_) | y_int(_) | y_never => { continue },
+        }
+        var itself = false
+        for row in c.w.impls { if row.of_interface == "show" and row.of == name { itself = true } }
+        if itself {
+            push(mut out, next)
+            continue
+        }
+        append(mut todo, args)
+        // By name, since a type may hold ever larger ones of its own kind. Whatever differs in those is an argument.
+        if not kinds.holds(seen, name) {
+            push(mut seen, copy name)
+            var inside = held(mut c, next)
+            append_moved(mut todo, move inside)
+        }
+    }
+    out
+}
+
+type wanted = struct { one: i64, types: vec[kinds.ty_id] }
+
+// The type arguments that the method `id` of an impl takes where the method `sig` of its interface is called with
+// `types`, or none where they do not say all of them.
+pub fn impl_types(c: mut context.cx, sig: world.sig_id, types: slice[kinds.ty_id], id: world.sig_id) -> option[vec[kinds.ty_id]] needs { alloc } {
+    var given = map.new[string, kinds.ty_id]()
+    for i, generic in c.w.sigs[sig].generics { if i < len(types) { insert(mut given, copy generic.name, types[i]) } }
+    let open = solving.fresh(mut c, world.copied(c.w.sigs[id].generics))
+    var declared: vec[kinds.ty_id] = []
+    for x in c.w.sigs[sig].params { push(mut declared, x.ty) }
+    var written: vec[kinds.ty_id] = []
+    for x in c.w.sigs[id].params { push(mut written, x.ty) }
+    var solved = map.new[string, kinds.ty_id]()
+    for i, x in written {
+        if i < len(declared) {
+            let param = kinds.filled(mut c.w.kinds, x, open)
+            let got = kinds.filled(mut c.w.kinds, declared[i], given)
+            solving.solve(mut c, param, got, mut solved, false)
+        }
+    }
+    var taken: vec[kinds.ty_id] = []
+    var names: vec[string] = []
+    for generic in c.w.sigs[id].generics { push(mut names, "${generic.name}") }
+    for n in names {
+        if solving.found_in(solved, n) is some(t) { push(mut taken, t) } else { return none }
+    }
+    some(move taken)
+}
+
+// The method that a type's own impl has for `sig`.
+fn method(c: mut context.cx, g: gathered, face: str, sig: world.sig_id, types: slice[kinds.ty_id], out: mut vec[wanted]) needs { alloc } {
+    if len(types) == 0 { return }
+    var own = ""
+    if c.w.kinds.types[types[len(types) - 1]] is y_named(n, _) { own = copy n }
+    if len(own) == 0 { return }
+    let module = "{face} for {own}"
+    let key = world.key(module, c.w.sigs[sig].name)
+    var one = -1
+    with found = lookup(g.functions, key) { one = copy found } else { }
+    var mine: option[world.sig_id] = none
+    with found = lookup(c.w.fns, key) { mine = some(copy found) } else { }
+    if one < 0 { return }
+    if mine is some(id) {
+        if impl_types(mut c, sig, types, id) is some(taken) { push(mut out, wanted(one: one, types: move taken)) }
+    }
+}
+
+// The functions of the program that one use may call by itself, with their type arguments.
+fn called(c: mut context.cx, g: gathered, u: use, given: map[string, kinds.ty_id]) -> vec[wanted] needs { alloc } {
+    var out: vec[wanted] = []
+    match copy u.what {
+        n_nothing => { },
+        n_texts(of) => {
+            for t in of {
+                let real = kinds.filled(mut c.w.kinds, t, given)
+                for own in shown_types(mut c, real) {
+                    var listed: vec[world.sig_id] = []
+                    with found = lookup(c.w.interfaces, "show") { append(mut listed, found) } else { }
+                    for sig in listed { method(mut c, g, "show", sig, [own], mut out) }
+                }
+            }
+        },
+        n_dyn(_, value) => {
+            var face = ""
+            if copy c.w.kinds.types[u.ty] is y_named(_, of) {
+                if len(of) > 0 {
+                    if c.w.kinds.types[of[0]] is y_named(n, _) { face = copy n }
+                }
+            }
+            let own = kinds.filled(mut c.w.kinds, value, given)
+            var listed: vec[world.sig_id] = []
+            with found = lookup(c.w.interfaces, face) { append(mut listed, found) } else { }
+            for sig in listed { method(mut c, g, face, sig, [own], mut out) }
+        },
+        n_call(key, types) => {
+            var real: vec[kinds.ty_id] = []
+            for t in types { push(mut real, kinds.filled(mut c.w.kinds, t, given)) }
+            with found = lookup(g.functions, key) { push(mut out, wanted(one: copy found, types: move real)) } else { }
+        },
+        n_method(face, name, types) => {
+            var real: vec[kinds.ty_id] = []
+            for t in types { push(mut real, kinds.filled(mut c.w.kinds, t, given)) }
+            var listed: vec[world.sig_id] = []
+            with found = lookup(c.w.interfaces, face) { append(mut listed, found) } else { }
+            for sig in listed { if c.w.sigs[sig].name == name { method(mut c, g, face, sig, real, mut out) } }
+        },
+    }
+    out
+}
+
+type copy_of = struct { one: i64, given: map[string, kinds.ty_id] }
+
+// What of a program is too large to be built: its first type for each place, or that it needs too many copies.
+pub fn limits(p: program, c: mut context.cx, g: gathered) -> vec[world.finding] needs { alloc } {
+    var s = sizes(known: map.new(), seen: map.new())
+    var found: vec[world.finding] = []
+    for part in 0..len(p.parts) {
+        for item in p.parts[part].tree.items {
+            if item.kind is i_type(t) {
+                if len(t.generics) > 0 { continue }
+                let name = program.joined(program.module_of(p, part), program.text(p, part, t.name))
+                let own = kinds.plain(mut c.w.kinds, name)
+                if too_large(mut c, mut s, own) is some(ty) {
+                    // One that is too large only because of another type of the program is not told of.
+                    var theirs = false
+                    if c.w.kinds.types[ty] is y_named(n, args) { theirs = len(args) == 0 and contains(c.w.types, n) }
+                    if ty == own or not theirs { push(mut found, world.finding(part: part, code: "E0104", at: t.name.at)) }
+                }
+            }
+        }
+    }
+    if len(found) > 0 { return found }
+    var todo: vec[copy_of] = []
+    for of_stage in [stage.s_fn, stage.s_test, stage.s_const, stage.s_invariant] {
+        for x in g.order {
+            if x.of_stage == of_stage and len(g.codes[x.one].generics) == 0 { push(mut todo, copy_of(one: x.one, given: map.new())) }
+        }
+    }
+    var copies: map[string, bool] = map.new()
+    while len(todo) > 0 {
+        let next = pop(mut todo)
+        let part = g.codes[next.one].part
+        var large = false
+        var places: vec[span] = []
+        var every: vec[kinds.ty_id] = []
+        for t in g.codes[next.one].others {
+            push(mut places, g.codes[next.one].at)
+            push(mut every, t)
+        }
+        for u in g.codes[next.one].uses {
+            push(mut places, u.at)
+            push(mut every, u.ty)
+        }
+        for i, t in every {
+            let real = kinds.filled(mut c.w.kinds, t, next.given)
+            if too_large(mut c, mut s, real) is some(_) {
+                push(mut found, world.finding(part: part, code: "E0104", at: places[i]))
+                large = true
+                break
+            }
+        }
+        if large { continue }
+        for i in 0..len(g.codes[next.one].uses) {
+            let at = g.codes[next.one].uses[i].at
+            for w in called(mut c, g, g.codes[next.one].uses[i], next.given) {
+                for t in w.types {
+                    if too_large(mut c, mut s, t) is some(_) {
+                        push(mut found, world.finding(part: part, code: "E0104", at: at))
+                        return found
+                    }
+                }
+                if len(w.types) == 0 { continue }
+                var key = "{w.one}"
+                for t in w.types { append(mut key, " {kinds.shown(c.w.kinds, t)}") }
+                if contains(copies, key) { continue }
+                insert(mut copies, move key, true)
+                if len(copies) > most_copies {
+                    push(mut found, world.finding(part: part, code: "E0126", at: at))
+                    return found
+                }
+                var given = map.new[string, kinds.ty_id]()
+                for k, name in g.codes[w.one].generics { if k < len(w.types) { insert(mut given, copy name, w.types[k]) } }
+                push(mut todo, copy_of(one: w.one, given: move given))
+            }
+        }
+    }
+    found
+}

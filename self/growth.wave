@@ -1,0 +1,205 @@
+// Types and functions that come back to themselves with a type argument that grew. Each would need a copy for every one
+// of ever larger types.
+import context
+import facts
+import kinds
+import program
+import sizes
+import span
+import world
+
+// Where the type parameter `from` of a type or a function becomes a part of `to`, or all of it.
+type step = struct { from: string, to: string, grown: bool, part: i64, at: span }
+
+// The type parameters in `t`, and whether each is inside another type.
+type named_param = copy struct { id: kinds.ty_id, inside: bool }
+
+fn params(k: kinds, t: kinds.ty_id, inside: bool, out: mut vec[named_param]) needs { alloc } {
+    match k.types[t] {
+        y_param(_) => push(mut out, named_param(id: t, inside: inside)),
+        y_named(_, args) => { for a in args { params(k, a, true, mut out) } },
+        y_fn(f) => {
+            for x in f.params { params(k, x.ty, true, mut out) }
+            params(k, f.ret, true, mut out)
+            for x in f.failing { params(k, x, true, mut out) }
+        },
+        y_int(_) | y_never => { },
+    }
+}
+
+type place = copy struct { part: i64, at: span }
+
+// `owner` uses `callee` with these type arguments.
+fn used(k: kinds, owner: str, where_at: place, callee: str, generics: slice[string], types: slice[kinds.ty_id], out: mut vec[step]) needs { alloc } {
+    for i, g in generics {
+        if i >= len(types) { break }
+        var names: vec[named_param] = []
+        params(k, types[i], false, mut names)
+        for n in names {
+            if k.types[n.id] is y_param(p) {
+                push(mut out, step(from: "{owner}|{p}", to: "{callee}|{g}", grown: n.inside, part: where_at.part, at: where_at.at))
+            }
+        }
+    }
+}
+
+fn generic_names(listed: slice[world.generic]) -> vec[string] needs { alloc } {
+    var out: vec[string] = []
+    for g in listed { push(mut out, copy g.name) }
+    out
+}
+
+// The types of all that a value of the type `name` has inside, not looking into other types of the program. A type of the
+// library has its type arguments inside if it has no C type of its own, and one of the program those that are `kept`.
+fn held(c: context.cx, name: str, kept: map[string, bool]) -> vec[kinds.ty_id] needs { alloc } {
+    var out: vec[kinds.ty_id] = []
+    var todo = facts.parts(c.w, name)
+    while len(todo) > 0 {
+        let next = pop(mut todo)
+        match c.w.kinds.types[next] {
+            y_named(n, args) => {
+                var generics: vec[string] = []
+                var mine = false
+                with info = lookup(c.w.types, n) {
+                    mine = true
+                    var listed = generic_names(info.generics)
+                    append_moved(mut generics, move listed)
+                } else { }
+                for i, a in args {
+                    // One with too many is refused elsewhere.
+                    let taken = if mine { i < len(generics) and contains(kept, "{n}|{generics[i]}") } else { not sizes.has_c_name(n) }
+                    if taken { push(mut todo, a) }
+                }
+            },
+            y_fn(f) => {
+                for x in f.params { push(mut todo, x.ty) }
+                push(mut todo, f.ret)
+                append(mut todo, f.failing)
+            },
+            y_param(_) | y_int(_) | y_never => { },
+        }
+        push(mut out, next)
+    }
+    out
+}
+
+// The type parameters of which a value has one inside. Each round finds those that lead to one found before.
+fn kept_params(c: context.cx, types: slice[string]) -> map[string, bool] needs { alloc } {
+    var kept = map.new[string, bool]()
+    var more = true
+    while more {
+        more = false
+        for name in types {
+            var generics: vec[string] = []
+            with info = lookup(c.w.types, name) {
+                var listed = generic_names(info.generics)
+                append_moved(mut generics, move listed)
+            } else { }
+            for g in generics {
+                let key = "{name}|{g}"
+                if contains(kept, key) { continue }
+                for t in held(c, name, kept) {
+                    if c.w.kinds.types[t] is y_param(p) {
+                        if p == g {
+                            insert(mut kept, copy key, true)
+                            more = true
+                            break
+                        }
+                    }
+                }
+            }
+        }
+    }
+    kept
+}
+
+// Whether `to` is reached from `from`.
+fn leads(steps: slice[step], from: str, to: str) -> bool needs { alloc } {
+    var seen = map.new[string, bool]()
+    var todo: vec[string] = ["{from}"]
+    while len(todo) > 0 {
+        let at = pop(mut todo)
+        if contains(seen, at) { continue }
+        for s in steps { if s.from == at { push(mut todo, copy s.to) } }
+        insert(mut seen, move at, true)
+    }
+    contains(seen, to)
+}
+
+// Every step that grows and leads back to where it starts. A call by an interface on a type parameter is left out,
+// because nothing here says which function that is.
+pub fn endless(p: program, c: mut context.cx, g: sizes.gathered) -> vec[world.finding] needs { alloc } {
+    var steps: vec[step] = []
+    var names: vec[string] = []
+    var places: vec[place] = []
+    for part in 0..len(p.parts) {
+        for item in p.parts[part].tree.items {
+            if item.kind is i_type(t) {
+                push(mut names, program.joined(program.module_of(p, part), program.text(p, part, t.name)))
+                push(mut places, place(part: part, at: t.name.at))
+            }
+        }
+    }
+    let kept = kept_params(c, names)
+    for i, name in names {
+        for t in held(c, name, kept) {
+            if copy c.w.kinds.types[t] is y_named(n, args) {
+                var generics: vec[string] = []
+                with info = lookup(c.w.types, n) {
+                    var listed = generic_names(info.generics)
+                    append_moved(mut generics, move listed)
+                } else { }
+                used(c.w.kinds, name, places[i], n, generics, args, mut steps)
+            }
+        }
+    }
+    for one in g.codes {
+        if len(one.name) == 0 { continue }
+        let owner = replace_all(one.name, "|", ".")
+        for i, u in one.uses {
+            if i >= one.examples { break }
+            let here = place(part: one.part, at: u.at)
+            match copy u.what {
+                n_call(key, types) => {
+                    var generics: vec[string] = []
+                    with id = lookup(c.w.fns, key) {
+                        var listed = generic_names(c.w.sigs[id].generics)
+                        append_moved(mut generics, move listed)
+                    } else { }
+                    used(c.w.kinds, owner, here, replace_all(key, "|", "."), generics, types, mut steps)
+                },
+                n_method(face, name, types) => {
+                    if len(types) == 0 { continue }
+                    var own = ""
+                    if c.w.kinds.types[types[len(types) - 1]] is y_named(n, _) { own = copy n }
+                    let module = "{face} for {own}"
+                    var mine: option[world.sig_id] = none
+                    with found = lookup(c.w.fns, world.key(module, name)) { mine = some(copy found) } else { }
+                    var listed: vec[world.sig_id] = []
+                    with found = lookup(c.w.interfaces, face) { append(mut listed, found) } else { }
+                    if mine is some(id) {
+                        for sig in listed {
+                            if c.w.sigs[sig].name != name { continue }
+                            var taken: vec[kinds.ty_id] = []
+                            if sizes.impl_types(mut c, sig, types, id) is some(found) { append(mut taken, found) }
+                            let generics = generic_names(c.w.sigs[id].generics)
+                            used(c.w.kinds, owner, here, "{module}.{name}", generics, taken, mut steps)
+                        }
+                    }
+                },
+                n_nothing | n_texts(_) | n_dyn(_, _) => { },
+            }
+        }
+    }
+    var out: vec[world.finding] = []
+    for s in steps {
+        if not s.grown or not leads(steps, s.to, s.from) { continue }
+        var twice = false
+        if len(out) > 0 {
+            let last = len(out) - 1
+            twice = out[last].part == s.part and out[last].at.start == s.at.start and out[last].at.end == s.at.end
+        }
+        if not twice { push(mut out, world.finding(part: s.part, code: "E0126", at: s.at)) }
+    }
+    out
+}

@@ -97,7 +97,9 @@ pub fn typed(source: Arc<Source>) -> String {
             }
         }
     }
-    let whole: Vec<&Diag> = whole.iter().filter(|d| d.refuses() && !d.code.starts_with("E08")).collect();
+    // Only a program that is right in every other way is looked at for its sizes.
+    let large = if diags.iter().any(Diag::refuses) { vec![] } else { crate::size::limits(&world, &program) };
+    let whole: Vec<&Diag> = whole.iter().chain(&large).filter(|d| d.refuses() && !d.code.starts_with("E08")).collect();
     p.out.push_str("whole\n");
     p.findings("  error", &source, &whole);
     p.out

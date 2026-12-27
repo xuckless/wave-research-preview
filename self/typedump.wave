@@ -61,6 +61,11 @@ pub fn typed(l: load.loaded) -> string needs { alloc } {
             },
         }
     }
+    line(mut p, 0, "whole")
+    for f in checked.whole {
+        let path = l.program.parts[f.part].path
+        line(mut p, 1, "error {f.code} {path} {places(f.at)}")
+    }
     replace(mut p.out, "")
 }
 
@@ -77,6 +82,22 @@ fn tree_text(k: kinds, d: check.lowered) -> string needs { alloc }
 fn no_bad(text: str) -> bool {
     for line in lines(text) { if starts_with(trim(line), "bad : ") { return false } }
     true
+}
+
+// An expression as it is printed, without the places, so that equal text means equal code.
+pub fn without_places(k: kinds, b: hir.body, e: hir.ex_id) -> string needs { alloc } {
+    var p = printer(out: "")
+    ex(mut p, k, b, 0, e)
+    var out = ""
+    for word in split(p.out, " ") {
+        let parts = collect(split(word, ".."))
+        if len(parts) == 2 {
+            if parse_i64(trim(parts[0])) is some(_) { continue }
+        }
+        append(mut out, word)
+        append(mut out, " ")
+    }
+    out
 }
 
 fn definition(p: mut printer, k: kinds, d: check.lowered) needs { alloc } {
@@ -282,7 +303,7 @@ fn pattern(found: hir.pat) -> string needs { alloc } {
 }
 
 // What a line says of an expression, and which expressions and blocks stand under it.
-type node = struct { head: string, inside: vec[hir.ex_id], blocks: vec[hir.block_id] }
+pub type node = struct { pub head: string, pub inside: vec[hir.ex_id], pub blocks: vec[hir.block_id] }
 
 fn bare(head: move string) -> node needs { alloc } { node(head: move head, inside: [], blocks: []) }
 
@@ -291,6 +312,11 @@ fn over(head: move string, inside: move vec[hir.ex_id]) -> node needs { alloc } 
 }
 
 fn one(word: str, a: hir.ex_id) -> node needs { alloc } { over("{word}", [a]) }
+
+// The same of one expression, for what walks a tree without printing it.
+pub fn described_under(k: kinds, b: hir.body, id: hir.ex_id) -> node needs { alloc } {
+    described(k, b, b.exprs[id].kind)
+}
 
 fn described(k: kinds, b: hir.body, kind: hir.ex_kind) -> node needs { alloc } {
     match kind {

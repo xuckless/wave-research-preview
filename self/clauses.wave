@@ -1,0 +1,195 @@
+// The contracts of a function and the invariants of a type: what each clause may say, and whether it says anything.
+import context
+import facts
+import fit
+import hir
+import infer
+import kinds
+import names
+import program
+import span
+import tree
+import typedump
+import world
+
+// The clauses of one function, as they were lowered.
+pub type stated = struct {
+    pub pre: vec[hir.ex_id],
+    pub post: vec[hir.ex_id],
+    pub audit_pre: vec[hir.ex_id],
+    pub audit_post: vec[hir.ex_id],
+    pub examples: vec[shown],
+}
+
+pub type shown = copy struct { pub trapping: bool, pub value: hir.ex_id }
+
+// The locals that a clause may name to say something about the function.
+type about = enum { any_local, changed_ones(vec[i64]) }
+
+// Checks the clauses of `f`, whose parameters are declared and whose result is the local `result`. They may allocate and
+// nothing else, whatever the function does, and they only look at the parameters.
+pub fn clauses(p: program, c: mut context.cx, f: tree.fn_def, sig: world.sig_id, result: i64) -> stated needs { alloc } {
+    var out = stated(pre: [], post: [], audit_pre: [], audit_post: [], examples: [])
+    var origins: vec[hir.origin] = []
+    for i in 0..len(c.body.locals) {
+        push(mut origins, c.body.locals[i].origin)
+        c.body.locals[i].origin = hir.origin.o_ref(false)
+    }
+    var needed: vec[string] = []
+    push(mut needed, "alloc")
+    let top = context.top(c)
+    let mine = replace(mut c.frames[top], context.a_frame(context.returns.r_clause, move needed))
+    context.push_scope(mut c)
+    let kind = c.w.sigs[sig].kind
+    let yields = kind == fn_access or kind == fn_iter
+    let boolean = c.usual.boolean
+    for one in f.clauses {
+        c.in_audit = one.audited
+        let named = len(c.named)
+        let compared = len(c.compared)
+        let before = len(c.w.found)
+        match copy one.kind {
+            c_requires(x) => {
+                let e = fit.expr_as(p, mut c, x, boolean)
+                vacuous(mut c, e, about.any_local, named, compared, before)
+                if one.audited { push(mut out.audit_pre, e) } else { push(mut out.pre, e) }
+            },
+            c_ensures(x) => {
+                var gone: vec[i64] = []
+                var changed: vec[i64] = []
+                for i, param in c.w.sigs[sig].params {
+                    if param.mode == m_move { push(mut gone, i) }
+                    if param.mode == m_mut { push(mut changed, i) }
+                }
+                var moved: vec[i64] = []
+                for i in gone {
+                    if context.class(c, c.body.locals[i].ty) != k_copy { push(mut moved, i) }
+                }
+                c.moved_in = some(move moved)
+                // What was yielded is over by the time an `ensures` is checked.
+                var bound = false
+                if context.find(c, "result") is some(_) { bound = true }
+                if not bound and not yields {
+                    let last = len(c.scopes) - 1
+                    push(mut c.scopes[last], context.binding(name: "result", local: result))
+                }
+                let e = fit.expr_as(p, mut c, x, boolean)
+                c.moved_in = none
+                push(mut changed, result)
+                vacuous(mut c, e, about.changed_ones(move changed), named, compared, before)
+                if one.audited { push(mut out.audit_post, e) } else { push(mut out.post, e) }
+            },
+            c_example(x) => push(mut out.examples, one_case(p, mut c, x, false, mine.needed, one.at)),
+            c_traps(x) => push(mut out.examples, one_case(p, mut c, x, true, mine.needed, one.at)),
+            c_changes(paths) => { for path in paths { changed_path(p, mut c, sig, path) } },
+        }
+    }
+    c.in_audit = false
+    context.pop_scope(mut c)
+    for i, origin in origins { c.body.locals[i].origin = origin }
+    c.frames[top] = move mine
+    out
+}
+
+// An example calls the function from outside, where its parameters mean nothing.
+fn one_case(p: program, c: mut context.cx, x: tree.expr_id, trapping: bool, declared: slice[string], at: span) -> shown needs { alloc } {
+    for n in declared {
+        if n != "alloc" and n != "ffi.vouched" and n != "ffi.threads" {
+            context.say(mut c, "E0603", at)
+            break
+        }
+    }
+    let inside = replace(mut c.scopes, [[]])
+    // Where it calls C, only a compiled program runs it.
+    let top = context.top(c)
+    let needed = copy c.frames[top].needed
+    push(mut c.frames[top].needed, "ffi.vouched")
+    push(mut c.frames[top].needed, "ffi.threads")
+    let value = if trapping { infer.expr(p, mut c, x, none) } else { fit.expr_as(p, mut c, x, c.usual.boolean) }
+    _ = replace(mut c.frames[top].needed, move needed)
+    _ = replace(mut c.scopes, move inside)
+    shown(trapping: trapping, value: value)
+}
+
+// A clause that cannot be false, or says nothing about the function, is no contract.
+fn vacuous(c: mut context.cx, e: hir.ex_id, meant: about, named: i64, compared: i64, before: i64) needs { alloc } {
+    // What was refused may have been what says something.
+    var found = len(c.w.found) > before
+    for k in named..len(c.named) {
+        if c.body.exprs[c.named[k]].kind is x_local(i) {
+            match meant {
+                any_local => { found = true },
+                changed_ones(listed) => { for x in listed { if x == i { found = true } } },
+            }
+        }
+    }
+    var same = false
+    for k in compared..len(c.compared) {
+        if copy c.body.exprs[c.compared[k]].kind is x_binary(_, a, b) {
+            if typedump.without_places(c.w.kinds, c.body, a) == typedump.without_places(c.w.kinds, c.body, b) { same = true }
+        }
+    }
+    if same or not found { context.say(mut c, "E0601", context.at_of(c, e)) }
+}
+
+// The parameter and fields that one path of a `changes` clause names.
+fn changed_path(p: program, c: mut context.cx, sig: world.sig_id, path: tree.path) needs { alloc } {
+    var parts: vec[string] = []
+    for s in path.parts { push(mut parts, "{names.shown(program.tree_of(p, c.part).names, s)}") }
+    var ty = c.usual.never
+    var found = false
+    for param in c.w.sigs[sig].params {
+        if param.name == parts[0] and param.mode == m_mut {
+            ty = param.ty
+            found = true
+            break
+        }
+    }
+    if not found {
+        context.say(mut c, "E0604", path.at)
+        return
+    }
+    for step in 1..len(parts) {
+        let of = context.peel(c, ty)
+        var next: option[kinds.ty_id] = none
+        for f in facts.fields(mut c.w, of) { if f.name == parts[step] { next = some(f.ty) } }
+        let into = context.opt(next) else {
+            context.say(mut c, "E0117", path.at)
+            return
+        }
+        if infer.is_hidden_field(p, c, context.head(c, of), parts[step]) {
+            context.say(mut c, "E0127", path.at)
+            return
+        }
+        ty = into
+    }
+}
+
+// One invariant of a type. Fields are written bare, so each stands for a place in local 0.
+pub fn type_rule(p: program, c: mut context.cx, t: tree.type_def, x: tree.expr_id) -> hir.ex_id needs { alloc } {
+    let name = program.joined(program.module_of(p, c.part), program.text(p, c.part, t.name))
+    let generics = world.bounded(p, c.w, t.generics, c.part)
+    var given: vec[kinds.ty_id] = []
+    for g in generics { push(mut given, kinds.param(mut c.w.kinds, g.name)) }
+    var needed: vec[string] = []
+    push(mut needed, "alloc")
+    context.open(mut c, generics, context.a_frame(context.returns.r_clause, move needed))
+    let this = kinds.named(mut c.w.kinds, name, move given)
+    _ = context.hidden(mut c, "", t.name.at, this, hir.origin.o_ref(false))
+    let fields = facts.fields(mut c.w, this)
+    for f in fields { _ = context.declare(mut c, f.name, t.name.at, f.ty, hir.origin.o_ref(false)) }
+    let value = fit.expr_as(p, mut c, x, c.usual.boolean)
+    // After the fields come the locals of its closures.
+    var private: vec[string] = []
+    with info = lookup(c.w.types, name) { append(mut private, copy info.private) } else { }
+    var told: vec[span] = []
+    for id in c.named {
+        if c.body.exprs[id].kind is x_local(i) {
+            if i >= 1 and i <= len(fields) {
+                if not kinds.holds(private, fields[i - 1].name) { push(mut told, c.body.exprs[id].at) }
+            }
+        }
+    }
+    for at in told { context.say(mut c, "E0608", at) }
+    value
+}

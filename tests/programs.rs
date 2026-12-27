@@ -1449,14 +1449,12 @@ fn same_names(root: &Path, program: &Path, files: &[&Path]) {
 /// What `self/` does not check in a body yet, and where each reason must not come up. A reason without a row fails the test,
 /// and so does a row whose reason comes up nowhere: what is built takes its row away and cannot come back.
 const UNBUILT: &[(&str, &[&str])] = &[
-    ("contract", &[]),
     ("embed", &["self/"]),
     ("yield", &[]),
     ("c", &["self/"]),
     ("nursery", &["self/"]),
     ("par for", &["self/"]),
     ("isolate", &[]),
-    ("invariant", &["self/"]),
     ("channel", &["self/"]),
     ("for in move", &["self/"]),
     ("else of a value", &["self/"]),
@@ -1470,13 +1468,16 @@ const WHOLE: &[(&str, &str)] = &[
     ("experiments/", "programs kept for the mistake that such a check finds"),
 ];
 
+/// What `self/` also says of a program as a whole: what is too large.
+const SAID_OF_SIZES: &[&str] = &["  error E0104 ", "  error E0126 "];
+
 /// The parts of a dump of typed trees for one file: how far it got, what each definition says, and what is said of the
 /// program as a whole.
-fn definitions(chunk: &str) -> (&str, std::collections::BTreeMap<&str, Vec<&str>>, bool) {
+fn definitions(chunk: &str) -> (&str, std::collections::BTreeMap<&str, Vec<&str>>, Vec<&str>) {
     let mut lines = chunk.lines().skip(1);
     let head = lines.next().unwrap_or("");
     let mut defs = std::collections::BTreeMap::new();
-    let (mut now, mut whole, mut said): (Option<&mut Vec<&str>>, bool, bool) = (None, false, false);
+    let (mut now, mut whole, mut said): (Option<&mut Vec<&str>>, bool, Vec<&str>) = (None, false, Vec::new());
     for line in lines {
         if line.starts_with("def ") {
             now = Some(defs.entry(line).or_insert_with(Vec::new));
@@ -1485,7 +1486,9 @@ fn definitions(chunk: &str) -> (&str, std::collections::BTreeMap<&str, Vec<&str>
         } else if let Some(of) = &mut now {
             of.push(line);
         } else {
-            said |= whole;
+            if whole {
+                said.push(line);
+            }
         }
     }
     (head, defs, said)
@@ -1509,8 +1512,16 @@ fn same_bodies(root: &Path, program: &Path, files: &[&Path]) {
     let mut checked = 0;
     for (file, (a, b)) in files.iter().zip(ours.iter().zip(&theirs)) {
         let path = file.to_string_lossy().replace('\\', "/");
-        let ((a_head, a, a_whole), (b_head, b, _)) = (definitions(a), definitions(b));
-        if a_whole {
+        let ((a_head, a, mut a_whole), (b_head, b, b_whole)) = (definitions(a), definitions(b));
+        // Where all of a file is built, sizes are said alike. What else is said of a whole program has a row.
+        if b.values().all(|y| !y.first().is_some_and(|line| line.starts_with("  unbuilt "))) {
+            let sizes = a_whole.iter().copied().filter(|line| SAID_OF_SIZES.iter().any(|code| line.starts_with(code))).collect::<Vec<_>>();
+            if sizes != b_whole {
+                wrong.push(format!("{path}: of the whole program {sizes:?} here and {b_whole:?} there"));
+            }
+            a_whole.retain(|line| !sizes.contains(line));
+        }
+        if !a_whole.is_empty() {
             match WHOLE.iter().position(|row| path.starts_with(row.0)) {
                 Some(row) => whole[row] += 1,
                 None => wrong.push(format!("{path}: refused for the program as a whole, and no row of WHOLE has its folder")),

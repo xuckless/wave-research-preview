@@ -1,0 +1,4 @@
+// E0104 what is put between the fields to align them counts as well
+type full = struct { held: array[u8, 16777216] }
+
+type padded = struct { held: array[u8, 16777209], last: u64 }
