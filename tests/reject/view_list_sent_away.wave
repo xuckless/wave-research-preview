@@ -1,0 +1,9 @@
+// E0213 a list of views is lent, so no isolate takes it over.
+import isolate
+
+fn work(a: move array[str, 2]) -> i64 { len(a[0]) }
+
+fn f(s: str) needs { par, alloc, io.clock } {
+    let a = [s, s]
+    _ = catch isolate.run(mb(1), ms(100), work, move a)
+}

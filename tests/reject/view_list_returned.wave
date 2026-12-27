@@ -1,0 +1,5 @@
+// E0201 a list of views is a view, and no function gives it back, also with `from`.
+type err = enum { no }
+fn view_of(s: str) -> str from s fails err { s }
+
+fn f(s: str) -> array[str, 2] from s { [s, s] }

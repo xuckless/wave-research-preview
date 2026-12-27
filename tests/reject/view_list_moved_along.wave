@@ -1,0 +1,10 @@
+// E0201 a list of views is a view, and no `move` closure takes it.
+type err = enum { no }
+fn view_of(s: str) -> str from s fails err { s }
+
+fn f(s: str) needs { suspend, alloc } {
+    let a = [s, s]
+    await nursery n {
+        spawn(n, fn[move a]() { _ = len(a[0]) })
+    }
+}

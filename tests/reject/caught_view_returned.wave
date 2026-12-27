@@ -1,0 +1,5 @@
+// E0201 a caught view is a view, and no function gives it back.
+type err = enum { no }
+fn view_of(s: str) -> str from s fails err { s }
+
+fn f(s: str) -> result[str, err] from s { catch view_of(s) }

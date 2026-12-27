@@ -1,0 +1,47 @@
+// A list written in place and a caught value may hold views, and are views themselves: they go down and are read.
+import isolate
+import term
+
+type err = enum { empty } derives show
+
+fn rest(s: str) -> str from s fails err {
+    if len(s) == 0 { fail empty }
+    s[1..]
+}
+
+fn lengths(a: array[str, 2]) -> i64 { len(a[0]) + len(a[1]) }
+
+fn length(a: result[str, err]) -> i64 {
+    match a {
+        ok(s) => len(s),
+        err(_) => 0,
+    }
+}
+
+fn main() needs { io.term, io.clock, alloc, par, suspend } {
+    let text = "number {12345}"
+    let written: array[str, 2] = [text[0..6], text[7..]]
+    let nested = [written[0..], written[0..]]
+    let caught: result[str, err] = catch rest(text)
+    let both = [catch rest(text), catch rest("")]
+    let made: result[str, err] = ok(text[7..])
+    term.print("{lengths(written)} {len(nested[1][1])} {length(caught)} {length(both[0])} {length(both[1])} {length(made)}")
+    await nursery n {
+        spawn(n, fn() { term.print("{lengths(written)} {length(caught)}") })
+    }
+    let apart = catch isolate.run(mb(1), ms(5000), lengths, written)
+    let other = catch await isolate.run(mb(1), ms(5000), length, caught)
+    match apart {
+        ok(x) => term.print("{x}"),
+        err(why) => term.print("{why}"),
+    }
+    match other {
+        ok(x) => term.print("{x}"),
+        err(why) => term.print("{why}"),
+    }
+    // What is made for the `match` alone lasts as long as it does.
+    match catch rest("temporary {text}") {
+        ok(s) => term.print(s),
+        err(_) => { },
+    }
+}

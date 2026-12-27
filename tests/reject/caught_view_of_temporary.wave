@@ -1,0 +1,11 @@
+// E0303 the text that the view refers into ends with the statement.
+type err = enum { no }
+fn view_of(s: str) -> str from s fails err { s }
+
+fn f(n: i64) -> i64 needs { alloc } {
+    let a = catch view_of("{n}")
+    match a {
+        ok(x) => len(x),
+        err(_) => 0,
+    }
+}

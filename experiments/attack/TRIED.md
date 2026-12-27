@@ -53,6 +53,11 @@ Nothing here is proved; "held" means the programs that were written did not get 
 | memcmp and padding, hashing | only plain numbers | read only | f57f0462 |
 | room made before a loop (room.rs) | no more than before | read only | f57f0462 |
 
+- SPEC said references are never put in a container, and the library did it with a list and a `catch`: both are views
+  themselves now, and `array[str, 2]` and `result[str, err]` may be written. Field, result of a function, `move`
+  capture, generic, channel, temporary and isolate by `move`: refused. A task and an isolate that only read one: as with
+  any view. 2026-12-27.
+
 ## Every kind of expression, and where the roots of a view of that kind come from
 
 Since 2026-12-27 the class of the type decides: what is a view refers into all that its parts do. Every build stops
@@ -88,7 +93,4 @@ with an internal error where a view holds nothing though a part of it holds some
 
 ## Open, for the owner to decide
 
-1. SPEC says references are never "placed in a container, used as a type argument". The library does both:
-   `for group in [places[0..n], options[0..m]]` in std/flags.wave, `catch` of a text lent in std/json.wave. Since 769e6ef9
-   these are held like the views in them. Choices: say so in SPEC, or refuse them and change the library.
-   Recommended: say so.
+Nothing from the first round.
