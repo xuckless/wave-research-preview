@@ -39,7 +39,7 @@ GO_ASKS = [
     ("idle", lambda v: "close_notify; in time"),
 ]
 # These take as long as the pause of `tls`, so once is enough.
-ONCE = [("junk", lambda v: '200 "hello"; in time')]
+ONCE = [("junk", lambda v: '200 "hello"; remote error: tls: bad record MAC; in time')]
 # Certificate, roots, the name that Go asks for, and what it says of it. Ours hears that it was refused.
 REFUSED = [("ec", "root", "example.org", "err another name"), ("ec", "other", "localhost", "err unknown root"),
            ("past", "root", "localhost", "err not valid now"), ("future", "root", "localhost", "err not valid now")]

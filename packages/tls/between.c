@@ -2,6 +2,8 @@
 #include "with-s2n.h"
 #include "api/s2n.h"
 #include "error/s2n_errno.h"
+#include "tls/s2n_alerts.h"
+#include "tls/s2n_connection.h"
 #include "utils/s2n_safety.h"
 #include <errno.h>
 #include <openssl/crypto.h>
@@ -76,6 +78,20 @@ static const int KINDS[] = {
     [S2N_ERR_T_USAGE] = WAVE_TLS_OURS,
 };
 
+/* Which alert says each failure to the other side. s2n-tls would only say `close_notify`, since how soon an alert comes could
+ * tell how far a guess got. Here nothing goes out before the pause is over, see tls.wave. */
+static const uint8_t SAYS[] = {
+    [WAVE_TLS_BROKEN] = S2N_TLS_ALERT_DECODE_ERROR,
+    [WAVE_TLS_NOTHING_SHARED] = S2N_TLS_ALERT_HANDSHAKE_FAILURE,
+    [WAVE_TLS_WRONG_NAME] = S2N_TLS_ALERT_BAD_CERTIFICATE,
+    [WAVE_TLS_UNKNOWN_ROOT] = S2N_TLS_ALERT_UNKNOWN_CA,
+    [WAVE_TLS_EXPIRED] = S2N_TLS_ALERT_CERTIFICATE_EXPIRED,
+    [WAVE_TLS_NOT_YET_VALID] = S2N_TLS_ALERT_BAD_CERTIFICATE,
+    [WAVE_TLS_BAD_CERTIFICATE] = S2N_TLS_ALERT_BAD_CERTIFICATE,
+    [WAVE_TLS_NO_MEMORY] = S2N_TLS_ALERT_INTERNAL_ERROR,
+    [WAVE_TLS_OURS] = S2N_TLS_ALERT_INTERNAL_ERROR,
+};
+
 static int meaning(int error) {
     for (size_t i = 0; i < sizeof MEANINGS / sizeof *MEANINGS; i++) {
         if (MEANINGS[i].error == error) return MEANINGS[i].means;
@@ -144,6 +160,11 @@ struct wave_tls_session {
     struct wave_tls_went *went;
 };
 
+/* An alert that s2n-tls has chosen itself stays. */
+static void say(struct wave_tls_session *s, uint8_t alert) {
+    if (!s->with->reader_alert_out) s->with->reader_alert_out = alert;
+}
+
 static size_t least(size_t a, size_t b) { return a < b ? a : b; }
 
 static int comes(void *at, uint8_t *to, uint32_t len) {
@@ -196,6 +217,7 @@ static void lend(struct wave_tls_session *s, const uint8_t *in, size_t have, int
 /* `result` of s2n-tls as one of ours. */
 static int over(struct wave_tls_session *s, int64_t result, s2n_blocked_status blocked) {
     int how = result < 0 ? meaning(s2n_errno) : WAVE_TLS_DONE;
+    if (how != WAVE_TLS_DONE && (size_t)how < sizeof SAYS && SAYS[how]) say(s, s2n_errno == S2N_ERR_DECRYPT ? S2N_TLS_ALERT_BAD_RECORD_MAC : SAYS[how]);
     s->in = NULL, s->out = NULL, s->went = NULL;
     return how == WAVE_TLS_WANTS_BYTES && blocked == S2N_BLOCKED_ON_WRITE ? WAVE_TLS_WANTS_ROOM : how;
 }
@@ -232,6 +254,7 @@ int wave_tls_end(struct wave_tls_session *s, uint8_t *out, size_t room, struct w
     return over(s, s2n_shutdown_send(s->with, &blocked), blocked);
 }
 
+void wave_tls_unexpected(struct wave_tls_session *s) { say(s, S2N_TLS_ALERT_UNEXPECTED_MESSAGE); }
 int wave_tls_alert(struct wave_tls_session *s) { return s2n_connection_get_alert(s->with); }
 const char *wave_tls_protocol(struct wave_tls_session *s) { return s2n_get_application_protocol(s->with); }
 uint64_t wave_tls_pause(struct wave_tls_session *s) { return s2n_connection_get_delay(s->with); }

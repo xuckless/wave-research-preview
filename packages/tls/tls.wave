@@ -58,6 +58,7 @@ extern "c" fn wave_tls_write(session: cptr[wave_tls_session], from: slice[u8], s
 extern "c" fn wave_tls_end(session: cptr[wave_tls_session], out: mut slice[u8], room: c_size, went: mut wave_tls_went) -> c_int needs { ffi, io.clock, alloc }
     requires i64(room) <= len(out)
 extern "c" fn wave_tls_alert(session: cptr[wave_tls_session]) -> c_int needs { ffi }
+extern "c" fn wave_tls_unexpected(session: cptr[wave_tls_session]) needs { ffi }
 extern "c" fn wave_tls_protocol(session: cptr[wave_tls_session]) -> option[cptr[c_char]] needs { ffi }
 extern "c" fn wave_tls_pause(session: cptr[wave_tls_session]) -> u64 needs { ffi, io.clock }
 
@@ -381,7 +382,10 @@ fn shaken(s: mut session) -> step fails tls_err needs { ffi, io.clock, io.rand, 
 {
     if s.stage == alone and len(s.src) > 0 {
         // Whoever speaks something else, such as HTTP, would be waited for, since its first bytes promise more.
-        if s.src[0] != ALERT and s.src[0] != HANDSHAKE { fail failure(mut s, BROKEN) }
+        if s.src[0] != ALERT and s.src[0] != HANDSHAKE {
+            wave_tls_unexpected(s.state)
+            fail failure(mut s, BROKEN)
+        }
         s.stage = shaking
     }
     var room = new_room()

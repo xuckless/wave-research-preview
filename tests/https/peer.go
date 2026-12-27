@@ -256,8 +256,8 @@ var does = map[string]func(client) string{
 		conn.NetConn().Write([]byte("\x17\x03\x03\x00\x20" + strings.Repeat("j", 32)))
 		start := time.Now()
 		other := c.still()
-		end(conn)
-		return other + "; " + took(start, 9, 31)
+		_, how := end(conn)
+		return other + "; " + how + "; " + took(start, 9, 31)
 	},
 	"no_tls": func(c client) string {
 		conn := c.plain()
