@@ -467,7 +467,7 @@ impl<'a> Emit<'a> {
             Glue::Show => self.show_body(ty, Shown::Parts),
             Glue::Sides => {
                 let (show, to) = (self.glue(Glue::Show, ty), if self.by_pointer(ty, false) { "" } else { "&" });
-                format!("string text = string_empty; string_c(&text, what); string_c(&text, \": the sides are \"); {show}(&text, {to}a); string_c(&text, \" and \"); {show}(&text, {to}b);\nwave_trap_text(at, text);")
+                format!("string text = string_empty, first = string_empty, second = string_empty; {show}(&first, {to}a); {show}(&second, {to}b);\nstring_c(&text, what); string_c(&text, \": the sides are \"); string_sides(&text, first, second);\nwave_trap_text(at, text);")
             }
             Glue::Hash => self.hash_body(ty),
         };

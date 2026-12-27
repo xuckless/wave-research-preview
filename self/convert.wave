@@ -135,7 +135,8 @@ pub fn named_type(p: program, w: mut world, r: reading, written: str, given: mov
         return kinds.never(mut w.kinds)
     }
     if arity != len(given) {
-        say(mut w, "E0103", r.part, at)
+        // Whoever wrote a refused name meant their own type, which has been told.
+        if not contains(w.refused, written) { say(mut w, "E0103", r.part, at) }
         return kinds.never(mut w.kinds)
     }
     for i, a in given {

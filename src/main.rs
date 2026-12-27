@@ -195,6 +195,11 @@ fn command() -> ExitCode {
             Err(why) => told(Err(why)),
         };
     }
+    if let ["explain"] = words[..] {
+        let modules: std::collections::BTreeSet<&str> = types::library_modules().filter(|m| !types::LATER_MODULES.contains(m)).collect();
+        eprintln!("usage: wave explain CODE | MODULE\n\nThe modules of the library: {}.", modules.into_iter().collect::<Vec<_>>().join(", "));
+        return ExitCode::from(2);
+    }
     if let ["explain", code] = words[..] {
         return explained(code);
     }

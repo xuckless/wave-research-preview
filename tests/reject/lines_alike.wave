@@ -1,0 +1,5 @@
+// E0613 two texts that look alike are told apart
+test "body" {
+    let got = "a\n"
+    assert got == r#"a\n"#
+}

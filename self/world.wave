@@ -88,6 +88,8 @@ pub type world = struct {
     // The row of each type of the language in `tables.builtins`.
     pub builtin: map[string, i64],
     pub found: vec[finding],
+    // The types of the program that have a name of the library or of the language.
+    pub refused: map[string, bool],
     // Set while the type of a constant is read, where a `str` may be in a table of texts.
     pub in_constant: bool,
 }
@@ -98,7 +100,7 @@ pub fn new() -> world needs { alloc } {
     world(
         kinds: kinds.new(), types: map.new(), variants: map.new(), items: map.new(), sigs: store.new(), fns: map.new(),
         consts: map.new(), interfaces: map.new(), methods: map.new(), modules: [], impls: [], given: map.new(), builtin: move builtin,
-        found: [], in_constant: false,
+        found: [], refused: map.new(), in_constant: false,
     )
 }
 

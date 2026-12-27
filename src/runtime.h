@@ -818,6 +818,30 @@ static string string_copy(str s) {
 }
 static inline void string_drop(string *s) { if (s->cap) wave_free(s->data, s->cap, 1); }
 static void string_c(string *s, const char *text) { string_add(s, text, (int64_t)strlen(text)); }
+/// With `slashes` the backslashes are doubled, so that a line end and the two characters `\n` differ.
+static void string_flat(string *out, string s, bool slashes) {
+  for (int64_t i = 0; i < s.len; i++) {
+    if (s.data[i] == '\n') string_c(out, "\\n");
+    else if (s.data[i] == '\\' && slashes) string_c(out, "\\\\");
+    else string_add(out, (const char *)s.data + i, 1);
+  }
+}
+/// Both sides of a comparison, written out where they differ and would look alike.
+static void string_sides(string *out, string a, string b) {
+  string x = string_empty, y = string_empty;
+  string_flat(&x, a, false);
+  string_flat(&y, b, false);
+  bool alike = (a.len != b.len || memcmp(a.data, b.data, (size_t)a.len)) && x.len == y.len && !memcmp(x.data, y.data, (size_t)x.len);
+  string left = a, right = b;
+  if (alike) {
+    left = right = string_empty;
+    string_flat(&left, a, true);
+    string_flat(&right, b, true);
+  }
+  string_add(out, (const char *)left.data, left.len);
+  string_c(out, " and ");
+  string_add(out, (const char *)right.data, right.len);
+}
 /// A zero byte would end the message, so it is told as `\0`, and of a message with one there are 4 KB at most: a trap is where
 /// there may be no memory left to ask for.
 COLD static void wave_trap_text(wave_at at, string message) {

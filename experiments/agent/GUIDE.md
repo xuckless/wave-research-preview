@@ -10,6 +10,7 @@ handled, and that a function says which effects it has. A file is one program.
 ./wave run FILE ARGS…       # check, then run main in the interpreter (slow, for trying things)
 ./wave build FILE -o OUT    # check, then compile to a native program
 ./wave explain E0312        # what an error code means, with a wrong and a right program
+./wave explain              # the usage, and the names of the modules of the library
 ./wave explain proc         # all types and functions of a module of the library, with their signatures
 ./wave check --fix FILE     # make the fixes that need no decision, then check
 ```
@@ -67,7 +68,8 @@ test "areas" { assert area(square(2.0)) == 4.0 }
 - `{x}` inside a text puts a value there. Write `\{` for a plain `{`, and `}` as it is: `"\{\"a\":[\{}]}"` is the text `{"a":[{}]}`. Any value can stand there, as in
   `"{count_of(m, "a")}"`. Escapes: `\n \t \r \\ \" \{ \u{1f600}`.
 - In a raw text, `r#"…"#`, nothing is special, so JSON stands in it as it is: `r#"{"a":[{}]}"#`. It has no escapes and holds no values,
-  and may go on over several lines. It ends at the first `"#`; around a text that has one inside, write `r##"…"##`.
+  and may go on over several lines, which is how it gets a line end: `\n` in it is two characters. It ends at the first `"#`; around a
+  text that has one inside, write `r##"…"##`.
 - Every function writes `needs { … }`, its effects: `alloc` for heap memory, `io.term`, `io.fs.read`, `suspend` for waiting.
   Write `needs {}` for none.
 
@@ -100,12 +102,12 @@ test "values" {
 ```
 
 - `let` cannot change, `var` can. Integers: `i64`, `i32`, `u8`, `u32` …; floats `f64`, `f32`; `bool`. Convert with `i64(x)`,
-  `f64(x)`, `u8(x)`. Integers trap on overflow.
+  `f64(x)`, `u8(x)`. Integers trap on overflow, and `i64(x)` of a number with a fraction traps: `i64(math.floor(x))` or `math.round`.
   Floats compare with `==` and `<`, but a type that holds one cannot derive `eq`.
 - `string` owns its text and `str` is a view of one. `s[i]` is a byte (`u8`), `s[a..b]` a view, `'a'` a byte.
+- `[a, b]` is an array, which cannot grow, unless a `vec` is wanted: `var v: vec[i64] = [a, b]`.
 - `vec[t]` grows, `slice[t]` is a view of one, `map[k, v]` keeps the order of insertion. `option[t]` is `some(x)` or `none`.
 - A range has both its ends: `s[1..len(s)]`, `s[0..n]`.
-- A type has no second name. `type path = vec[i64]` is refused; write `vec[i64]`, or make it a `struct`.
 - A new name in a pattern may not be the name of a constant, or of a variant of any type in the file. Where `enum { key(string) }` stands
   somewhere, `some(key) => …` is refused; write `some(k) => …`.
 - Your own type or variant hides a function of the library that has its name: with a type `entry` of your own, `entry(mut m, k, 0)` tries to
@@ -314,6 +316,16 @@ test "pieces" {
 `split`, `lines` and `words` give views, which a `for` goes through without a copy. To count, index or keep them, `collect`
 copies them into a `vec[string]`.
 
+A `str` is never pointed anywhere else, so it cannot be narrowed in a loop (`E0209`). Move an index instead:
+
+```wave
+fn last_field(s: str) -> str from s needs {} {
+    var at = 0
+    while true { if find(s[at..len(s)], ",") is some(i) { at += i + 1 } else { break } }
+    s[at..len(s)]
+}
+```
+
 ## Files
 
 ```wave
@@ -326,7 +338,20 @@ fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
 }
 ```
 
-A file must be closed on every way out, and `defer` does that. Calls that wait are marked `await`. `fs_err` is `not_found`,
+A file must be closed on every way out, and `defer` does that. Calls that wait are marked `await`.
+A file is written whole beside its place and then put there, or has lines put behind its end, `fs.open_append(path)`:
+
+```wave
+import fs
+
+fn save(path: str, text: str) fails fs_err needs { suspend, io.fs.write } {
+    var t = try await fs.create_temp(path)
+    errdefer await fs.discard(move t)    // `defer` would not do: `persist` moves `t`
+    try await fs.write(mut t, bytes(text))
+    try await fs.persist(move t, path)
+}
+```
+ `fs_err` is `not_found`,
 `denied`, `exists`, `not_a_directory`, `is_a_directory`, `not_text` or `io_failed(i64)`.
 Only a path needs `io.fs.read` or `io.fs.write`. A function that is given an open `mut f: file` reads it with `suspend, alloc`.
 
@@ -470,6 +495,10 @@ test "greeted" {
   the tasks in a function that has the halves as parameters.
 - In a `test` the network is in memory and the clock is virtual, so that ten seconds take no time. `wave run` uses the real ones.
 
+`import http` has HTTP/1.1: `try await http.serve(move l, http.server_defaults(), settings, answer)` and `http.get(address, http.client_defaults())`.
+`serve` runs `answer` in an isolate, where it cannot reach what requests change, such as a store: such a server has its own loop on `net`,
+with `http.reader` and `http.writer`. SPEC.md, "HTTP".
+
 ```wave
 import proc
 
@@ -489,6 +518,11 @@ This is the most used part of it. `./wave explain MODULE` shows everything that 
 Functions are called by name, `len(v)`, with no dot. Only `term`, `fs`, `math`, `clock`, `net`, `proc`, `rand` and `env` are imported and
 written in front, as in `term.print`. `channel`, `signal` and `atomic` are imported too, but only `new` has the name in front.
 
+Further modules, such as `json`, `text`, `utf8`, `pattern`, `heap` and `flags` (`./wave explain` names all), are imported, and their functions
+and types have the module in front, `text.find_last`, `json.member`; a function for a type of the module may leave it out, `push(mut jobs, x)`
+for a `heap`. A type called like its module has nothing in front: `json`, `pattern`. A type of your own cannot have the name of a type of the
+library, such as `store`.
+
 | For | Functions |
 |---|---|
 | all numbers | `min(a, b)`, `max(a, b)`, `abs(a)`, `checked_add(a, b) -> option` |
@@ -503,11 +537,11 @@ written in front, as in `term.print`. `channel`, `signal` and `atomic` are impor
 | any | `replace(mut place, new)` puts a new value there and gives back the old one |
 | `math` | `math.sqrt(x)`, `math.floor(x)`, `math.round(x)`, `math.pow(x, y)` |
 | `term` | `term.print(s)` writes a line, `term.print_error(s)`, `term.read_line() -> option[string]` |
-| `fs` | `fs.open(path)`, `fs.read_all(mut f)`, `fs.close(move f)`, `fs.size(path) -> i64`, `fs.list(path)`, a `vec` of entries with a `name` and a `kind` |
-| `channel` | `channel.new[t](room)`, taken apart by `let channel(tx, rx) = …` into a `channel.sender[t]` and a `channel.receiver[t]`; `recv(rx) -> option[t]`, `for await x in rx`, `poll(rx)`, `send(tx, move x)`, `offer(tx, move x) -> bool`, and for connections `with slot = try await reserve(tx) { put(move slot, move c) }`; `drain(move rx, f)` hands what is left to `f`, which connections in a channel need |
+| `fs` | `fs.open(path)`, `fs.read_all(mut f)`, `fs.close(move f)`, `fs.size(path) -> i64`, `fs.list(path)`, a `vec` of entries with a `name` and a `kind`. All but `close` fail with `fs_err` |
+| `channel` | `channel.new[t](room)`, taken apart by `let channel(tx, rx) = …` into a `channel.sender[t]` and a `channel.receiver[t]`; `recv(rx) -> option[t]`, `for await x in rx`, `poll(rx)`, `send(tx, move x)` (fails with `channel.closed`), `offer(tx, move x) -> bool`, and for connections `with slot = try await reserve(tx) { put(move slot, move c) }`; `drain(move rx, f)` hands what is left to `f`, which connections in a channel need |
 | `signal` | `signal.new()`, `notify(s)`, `wait(s)`; its type is `signal` |
 | `atomic` | `atomic.new(0)`, `load(a)`, `store(a, x)`; `add(a, x)` and `max(a, x)` give back what was there before; its type is `atomic[i64]` |
 | `clock` | `clock.sleep(ms(100))`, `clock.now()` in nanoseconds; `ms(n)` and `sec(n)` need no import |
 | `net` | `net.listen(addr)`, `net.port(l)`, `net.accept(mut l)`, `net.connect(addr)`, `net.read(mut c, most) -> vec[u8]`, `net.read_all(mut c, limit) -> string`, `net.write(mut c, bytes)`, `net.finish(mut c)` says that nothing more is sent, `net.close(move c)`. `net_err` is `refused`, `disconnected`, `in_use`, `bad_address`, `unreachable` and a few more |
 | `proc` | `proc.command(program, args)` with the fields `dir`, `env`, `stdin`; `proc.run(c)` gives `ending`, which is `exited(code)` or `killed_by(signal)`, and the bytes `out` and `error`. Cancelling it kills the program. `proc_err` is `not_found`, `denied` and a few more |
-| `rand`, `env` | `rand.secret_range(from, to)`, `env.get(name) -> option[string]` |
+| `rand`, `env` | `rand.secret_range(from, to)`, `env.get(name) -> option[string]`, which fails `env_err` |

@@ -60,6 +60,15 @@ fn later_examples_are_refused_as_later() {
     report(wrong.map(|((_, text), p)| format!("{}: {text}", p.display())).collect());
 }
 
+#[test]
+fn explain_names_the_modules_that_it_explains() {
+    let explain = |word: &[&str]| output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("explain").args(word)).1;
+    let said = explain(&[]);
+    let listed = said.split_once("modules of the library: ").unwrap().1.trim_end().trim_end_matches('.');
+    assert!(listed.contains("http") && listed.contains("json"), "{said}");
+    all_of(&listed.split(", ").collect::<Vec<_>>(), |name| Some(explain(&[name])).filter(|text| text.starts_with("there is no")));
+}
+
 /// An error shows its line, and the line as each fix would leave it.
 #[test]
 fn errors_show_the_line_and_its_repair() {
@@ -116,6 +125,11 @@ fn errors_show_the_line_and_its_repair() {
         ("access_as_option", &["    fix: open it, and give away a copy: `with x = … { some(copy x) } else { none }`"]),
         ("alternatives_next_line", &["    fix: to go on in the next line, end this one with `|`"]),
         ("catch_without_value", &["    fix: this gives no value: end it with a `i64`, or leave with `return` or `fail`"]),
+        ("array_pushed", &["array_pushed.wave:4:14: E0110 expected `vec[i64]`, found `array[i64, 2]` (in `three`)", "    >     var v: vec[i64] = [a, b]"]),
+        ("linear_moved_on", &["    fix: hand it to `await fs.discard(move …)` or `await fs.persist(move …)`, or `defer` that call where it is made; where it is moved on further down, write `errdefer` there instead"]),
+        ("name_from_elsewhere_none", &["    fix: here it is `not is_some(o), or a `match` with an arm for `none``"]),
+        ("stored_option_of_view", &["    fix: write `option[string]`, which owns what it holds"]),
+        ("lines_alike", &["lines_alike.wave:2:1: E0613 this test failed: line 4: this assertion is false: the sides are a\\n and a\\\\n (in `body`)"]),
         ("type_alias", &["    fix: a type has no second name; write it out where it is used, or put it into a `struct`"]),
         ("syntax_brace_json", &["    > fn f() -> string { r#\"{\"a\": {\"b\": \"\\n\"}}\"# }"]),
         ("syntax_brace_empty", &["    fix: or write the whole text raw, where nothing is special: `r#\"…\"#`"]),
@@ -173,7 +187,7 @@ fn errors_show_the_line_and_its_repair() {
 /// What follows from a mistake that was reported is not reported again.
 #[test]
 fn one_mistake_gives_one_error() {
-    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "match_uncaught", "match_after_try", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "private_field_built", "private_field_taken_apart", "module_circle_private", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported"];
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "match_uncaught", "match_after_try", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "private_field_built", "private_field_taken_apart", "module_circle_private", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported", "array_pushed", "name_of_library_type_used", "stored_option_of_view"];
     let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
         let text = check(&p).1;
         (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)
@@ -1887,6 +1901,7 @@ const PLACES: &[(&str, &str)] = &[
     ("here", "#:9:29: trap: 4 + 9223372036854775807 does not fit in `i64`\n"),
     // A zero byte would end the text that C prints.
     ("zero", "#:11:25: trap: this assertion is false: the sides are zero and a\\0b\n"),
+    ("lines", "#:12:47: trap: this assertion is false: the sides are lines\\n and lines\\\\n\n"),
     ("stuck", "@:23:11: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in a nursery for its tasks at @:23:11\n  task 1, spawned at @:24:18, waits in `recv` at @:24:35; senders are held by the main task\n"),
 ];
 

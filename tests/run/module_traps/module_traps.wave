@@ -9,4 +9,5 @@ fn main(args: vec[string]) needs { alloc, io, suspend } {
     if name == "here" { _ = steps.half(9) + 9223372036854775807 }
     if name == "stuck" { await steps.stuck() }
     if name == "zero" { assert name == "a\u{0}b" }
+    if name == "lines\n" or name == "lines" { assert "{name}\n" == r#"lines\n"# }
 }
