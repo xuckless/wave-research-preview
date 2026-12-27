@@ -2,7 +2,7 @@
 
 use crate::ast::*;
 use crate::diag::{Class, Diag, Edit};
-use crate::lex::{DEEP, RAW_HINT, Tok, Token, brace_meant, character, lex, too_deep, value};
+use crate::lex::{DEEP, FREE, RAW_HINT, Tok, Token, brace_meant, character, lex, too_deep, value};
 
 type Res<T> = Result<T, Diag>;
 
@@ -95,7 +95,11 @@ impl Parser<'_> {
         self.toks[self.i].at
     }
     fn is(&self, s: &str) -> bool {
-        matches!(&self.toks[self.i].tok, Tok::Sym(t) if *t == s)
+        match &self.toks[self.i].tok {
+            Tok::Sym(t) => *t == s,
+            Tok::Name(n) => n == s && FREE.contains(&s),
+            _ => false,
+        }
     }
     fn next_is(&self, s: &str) -> bool {
         matches!(self.toks.get(self.i + 1), Some(Token { tok: Tok::Sym(t), .. }) if *t == s)
@@ -105,14 +109,17 @@ impl Parser<'_> {
     }
     fn opt(&mut self, s: &str) -> bool {
         let hit = self.is(s);
+        if hit && let Some(word) = FREE.iter().find(|word| **word == s) {
+            self.toks[self.i].tok = Tok::Sym(word);
+        }
         self.i += usize::from(hit);
         hit
     }
     /// Takes the operator at hand if the table has it.
     fn pick<T: Copy>(&mut self, table: &[(&str, T)]) -> Option<T> {
-        let hit = table.iter().find(|(s, _)| self.is(s))?.1;
-        self.i += 1;
-        Some(hit)
+        let (s, hit) = table.iter().find(|(s, _)| self.is(s))?;
+        self.opt(s);
+        Some(*hit)
     }
     fn fail<T>(&self, want: &str) -> Res<T> {
         let t = &self.toks[self.i];
@@ -556,9 +563,13 @@ impl Parser<'_> {
             stmts.push(self.stmt()?);
             if !self.is("}") && self.toks[self.i].tok != Tok::Newline {
                 let opened = self.one_of(&["?", "else"]);
+                let test = matches!(&self.toks[self.i - 1].tok, Tok::Name(n) if n == "test") && matches!(self.toks[self.i].tok, Tok::Str(_) | Tok::Raw(_));
                 return self.fail("the end of the statement").map_err(|mut d| {
                     if opened {
                         d.hint(OPENED);
+                    }
+                    if test {
+                        d.hint("a `test` stands outside of every function");
                     }
                     d
                 });
@@ -795,13 +806,15 @@ impl Parser<'_> {
 
     fn primary(&mut self) -> Res<Expr> {
         let at = self.at();
+        // `all` and `any` begin a quantifier only in front of a name, and `is` there is the word of `if`.
+        let quantifies = (self.is("all") || self.is("any")) && matches!(self.toks.get(self.i + 1), Some(Token { tok: Tok::Name(n), .. }) if n != "is");
         let leaf = match self.toks[self.i].tok.clone() {
             Tok::Int(n) => Some(ExprKind::Int(n)),
             Tok::Float(x) => Some(ExprKind::Float(x)),
             Tok::Char(c) => Some(ExprKind::Char(c)),
             Tok::Str(s) => Some(ExprKind::Str(self.parts(&s, at)?)),
             Tok::Raw(s) => Some(ExprKind::Str(vec![Part::Text(s)])),
-            Tok::Name(n) => Some(ExprKind::Name(n)),
+            Tok::Name(n) => (!quantifies).then_some(ExprKind::Name(n)),
             Tok::Sym("true") => Some(ExprKind::Bool(true)),
             Tok::Sym("false") => Some(ExprKind::Bool(false)),
             Tok::Sym("?") => Some(ExprKind::Hole),

@@ -9,10 +9,11 @@ import re, sys, threading
 
 import verdict
 
-KEYWORDS = set("""import pub type const interface impl for test struct enum copy linear derives
+KEYWORDS = set("""import pub type const interface impl for struct enum copy linear derives
 invariant fn access iter interrupt extern needs fails requires ensures changes audit example traps let var defer errdefer
-return break continue yield assert fail par in while with else mut move if match nursery within all any try await box
+return break continue yield assert fail par in while with else mut move if match nursery try await box
 catch and or not true false fnptr""".split())
+FREE = {"within", "all", "any", "test"}         # words only where they mean something, and names everywhere else
 TOK = re.compile(r"""(?P<ws>[ \t\r]+|//[^\n]*)|(?P<nl>\n)|(?P<num>0x[0-9a-fA-F_]+|0b[01_]+|[0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?)|(?P<raw>r\#*")|(?P<name>[A-Za-z_][A-Za-z0-9_]*)
 |(?P<str>")|(?P<chr>'(?:\\u\{[^}\n]*\}|\\.|[^'\\\n])')
 |(?P<op><<=|>>=|\|=|&=|\^=|\+%=|-%=|\*%=|\+=|-=|\*=|/=|%=|->|=>|==|!=|<=|>=|<<|>>|\+%|-%|\*%|\.\.|[-+*/%&|^~<>=(){}\[\],.:?])""", re.X)
@@ -125,7 +126,7 @@ class Parser:
     def __init__(self, src, line=1, deep=0): self.t, self.i, self.deep, self.tall = lex(src, line), 0, deep, 0
     @property
     def cur(self): return self.t[min(self.i, len(self.t) - 1)]  # the end stays, also for who took it
-    def at(self, *ss): return self.cur[1] in ss and self.cur[0] in ("op", "kw")
+    def at(self, *ss): return self.cur[1] in ss and (self.cur[0] in ("op", "kw") or self.cur[1] in FREE and self.cur[0] == "name")
     def err(self, want): raise SyntaxErr(f"line {self.cur[2]}: expected {want}, found {self.cur[1]!r}")
     def adv(self): self.i += 1; return self.t[self.i - 1]
     def opt(self, *ss): return self.adv()[1] if self.at(*ss) else None
@@ -353,7 +354,9 @@ class Parser:
                 if part.lstrip()[:1] in ('"', "\\"): raise SyntaxErr(f"line {line}: a `{{` in a string starts a value")
                 p = Parser(part, line, self.deep); p.expr(); p.cur[0] == "eof" or p.err("end of interpolation"); self.tall = max(self.tall, p.tall)
             return ("str", s)
-        if k in ("num", "chr", "raw", "name"): self.adv(); return (k, s)
+        # `all` and `any` begin a quantifier only in front of a name, and `is` there is the word of `if`
+        quantifies = s in ("all", "any") and self.t[self.i + 1][0] == "name" and self.t[self.i + 1][1] != "is"
+        if k in ("num", "chr", "raw", "name") and not quantifies: self.adv(); return (k, s)
         if self.at("true", "false", "?"): self.adv(); return ("lit", s)
         if self.opt("("): e = self.expr(); self.eat(")"); return e
         if self.at("{"): return self.block()

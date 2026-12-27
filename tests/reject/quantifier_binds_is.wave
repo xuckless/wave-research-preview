@@ -1,0 +1,4 @@
+// E0002 behind `all`, `is` is the word of `if`, so no quantifier binds it
+fn f() {
+    assert all is in 0..2: is < 2
+}

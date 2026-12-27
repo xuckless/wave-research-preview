@@ -244,7 +244,12 @@ fn leaf(p: mut cursor.parser) -> option[tree.expr_kind] fails diag needs { alloc
             push(mut whole, p_text(raw_text(text_at(p, p.i))))
             some(e_str(move whole))
         },
-        t_name => some(e_name(names.intern(mut p.tree.names, p.tree.src[t.at.start..t.at.end]))),
+        // `all` and `any` begin a quantifier only in front of a name, and `is` there is the word of `if`.
+        t_name => if (is(p, "all") or is(p, "any")) and kind_at(p, 1) == t_name and not name_is(p, 1, "is") {
+            none
+        } else {
+            some(e_name(names.intern(mut p.tree.names, p.tree.src[t.at.start..t.at.end])))
+        },
         t_sym => if is(p, "true") {
             some(e_bool(true))
         } else if is(p, "false") {
@@ -440,8 +445,8 @@ fn nursery_block(p: mut cursor.parser) -> tree.expr_kind fails diag needs { allo
 }
 
 fn quantifier(p: mut cursor.parser) -> tree.expr_kind fails diag needs { alloc } {
-    let every = is(p, "all")
-    p.i += 1
+    let every = opt(mut p, "all")
+    if not every { _ = opt(mut p, "any") }
     let called = try name(mut p)
     _ = try eat(mut p, "in")
     let range = try climb(mut p, RANGE_LEVEL)

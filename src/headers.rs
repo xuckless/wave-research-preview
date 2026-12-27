@@ -11,7 +11,7 @@ use crate::hir::{Callee, Ex, ExKind, Program};
 use crate::interp::{Files, Interp, Value};
 use crate::json::Json;
 use crate::native;
-use crate::lex::{KEYWORDS, Tok};
+use crate::lex::{FREE, KEYWORDS, Tok};
 use crate::settings::C;
 use crate::source::{Part, apart};
 use crate::types::{FnTy, Sig, Ty, World, varies};
@@ -96,7 +96,7 @@ pub enum Wrong {
 /// The name that something has in C, which knows no modules. One that is a word of Wave has a `_` behind it here.
 pub fn in_c(name: &str) -> &str {
     let name = apart(name).1;
-    name.strip_suffix('_').filter(|n| KEYWORDS.contains(n) || crate::types::is_builtin(n)).unwrap_or(name)
+    name.strip_suffix('_').filter(|n| KEYWORDS.contains(n) || FREE.contains(n) || crate::types::is_builtin(n)).unwrap_or(name)
 }
 
 /// Where two files declare the same function or type of C and say different things of it. Most of it no header says, such as

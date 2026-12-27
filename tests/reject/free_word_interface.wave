@@ -1,0 +1,2 @@
+// E0102 as a bound, `any` is the library's, so no interface is called so
+interface any { fn name(v: self) -> i64 }

@@ -117,15 +117,19 @@ fn dumped(src: str) -> string needs { alloc } {
         for found in slips { dump.mistake(mut w, found) }
         return replace(mut w.out, "")
     }
-    dump.tokens(mut w, src, toks)
+    // The parser's own tokens say which of the free words it took as words.
     match parse.parse(copy src) {
         parsed(t, seen) => {
+            dump.tokens(mut w, t.src, seen)
             dump.mark(mut w, "tree")
             dump.file(mut w, t)
             dump.mark(mut w, "fmt")
             append(mut w.out, fmt.lay_out(t, seen))
         },
-        refused(found) => { for d in found { dump.mistake(mut w, d) } },
+        refused(found) => {
+            dump.tokens(mut w, src, toks)
+            for d in found { dump.mistake(mut w, d) }
+        },
     }
     replace(mut w.out, "")
 }

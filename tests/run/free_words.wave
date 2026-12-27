@@ -1,0 +1,71 @@
+// `within`, `all`, `any` and `test` are words only where they mean something, and names everywhere else.
+import term
+
+type all = struct { any: i64, test: i64, within: i64 } derives show
+
+type word = enum { any(i64), last } derives show
+
+const within: i64 = 3
+
+fn adds(all: i64, test: i64) -> i64 { all + test }
+
+fn test() -> i64
+    audit requires all all in 0..within: all < within
+    ensures result == adds(all: 1, test: 2)
+{ within }
+
+fn pick(test: word) -> i64 {
+    match test { any(all) => all, word.last => 0 }
+}
+
+fn each[all: any](test: move all) -> all { test }
+
+fn found(within: slice[i64], test: i64) -> bool
+    audit ensures result == any all in 0..len(within): within[all] == test
+{
+    for all in within { if all == test { return true } }
+    false
+}
+
+fn sorted(all: slice[i64]) -> bool
+    audit requires all any in 0..len(all):
+        all within in 0..any: all[within] <= all[any]
+{ true }
+
+fn across_lines(any: i64) -> array[i64, 2] {
+    let all = any
+    let test = [
+        all,
+        any,
+    ]
+    test
+}
+
+fn main() needs { suspend, io.term, io.clock, alloc } {
+    let numbers = [1, 2, 3]
+    var any = 0
+    for test in numbers { any += test }
+    for within in 0..len(numbers) {
+        any += numbers[within]
+    }
+    term.print("{any} {test()} {within}")
+    let test = all(any: any, test: 2, within: 3)
+    any = test.any + test.test +
+        test.within
+    term.print("{test} {any} {each(test.within)}")
+    term.print("{across_lines(any)} {found(numbers, 2)} {sorted(numbers)}")
+    await nursed()
+}
+
+fn nursed() needs { suspend, io.clock, alloc } {
+    await nursery within within ms(within) {
+        spawn(within, fn() { })
+    } catch _ { }
+    await nursery all within ms(1) { } catch _ { }
+    await nursery any { }
+}
+
+test "a function called test, beside the tests" {
+    let any = word.any(within)
+    assert test() == 3 and pick(any) == 3 and pick(word.last) == 0 and found([3], within)
+}

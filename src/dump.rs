@@ -489,15 +489,18 @@ fn bin_word(op: BinOp) -> &'static str {
 pub fn dumped(src: &str) -> String {
     let mut w = Printer::default();
     let mut slips = Vec::new();
-    match lex(src, whole(src), &mut slips) {
-        Ok(toks) => w.tokens(src, &toks),
+    let toks = match lex(src, whole(src), &mut slips) {
+        Ok(toks) => toks,
         Err(d) => {
             slips.push(d);
             slips.iter().for_each(|d| w.mistake(d));
             return w.out;
         }
-    }
-    match parse_all(src, whole(src)) {
+    };
+    let parsed = parse_all(src, whole(src));
+    // The parser's own say which of the free words it took as words.
+    w.tokens(src, parsed.as_ref().map_or(&toks, |(_, seen)| seen));
+    match parsed {
         Ok((file, _)) => {
             w.line("tree", "");
             w.file(&file);

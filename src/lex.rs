@@ -27,12 +27,15 @@ pub struct Token {
 }
 
 pub const KEYWORDS: &[&str] = &[
-    "import", "pub", "type", "const", "interface", "impl", "for", "test", "struct", "enum", "copy", "linear",
+    "import", "pub", "type", "const", "interface", "impl", "for", "struct", "enum", "copy", "linear",
     "derives", "invariant", "fn", "access", "iter", "interrupt", "extern", "needs", "fails", "requires", "ensures",
     "changes", "audit", "example", "traps", "let", "var", "defer", "errdefer", "return", "break", "continue", "yield",
-    "assert", "fail", "par", "in", "while", "with", "else", "mut", "move", "if", "match", "nursery", "within", "all",
-    "any", "try", "await", "box", "catch", "and", "or", "not", "true", "false", "fnptr",
+    "assert", "fail", "par", "in", "while", "with", "else", "mut", "move", "if", "match", "nursery", "try", "await", "box", "catch", "and", "or", "not", "true", "false", "fnptr",
 ];
+
+/// Words only in the one place where they mean something, and names everywhere else. The lexer reads each as a name, and
+/// the parser turns it into a word where it takes it as one.
+pub const FREE: &[&str] = &["within", "all", "any", "test"];
 
 /// Longest first, so the first match is the right one.
 const OPERATORS: &[&str] = &[

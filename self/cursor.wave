@@ -26,7 +26,15 @@ pub fn kind_at(p: parser, ahead: i64) -> token.kind {
 pub fn text_at(p: parser, i: i64) -> str from p { p.tree.src[p.toks[i].at.start..p.toks[i].at.end] }
 
 // Whether the token `ahead` of here is the keyword or operator `s`.
-pub fn ahead_is(p: parser, ahead: i64, s: str) -> bool { kind_at(p, ahead) == t_sym and text_at(p, p.i + ahead) == s }
+pub fn ahead_is(p: parser, ahead: i64, s: str) -> bool {
+    let kind = kind_at(p, ahead)
+    if kind != t_sym and kind != t_name or text_at(p, p.i + ahead) != s { return false }
+    if kind == t_name {
+        for word in token.free { if word == s { return true } }
+        return false
+    }
+    true
+}
 
 pub fn is(p: parser, s: str) -> bool { ahead_is(p, 0, s) }
 
@@ -37,7 +45,10 @@ pub fn one_of(p: parser, set: slice[string]) -> bool { is_one_of(p.toks[p.i], p.
 
 pub fn opt(p: mut parser, s: str) -> bool {
     let hit = is(p, s)
-    if hit { p.i += 1 }
+    if hit {
+        p.toks[p.i].kind = t_sym
+        p.i += 1
+    }
     hit
 }
 
