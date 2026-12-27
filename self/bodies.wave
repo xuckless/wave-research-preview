@@ -21,11 +21,11 @@ pub fn block(p: program, c: mut context.cx, id: tree.block_id, want: option[kind
 pub fn closure_body(p: program, c: mut context.cx, id: tree.block_id) -> hir.block_id needs { alloc } { sequence_of(p, mut c, id, none, true) }
 
 fn wanted_now(c: context.cx, want: option[kinds.ty_id], closing: bool) -> option[kinds.ty_id] needs { alloc } {
-    if not closing { return context.opt(want) }
+    if not closing { return copy want }
     let top = context.top(c)
     match copy c.frames[top].ret {
         r_value(t) => some(t),
-        r_undecided(o) => context.opt(o),
+        r_undecided(o) => copy o,
         r_deferred | r_clause | r_item(_) => none,
     }
 }
@@ -98,7 +98,7 @@ pub fn stmt_value(p: program, c: mut context.cx, s: tree.stmt_id, want: option[k
 
 // What the value of a block or an arm has to be, where something is wanted.
 pub fn settle(c: mut context.cx, made: hir.ex_id, want: option[kinds.ty_id]) needs { alloc } {
-    let wanted = context.opt(want) else { return }
+    let wanted = want else { return }
     let ty = context.ty_of(c, made)
     if context.is_a(c, wanted, "unit") and not context.is_a(c, ty, "unit") and ty != c.usual.never {
         unused(mut c, made)

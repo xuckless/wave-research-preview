@@ -88,7 +88,7 @@ pub fn given_fn(c: mut context.cx, sig: world.sig, i: i64, e: hir.ex_id, ty: kin
     let got = doing.fn_of(c, e) else { return false }
     var declared: option[kinds.fn_ty] = none
     if copy c.w.kinds.types[ty] is y_fn(f) { declared = some(copy f) }
-    let into = context.opt(declared) else { return false }
+    let into = copy declared else { return false }
     // C has its own rules for what it is given, which are for step 3.
     if sig.kind == fn_c { return false }
     let own = context.ty_of(c, e)

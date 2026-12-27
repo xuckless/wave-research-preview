@@ -114,9 +114,6 @@ pub fn new(w: move world) -> cx needs { alloc } {
     cx(w: move made, part: 0, body: hir.new(), generics: [], fails_like: [], constant: false, params: 0, named: [], compared: [], moved_in: none, in_audit: false, declares_c: false, held: map.new(), whole_value: none, scopes: [], frames: [], left_loop: false, opened: none, in_function: false, todo: "", usual: ids)
 }
 
-// `else` may stand behind a call only, so an option that is held goes through this.
-pub fn opt[t](x: option[t]) -> option[t] needs { alloc } { copy x }
-
 pub fn open(c: mut cx, generics: slice[world.generic], made: move frame) needs { alloc } {
     _ = replace(mut c.body, hir.new())
     _ = replace(mut c.generics, world.copied(generics))

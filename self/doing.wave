@@ -181,7 +181,7 @@ pub fn no_step(c: mut context.cx, e: hir.ex_id, to: kinds.fn_ty) needs { alloc }
 pub fn only(c: mut context.cx, e: hir.ex_id, ty: kinds.ty_id) needs { alloc } {
     var to: option[kinds.fn_ty] = none
     if copy c.w.kinds.types[ty] is y_fn(f) { to = some(copy f) }
-    let into = context.opt(to) else { return }
+    let into = copy to else { return }
     let done = does(mut c, e)
     _ = no_room(mut c, e, ty, false)
     no_step(mut c, e, into)
@@ -195,7 +195,7 @@ pub fn only(c: mut context.cx, e: hir.ex_id, ty: kinds.ty_id) needs { alloc } {
 pub fn chosen(c: mut context.cx, e: hir.ex_id) needs { alloc } {
     var own: option[kinds.fn_ty] = none
     if copy c.w.kinds.types[context.ty_of(c, e)] is y_fn(f) { own = some(copy f) }
-    let f = context.opt(own) else { return }
+    let f = copy own else { return }
     let done = does(mut c, e)
     var pointer = true
     var moves = false
