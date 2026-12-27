@@ -129,9 +129,9 @@ fn a_dependency_is_checked_like_a_program() {
         std::fs::create_dir_all(place.join("it")).unwrap();
         std::fs::create_dir_all(place.join("app")).unwrap();
         std::fs::copy(p, place.join("it").join(p.file_name().unwrap())).unwrap();
-        let settings = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\ntoolchain = \"0.3\"\nneeds = [\"alloc\", \"suspend\", \"par\", \"io\", \"ffi\"]\n");
+        let settings = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\ntoolchain = \"0.3\"\nneeds = [\"alloc\", \"suspend\", \"par\", \"lock\", \"io\", \"ffi\"]\n");
         std::fs::write(place.join("it/wave.toml"), settings(name)).unwrap();
-        std::fs::write(place.join("app/wave.toml"), settings("app") + &format!("[deps]\n{name} = {{ path = \"../it\", needs = [\"alloc\", \"suspend\", \"par\", \"io\", \"ffi\"] }}\n")).unwrap();
+        std::fs::write(place.join("app/wave.toml"), settings("app") + &format!("[deps]\n{name} = {{ path = \"../it\", needs = [\"alloc\", \"suspend\", \"par\", \"lock\", \"io\", \"ffi\"] }}\n")).unwrap();
         std::fs::write(place.join("app/main.wave"), format!("import {name}\n")).unwrap();
         let found = |(_, text): (bool, String), of_app: bool| {
             let records = text.lines().map(|l| Json::read(l).unwrap_or_else(|| panic!("{name}: {l}")));
