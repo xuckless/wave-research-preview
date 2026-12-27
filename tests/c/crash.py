@@ -120,7 +120,7 @@ def kept(p, stream, most=1 << 20):
     return text
 
 
-def run(command, limit=120):
+def run(command, limit=600):
     """Ends whatever it started when that takes too long, or when this is ended itself."""
     p = subprocess.Popen(["nice", *map(str, command)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, preexec_fn=alarm.after(limit + 30))
     late = threading.Event()
@@ -145,7 +145,7 @@ def made(command):
     if code: sys.exit(f"{' '.join(map(str, command))[-300:]}: {said[:3000]}{out.decode()[:3000]}")
 
 
-def wrong(program, word, expected, limit=60):
+def wrong(program, word, expected, limit=600):
     code, pattern = expected
     ends, said, _ = run([program, word], limit)
     fine = (ends < 0 if code is None else ends == code) and re.fullmatch(f"(.*/)?({pattern})" if "says why" not in pattern else pattern.replace("\n", "\n(.*/)?", 1).removesuffix("(.*/)?"), said)

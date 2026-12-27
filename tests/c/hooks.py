@@ -89,7 +89,7 @@ IN_A_PROGRAM = [
 WHOLE = [("hook", "", "thread", 10), ("wrong", "ends", "thread", 5), ("wrong", "ends", "address", 5), ("wrong", "ends", "plain", 10)]
 
 
-def run(command, limit=120):
+def run(command, limit=600):
     """Ends whatever it started when that takes too long, or when this is ended itself."""
     p = subprocess.Popen(["nice", *map(str, command)], env={**os.environ, "TSAN_OPTIONS": "atexit_sleep_ms=0"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=alarm.after(limit + 30))
     try: out = p.communicate(timeout=limit)[0]

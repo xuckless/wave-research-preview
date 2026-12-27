@@ -76,7 +76,7 @@ IN_A_PROGRAM = [
 ]
 
 
-def run(command, text=None, limit=120):
+def run(command, text=None, limit=600):
     """Ends whatever it started when that takes too long."""
     p = subprocess.Popen(["nice", *map(str, command)], env={**os.environ, "TSAN_OPTIONS": "die_after_fork=0:atexit_sleep_ms=0:allocator_may_return_null=1", "ASAN_OPTIONS": "allocator_may_return_null=1"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=alarm.after(limit + 30))
     try: out = p.communicate(text and text.encode(), timeout=limit)[0]

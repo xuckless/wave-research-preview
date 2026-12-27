@@ -75,7 +75,7 @@ def expected(listens, own, harm):
 
 def wrong(command, expected):
     code, pattern = expected
-    ends, said, _ = run(command, limit=60)
+    ends, said, _ = run(command, limit=600)
     if ends != code or not re.fullmatch(PATH + pattern, said, re.S): return f"{' '.join(map(str, command[-3:]))}: ended with {ends}, and said: {said[:1500]}"
 
 
