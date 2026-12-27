@@ -1,12 +1,7 @@
 //! Random numbers, as SPEC.md fixes them: the same ones as in `src/runtime.h`, number by number.
 
 use super::*;
-use std::ffi::{c_int, c_void};
-
-unsafe extern "C" {
-    /// At most 256 bytes at once.
-    fn getentropy(to: *mut c_void, len: usize) -> c_int;
-}
+use crate::entropy;
 
 /// The state of xoshiro256**.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,8 +50,7 @@ impl Interp<'_> {
             return Some(played.next());
         }
         let mut bytes = [0; 8];
-        // SAFETY: there is room for as many bytes as are asked for.
-        (unsafe { getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } == 0).then(|| u64::from_ne_bytes(bytes))
+        entropy::fill(&mut bytes).then(|| u64::from_ne_bytes(bytes))
     }
 
     pub(super) fn rand_call(&mut self, name: &str, args: &[Value], at: Span) -> Run<Value> {

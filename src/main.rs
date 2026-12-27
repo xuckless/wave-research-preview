@@ -18,6 +18,7 @@ mod edit;
 mod emit;
 mod explain;
 mod export;
+mod entropy;
 mod facts;
 mod flow;
 mod format;
