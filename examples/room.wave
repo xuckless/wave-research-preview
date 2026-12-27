@@ -5,6 +5,7 @@
 // Usage: room [ADDRESS]
 import channel
 import clock
+import flags
 import http
 import net
 import proc
@@ -68,9 +69,16 @@ fn serves(l: move net.listener, waiting: i64) fails net_err needs { suspend, par
     } catch e { fail move e }
 }
 
+fn program() -> flags.program needs { alloc } {
+    flags.program(name: "room", version: "", about: "A chat over WebSockets.", more: "", rows: [
+        maybe("ADDRESS", "where to listen, such as 127.0.0.1:8080; without one, any port that is free on this computer"),
+    ])
+}
+
 pub fn main(args: vec[string]) -> u8 needs { suspend, par, io.net.listen, io.clock, io.proc, io.term, alloc } {
+    let asked = flags.read(program(), args) catch why { return flags.tell(why) }
     // Port 0 asks for any that is free.
-    let l = await net.listen(if len(args) > 0 { copy args[0] } else { "127.0.0.1:0" }) catch e {
+    let l = await net.listen(unwrap_or(flags.maybe_text(asked, "ADDRESS"), "127.0.0.1:0")) catch e {
         term.print_error("cannot listen: {e}")
         return 1
     }
