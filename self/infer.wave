@@ -14,6 +14,7 @@ import matches
 import names
 import operators
 import program
+import sizes
 import span
 import tables
 import tree
@@ -36,29 +37,8 @@ pub fn spelled_name(p: program, c: context.cx, sym: names.symbol) -> string need
 pub fn expr(p: program, c: mut context.cx, e: tree.expr_id, want: option[kinds.ty_id]) -> hir.ex_id needs { alloc } {
     let made = expression(p, mut c, e, want)
     // Names keep types, so they could double with each statement. That ends here.
-    if too_large(c, context.ty_of(c, made)) { return context.bad(mut c, "E0104", p.parts[c.part].tree.exprs[e].at) }
+    if sizes.of_too_many(c.w.kinds, context.ty_of(c, made)) { return context.bad(mut c, "E0104", p.parts[c.part].tree.exprs[e].at) }
     made
-}
-
-// Whether a type is made of more others than one may be.
-fn too_large(c: context.cx, t: kinds.ty_id) -> bool needs { alloc } {
-    var todo: vec[kinds.ty_id] = [t]
-    var count = 0
-    while len(todo) > 0 {
-        let next = pop(mut todo)
-        count = count + 1
-        if count > 256 { return true }
-        match c.w.kinds.types[next] {
-            y_named(_, every) => append(mut todo, every),
-            y_fn(f) => {
-                for x in f.params { push(mut todo, x.ty) }
-                push(mut todo, f.ret)
-                append(mut todo, f.failing)
-            },
-            y_param(_) | y_int(_) | y_never => { },
-        }
-    }
-    false
 }
 
 fn expression(p: program, c: mut context.cx, id: tree.expr_id, want: option[kinds.ty_id]) -> hir.ex_id needs { alloc } {
