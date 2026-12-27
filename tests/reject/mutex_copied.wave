@@ -1,0 +1,2 @@
+// E0204 there is one mutex, and two would guard two values
+fn f(a: mutex[i64]) -> mutex[i64] { copy a }

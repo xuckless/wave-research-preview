@@ -1,0 +1,11 @@
+// E0716 what is called takes a mutex of its own
+fn one(m: mutex[i64]) needs { lock } {
+    with mut n = lock(m) { n += 1 }
+}
+
+fn both(a: mutex[i64], b: mutex[i64]) needs { lock } {
+    with mut x = lock(a) {
+        x += 1
+        one(b)
+    }
+}

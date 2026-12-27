@@ -1,0 +1,256 @@
+// A mutex, from one thread and from many, left in every way there is.
+import clock
+import isolate
+import term
+
+type account = struct { money: mutex[i64], history: mutex[vec[string]] }
+
+type stop = copy enum { full }
+
+fn add_one(m: mutex[i64]) needs { lock } {
+    with mut n = lock(m) { n += 1 }
+}
+
+fn read_value(m: mutex[i64]) -> i64 needs { lock } {
+    with n = lock(m) { n }
+}
+
+// `return` gives the mutex back, after what it gives has been read.
+fn first_over(m: mutex[vec[i64]], limit: i64) -> i64 needs { lock } {
+    with v = lock(m) {
+        for x in v {
+            if x > limit { return x }
+        }
+    }
+    -1
+}
+
+fn left_early(m: mutex[i64], times: i64) needs { lock } {
+    for i in 0..times {
+        with mut n = lock(m) {
+            if i == 1 { continue }
+            if i == 3 { break }
+            n += 10
+        }
+    }
+}
+
+fn fill(m: mutex[vec[i64]], x: i64) fails stop needs { lock, alloc } {
+    with mut v = lock(m) {
+        defer push(mut v, -x)
+        if len(v) >= 4 { fail full }
+        push(mut v, x)
+    }
+}
+
+// Both at once. When the two are one, the `else` runs.
+fn move_money(a: mutex[i64], b: mutex[i64], amount: i64) -> bool needs { lock } {
+    with mut from, mut to = lock(a, b) {
+        from -= amount
+        to += amount
+        true
+    } else {
+        false
+    }
+}
+
+fn three(a: mutex[i64], b: mutex[i64], c: mutex[string]) needs { lock, alloc } {
+    with mut x, mut y, mut s = lock(a, b, c) {
+        x += 1
+        y += 1
+        append(mut s, "!")
+    } else { }
+}
+
+fn from_threads(total: mutex[i64], names: mutex[vec[string]], items: i64) needs { lock, par, alloc } {
+    par for i in 0..items {
+        with mut n = lock(total) { n += i }
+        if i < 8 {
+            with mut v = lock(names) { push(mut v, "{i}") }
+        }
+    }
+}
+
+fn both_ways(a: mutex[i64], b: mutex[i64], items: i64) needs { lock, par } {
+    par for i in 0..items {
+        if i % 2 == 0 {
+            _ = move_money(a, b, 1)
+        } else {
+            _ = move_money(b, a, 1)
+        }
+    }
+}
+
+fn from_tasks(m: mutex[i64]) needs { suspend, lock, alloc } {
+    await nursery n {
+        for i in 0..10 {
+            spawn(n, fn[move i] { with mut v = lock(m) { v += i } })
+        }
+    }
+}
+
+test "one thread" {
+    let m = mutex.new(0)
+    add_one(m)
+    add_one(m)
+    assert read_value(m) == 2
+    left_early(m, 10)
+    assert read_value(m) == 22
+}
+
+test "every way out gives it back" {
+    let v: mutex[vec[i64]] = mutex.new([1, 2])
+    assert first_over(v, 1) == 2
+    assert first_over(v, 9) == -1
+    fill(v, 7) catch _ { }
+    fill(v, 8) catch _ { }
+    fill(v, 9) catch _ { }
+    with held = lock(v) {
+        assert len(held) == 6
+    }
+}
+
+test "two at once" {
+    let a = mutex.new(100)
+    let b = mutex.new(0)
+    assert move_money(a, b, 30)
+    assert not move_money(a, a, 30)
+    assert read_value(a) == 70 and read_value(b) == 30
+    let c = mutex.new("")
+    three(a, b, c)
+    assert read_value(a) == 71
+}
+
+test "many threads and tasks" {
+    let total = mutex.new(0)
+    let names = mutex.new(vec.new[string]())
+    from_threads(total, names, 1000)
+    assert read_value(total) == 499_500
+    with v = lock(names) { assert len(v) == 8 }
+    let a = mutex.new(0)
+    let b = mutex.new(0)
+    both_ways(a, b, 1000)
+    assert read_value(a) == 0 and read_value(b) == 0
+    let t = mutex.new(0)
+    await from_tasks(t)
+    assert read_value(t) == 45
+}
+
+// The mutex may be an element, or come from a function that returns one.
+fn pick(a: mutex[i64], b: mutex[i64], first: bool) -> mutex[i64] from a, b {
+    if first { a } else { b }
+}
+
+fn two_of(v: slice[mutex[i64]], i: i64, j: i64) -> i64 needs { lock } {
+    with mut a, mut b = lock(v[i], v[j]) {
+        a += 1
+        b += 1
+        a + b
+    } else {
+        -1
+    }
+}
+
+fn through(a: mutex[i64], b: mutex[i64]) -> bool needs { lock } {
+    with x, y = lock(pick(a, b, true), pick(a, b, false)) { x <= y or x > y } else { false }
+}
+
+fn total[t: mutex.value](m: mutex[vec[t]]) -> i64 needs { lock } {
+    with v = lock(m) { len(v) }
+}
+
+type both = struct { a: i64, b: i64 }
+
+access fn second(p: mut both) -> mut i64 from p {
+    yield mut p.b
+    p.a += 1
+}
+
+// Out of two blocks at once, the inner one lent by an `access fn`.
+fn across(m: mutex[both]) -> i64 needs { lock } {
+    with mut held = lock(m) {
+        with mut b = second(mut held) {
+            b += 5
+            if b > 3 { return b }
+        }
+    }
+    0
+}
+
+// A function that waits holds nothing while it does.
+fn paced(m: mutex[i64]) needs { suspend, lock, io.clock } {
+    for i in 0..3 {
+        with mut n = lock(m) { n += i }
+        await clock.sleep(ms(1))
+        with mut n = lock(m) { n += 1 }
+    }
+}
+
+fn this_long(m: mutex[vec[i64]]) -> i64 needs { lock } { total(m) }
+
+fn session(ask: fn(i64) -> i64 needs { suspend }) -> i64 needs { suspend } {
+    let first = await ask(1)
+    await ask(first)
+}
+
+// An isolate takes no mutex. It asks whoever has one.
+fn served(m: mutex[i64]) -> i64 needs { suspend, lock, io.clock, alloc } {
+    await isolate.run(mb(1), ms(500), session, isolate.outside(fn(x: i64) {
+        with mut n = lock(m) {
+            n += x
+            n
+        }
+    })) catch _ { -1 }
+}
+
+test "elements, returned mutexes and a generic" {
+    let v = [mutex.new(1), mutex.new(2)]
+    assert two_of(v, 0, 1) == 5
+    assert two_of(v, 1, 1) == -1
+    let a = mutex.new(1)
+    let b = mutex.new(2)
+    assert through(a, b)
+    assert not through(a, a)
+    let list: mutex[vec[string]] = mutex.new(["x"])
+    assert total(list) == 1
+}
+
+test "out of two blocks" {
+    let m = mutex.new(both(a: 0, b: 0))
+    assert across(m) == 5
+    assert across(m) == 10
+    with held = lock(m) { assert held.a == 2 }
+}
+
+test "waiting and asking" {
+    let m = mutex.new(10)
+    await paced(m)
+    assert read_value(m) == 16
+    assert await served(m) == 34
+}
+
+fn main() needs { suspend, lock, par, io.clock, io.term, alloc } {
+    let account = account(money: mutex.new(0), history: mutex.new(vec.new[string]()))
+    let total = mutex.new(0)
+    from_threads(total, account.history, 100_000)
+    await from_tasks(total)
+    let other = mutex.new(0)
+    both_ways(total, other, 100_000)
+    var names = 0
+    with v = lock(account.history) { names = len(v) }
+    term.print("{read_value(total)} {read_value(other)} {names}")
+    let v = [mutex.new(1), mutex.new(2)]
+    term.print("{two_of(v, 0, 1)} {two_of(v, 1, 1)} {through(v[0], v[1])} {through(v[0], v[0])}")
+    let list: mutex[vec[i64]] = mutex.new([1])
+    fill(list, 2) catch _ { }
+    fill(list, 3) catch _ { }
+    fill(list, 4) catch _ { }
+    term.print("{first_over(list, 1)} {this_long(list)}")
+    let m = mutex.new(both(a: 0, b: 0))
+    term.print("{across(m)} {across(m)}")
+    let paid = mutex.new(10)
+    await paced(paid)
+    let answer = await served(paid)
+    left_early(paid, 10)
+    term.print("{answer} {read_value(paid)}")
+}

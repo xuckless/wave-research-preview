@@ -1,0 +1,4 @@
+// E0502 taking a mutex is an effect
+fn one(a: mutex[i64]) {
+    with mut x = lock(a) { x += 1 }
+}

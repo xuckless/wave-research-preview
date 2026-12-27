@@ -272,6 +272,11 @@ interface atomic {
     // Puts `new` there if it finds `expected`.
     fn cas[t: atomic.value](a: atomic[t], expected: t, new: t) -> t needs { par }
 }
+// Holds a value that several threads and tasks share. Only `with mut g = lock(m) { }` gets to it, which is a form of its own
+// and no function, since `lock(a, b)` takes several at once.
+interface mutex {
+    fn new[t: any + mutex.value](x: move t) -> mutex[t]
+}
 // C keeps the number of a hook, and calls handlers with it later, from any thread. `f` is the first of them, and stands for
 // what C may set off from now on.
 interface hook {

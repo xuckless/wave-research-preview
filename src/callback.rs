@@ -141,6 +141,9 @@ pub fn check(w: &World, file: &File) -> Vec<Diag> {
         if let Some(n) = h.needs.iter().find(|n| n.path.parts[0] == "suspend") {
             refuse(n.path.at, "cannot wait, since the thread is C's", "send what is to be done through a `channel.sender`, and let a task wait for it");
         }
+        if let Some(n) = h.needs.iter().find(|n| handler && n.path.parts[0] == "lock") {
+            refuse(n.path.at, "takes no mutex, since C may call it on the thread that holds that one", "offer what happened through a `channel.sender`, and let the program's own loop take the mutex");
+        }
         // A result is an answer, so its handler has to look at the state now.
         if handler && sig.ret.is("unit") && matches!(sig.params.first(), Some((_, Mode::Mut, _))) {
             let mut d = Diag::new("lost", h.name.at, format!("what C tells `{name}` while the state is in use is lost, and nobody hears of it"));
@@ -154,18 +157,23 @@ pub fn check(w: &World, file: &File) -> Vec<Diag> {
 /// What another thread could not be given.
 const STAYS: &[(&str, &str)] = &[
     ("signal", "a `signal` belongs to the tasks of one thread"),
-    ("channel.receiver", "the receiver of a channel belongs to a task, which C has none of; keep it, and give the hook the `channel.sender`"),
+    ("channel.receiver", "the receiver of a channel belongs to a task; keep it, and share the `channel.sender`"),
     ("dyn", "nothing says what is in a `dyn`"),
 ];
 
+/// Why another thread could not be given a `ty` to keep, as the state of a hook or what a mutex holds.
+pub fn stays(w: &World, ty: &Ty) -> Option<String> {
+    let inside = w.inside(ty);
+    Some(match w.class(ty) {
+        Class::View => "it is a reference, which ends with what it refers to".to_string(),
+        Class::Linear => "it has to be used up, and whoever is last only drops it".to_string(),
+        Class::Copy | Class::Owned => STAYS.iter().find(|s| inside.iter().any(|n| n == s.0))?.1.to_string(),
+    })
+}
+
 /// Why `ty` cannot be the state of a hook.
 fn kept(w: &World, ty: &Ty, at: Span) -> Option<Diag> {
-    let inside = w.inside(ty);
-    let why = match w.class(ty) {
-        Class::View => "it is a reference, and the state outlives every call".to_string(),
-        Class::Linear => "it has to be used up, and whoever is last out only drops it".to_string(),
-        Class::Copy | Class::Owned => STAYS.iter().find(|s| inside.iter().any(|n| n == s.0))?.1.to_string(),
-    };
+    let why = stays(w, ty)?;
     let mut d = Diag::new("E0807", at, format!("a `{ty}` cannot be the state of a hook, which C reaches from any thread: {why}"));
     d.hint("the state is a value of its own, without references and without what must be used up");
     Some(d)

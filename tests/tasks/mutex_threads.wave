@@ -1,0 +1,98 @@
+// Many threads want a few mutexes. Each block looks at what nobody else may disturb, and takes long enough that others
+// find the mutex held and sleep. tests/par.py runs it under the sanitizers, and with mistakes in src/mutex.h.
+import term
+
+type pair = struct { left: i64, right: i64, seen: vec[i64] }
+
+type odd = copy enum { item }
+
+// Time in which another thread comes to the same mutex.
+fn busy(n: i64) -> i64 {
+    var sum = 0
+    for k in 0..n { sum += k % 3 }
+    sum
+}
+
+fn count(m: mutex[pair], i: i64) needs { lock, alloc } {
+    with mut p = lock(m) {
+        p.left += 1
+        assert busy(100 + i % 7) > 0
+        p.right += 1
+        assert p.left == p.right
+        if i % 16 == 0 { push(mut p.seen, i) }
+    }
+}
+
+// The two add up to nothing, whichever way round they are asked for.
+fn pay(from: mutex[i64], to: mutex[i64], other: mutex[i64]) needs { lock } {
+    with mut a, mut b = lock(from, to) {
+        assert a + b == 0
+        a -= 1
+        assert busy(30) > 0
+        b += 1
+    } else {
+        assert false
+    }
+    with mut x, mut y = lock(other, other) {
+        assert false
+    } else { }
+}
+
+fn refuse(m: mutex[i64], i: i64) -> i64 fails odd needs { lock } {
+    with mut n = lock(m) {
+        n += 1
+        if i % 2 == 1 { fail item }
+        n
+    }
+}
+
+// Each way out of a block has to give the mutex back, or whoever comes next waits for ever.
+fn leave(m: mutex[i64], i: i64) -> i64 needs { lock } {
+    _ = refuse(m, i) catch _ { 0 }
+    for round in 0..3 {
+        with mut n = lock(m) {
+            n += 1
+            if round == 0 { continue }
+            break
+        }
+    }
+    with n = lock(m) {
+        if n > 0 { return 1 }
+    }
+    0
+}
+
+fn fight(shared: mutex[pair], a: mutex[i64], b: mutex[i64], left: mutex[i64], items: i64) needs { lock, par, alloc } {
+    par for i in 0..items {
+        count(shared, i)
+        if i % 2 == 0 { pay(a, b, left) } else { pay(b, a, left) }
+        assert leave(left, i) == 1
+    }
+}
+
+// Threads that have tasks meet the same mutexes.
+fn waiting(shared: mutex[pair], items: i64) needs { suspend, lock, par, alloc } {
+    await par for i in 0..items {
+        count(shared, i)
+    }
+}
+
+fn main() needs { suspend, lock, par, io.term, alloc } {
+    let shared = mutex.new(pair(left: 0, right: 0, seen: vec.new()))
+    let a = mutex.new(0)
+    let b = mutex.new(0)
+    let left = mutex.new(0)
+    fight(shared, a, b, left, 4000)
+    await waiting(shared, 1000)
+    var counted = 0
+    var noted = 0
+    with p = lock(shared) {
+        counted = p.left
+        noted = len(p.seen)
+    }
+    var sum = 0
+    var ways = 0
+    with x, y = lock(a, b) { sum = x + y } else { }
+    with n = lock(left) { ways = n }
+    term.print("{counted} {noted} {sum} {ways}")
+}

@@ -160,6 +160,8 @@ pub enum ExKind {
     Block(Block),
     If(Box<Ex>, Block, Option<Box<Ex>>),
     With { binds: Vec<usize>, value: Box<Ex>, body: Block, other: Option<Block> },
+    /// What a `with` holds for its block: each of these mutexes. It stands nowhere else.
+    Lock(Vec<Ex>),
     Match { mode: Mode, value: Box<Ex>, arms: Vec<Arm> },
     /// `all i in 0..n: body`, or `any`. Its block holds one condition.
     Quant { all: bool, bind: usize, range: Box<Ex>, body: Block },
@@ -305,6 +307,11 @@ impl Ex {
         })
     }
 
+    /// Whether what this opens may not be referred to after the block: something then still runs or is given back.
+    pub fn pins(&self) -> bool {
+        self.opens().is_some() || matches!(self.kind, ExKind::Lock(_))
+    }
+
     /// The signature of the `access fn` or `iter fn` that this calls.
     pub fn opens(&self) -> Option<&Sig> {
         match &self.kind {
@@ -402,7 +409,7 @@ impl Ex {
         match &self.kind {
             ExKind::Bad | ExKind::End | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Local(_)
             | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef | ExKind::Break | ExKind::Continue => {}
-            ExKind::Join(es) | ExKind::Struct(es) | ExKind::Variant(_, es) | ExKind::Array(es) => out.extend(es),
+            ExKind::Join(es) | ExKind::Lock(es) | ExKind::Struct(es) | ExKind::Variant(_, es) | ExKind::Array(es) => out.extend(es),
             ExKind::Call { callee, args, .. } => {
                 out.extend(args.iter().map(|a| &a.1));
                 if let Callee::Value(f) = callee {

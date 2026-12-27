@@ -1,0 +1,6 @@
+// E0716 whoever reads may be slow, and all others wait
+import term
+
+fn say(m: mutex[i64]) needs { lock, io.term, alloc } {
+    with n = lock(m) { term.print("{n}") }
+}

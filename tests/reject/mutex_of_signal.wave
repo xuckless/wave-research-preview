@@ -1,0 +1,2 @@
+// E0717 a signal belongs to the tasks of one thread
+fn f() -> mutex[signal] { mutex.new(signal.new()) }

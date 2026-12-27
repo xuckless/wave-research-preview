@@ -1,0 +1,6 @@
+// E0717 what a mutex holds is only dropped, and a file has to be closed
+import fs
+
+fn f(x: move fs.file) {
+    let m = mutex.new(move x)
+}

@@ -1,0 +1,9 @@
+// E0716 what is deferred in the block runs with the mutex held
+import clock
+
+fn late(m: mutex[i64]) needs { suspend, lock, io.clock } {
+    with mut n = lock(m) {
+        defer await clock.sleep(ms(1))
+        n += 1
+    }
+}

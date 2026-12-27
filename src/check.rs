@@ -38,6 +38,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("channel.slot", &["channel"]),
     ("signal", &["signal"]),
     ("hook", &["hook"]),
+    ("mutex", &["mutex"]),
     ("atomic", &["atomic"]),
     ("fs.file", &["fs"]),
     ("fs.temp_file", &["fs"]),
@@ -52,7 +53,7 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("proc.child", &["proc"]),
 ];
 /// These hold types and need no import.
-const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "ringbuf", "blob", "items", "channel", "signal", "atomic", "hook"];
+const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "ringbuf", "blob", "items", "channel", "signal", "atomic", "hook", "mutex"];
 
 /// A `defer` runs while its block is already being left.
 const STAYS: &str = "a deferred statement cannot leave, declare or defer";
@@ -186,7 +187,30 @@ struct Frame {
     loops: Vec<bool>,
     /// What each `yield` gives, in the body of an `access fn` or an `iter fn`.
     yields: Option<Ty>,
+    /// In the block of a `lock`, but not in a closure there, which runs only where it is called.
+    locked: bool,
 }
+
+/// What a `lock` block may need, or why it may not. Whatever is not here is refused as well.
+const IN_LOCK: &[(&str, par::Fit)] = &[
+    ("alloc", Ok(())),
+    ("par", Ok(())),
+    ("io.clock", Ok(())),
+    ("io.rand", Ok(())),
+    ("io.env", Ok(())),
+    ("io.fs.read", Ok(())),
+    ("io.fs.write", Ok(())),
+    ("io.net.connect", Ok(())),
+    ("io.net.listen", Ok(())),
+    ("io.proc", Ok(())),
+    ("ffi", Ok(())),
+    (VOUCHED, Ok(())),
+    (THREADS, Ok(())),
+    ("io.term", Err("and whoever reads at the other end may be slow; print after the block")),
+    ("io", Err("which has `io.term` in it")),
+    ("suspend", Err("which would keep the mutex while the task waits; wait before the block or after it")),
+    ("lock", Err("and one that waits while it holds another can wait for ever; take both at once with `lock(a, b)`")),
+];
 
 struct Cx<'a> {
     w: &'a World,
@@ -453,7 +477,7 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
             }
             ItemKind::Test(name, body) => {
                 // A test may do anything; it runs on the simulated runtime.
-                let all = ["alloc", "suspend", "par", "io", "ffi"].map(String::from).to_vec();
+                let all = ["alloc", "suspend", "par", "lock", "io", "ffi"].map(String::from).to_vec();
                 cx.open(&format!("test \"{name}\""), &[], Returns::Value(unit()), None, vec![], all);
                 cx.frame().gathers = Gathers::Test;
                 let body = cx.block(body, Some(&unit()));
@@ -626,7 +650,7 @@ impl Cx<'_> {
         self.held = HashMap::new();
         self.params = 0;
         self.scopes = vec![Vec::new()];
-        self.frames = vec![Frame { ret, lends, fails, needs, gathers: Gathers::Nothing, loops: Vec::new(), yields: None }];
+        self.frames = vec![Frame { ret, lends, fails, needs, gathers: Gathers::Nothing, loops: Vec::new(), yields: None, locked: false }];
     }
 
     fn close(&mut self) -> Vec<Local> {
@@ -661,6 +685,11 @@ impl Cx<'_> {
         self.scopes.iter().rev().flat_map(|s| s.iter().rev()).find(|(n, _)| n == name).map(|(_, i)| *i)
     }
 
+    /// Whether the program has something of its own by that name, which then goes before a form of the language.
+    fn has_own(&self, name: &str, at: Span) -> bool {
+        self.find(name).is_some() || self.w.fns.contains_key(&(self.w.source.module(at).to_string(), name.to_string()))
+    }
+
     fn declare(&mut self, name: &Name, ty: Ty, origin: Origin) -> usize {
         let taken = self.find(&name.text).map(|i| self.locals[i].at).filter(|_| name.text != "_");
         if let Some(first) = taken {
@@ -678,6 +707,9 @@ impl Cx<'_> {
             let d = self.say("E0501", at, format!("{who} runs a function whose type leaves open what it needs, and no `needs` can speak of it here"));
             d.hint("only the name of a parameter can stand in `needs`, so pass the parameter itself, or say `needs { … }` in its type");
             return;
+        }
+        if self.frame().locked && let Some(why) = self.unfit(IN_LOCK, effect) {
+            self.say("E0716", at, format!("{who} needs `{effect}` in a `lock` block, {why}"));
         }
         let f = self.frames.last_mut().unwrap();
         if f.needs.iter().any(|have| covers(have, effect)) {
@@ -842,7 +874,7 @@ impl Cx<'_> {
         self.params = self.locals.len();
         // Clauses may allocate and nothing else, whatever the function does. They only look at the parameters.
         let origins: Vec<Origin> = self.locals.iter_mut().map(|l| std::mem::replace(&mut l.origin, Origin::Ref { mutable: false })).collect();
-        let clause = Frame { ret: Returns::Clause, lends: None, fails: vec![], needs: vec!["alloc".into()], gathers: Gathers::Nothing, loops: vec![], yields: None };
+        let clause = Frame { ret: Returns::Clause, lends: None, fails: vec![], needs: vec!["alloc".into()], gathers: Gathers::Nothing, loops: vec![], yields: None, locked: false };
         let mine = std::mem::replace(self.frame(), clause);
         let bool = Ty::named("bool");
         let (mut requires, mut ensures, mut examples, mut changes) = (Vec::new(), Vec::new(), Vec::new(), None);
@@ -1289,6 +1321,9 @@ impl Cx<'_> {
         };
         if !self.nurseries.is_empty() {
             self.say("E0124", at, "`yield` lends to a block of the caller, which would then run inside this nursery".into()).hint("`yield` before the nursery is opened or after it has ended");
+        }
+        if self.frame().locked {
+            self.say("E0716", at, "`yield` lends to a block of the caller, which would then run with the mutex held".into()).hint("copy out what is wanted, and `yield` after the block");
         }
         let wants = matches!(lends, Some((true, false)));
         if mutable != wants {
@@ -2462,8 +2497,20 @@ impl Cx<'_> {
     }
 
     fn with(&mut self, binds: &[Bind], value: &Expr, body: &ast::Block, other: Option<&ast::Block>, want: Option<&Ty>, at: Span) -> Ex {
-        let value = self.opening(value, FnKind::Access);
+        let value = match &value.kind {
+            ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Name(n) if n == "lock" && !self.has_own(n, value.at)) => self.lock(args, value.at),
+            _ => self.opening(value, FnKind::Access),
+        };
+        let locks = matches!(value.kind, ExKind::Lock(_));
         let (types, may_miss) = match &value.ty {
+            // Two may be the same mutex, and then nothing is taken.
+            _ if let ExKind::Lock(all) = &value.kind => {
+                let held = |m: &Ex| match peel(&m.ty) {
+                    Ty::Named(n, of) if n == "mutex" => of[0].clone(),
+                    _ => Ty::Never,
+                };
+                (all.iter().map(held).collect(), all.len() > 1)
+            }
             // The halves of a `split` are always there; a `pair` may be the same element twice.
             Ty::Named(n, args) if n == "slice.two" => (vec![args[0].clone(), args[0].clone()], other.is_some() && !args[0].is("slice")),
             Ty::Named(n, args) if n == "maybe" => (vec![args[0].clone()], true),
@@ -2484,7 +2531,8 @@ impl Cx<'_> {
                 self.say("E0114", value.at, "this is always there, so `else` never runs".into());
             }
         }
-        if binds.iter().any(|b| b.mutable) {
+        // What a mutex holds changes although the mutex is only read.
+        if binds.iter().any(|b| b.mutable) && !locks {
             self.writable(&value);
         }
         self.scopes.push(Vec::new());
@@ -2494,7 +2542,10 @@ impl Cx<'_> {
             let origin = origin(b, &ty);
             self.declare(&b.name, ty, origin)
         }).collect();
+        let outer = self.frame().locked;
+        self.frame().locked |= locks;
         let body = self.block(body, want);
+        self.frame().locked = outer;
         self.scopes.pop();
         let hint = for_next(want, &body.ty);
         let other = other.map(|o| self.block(o, hint.as_ref()));
@@ -2503,6 +2554,23 @@ impl Cx<'_> {
             _ => body.ty.clone(),
         };
         self.chosen(Ex { at, ty, kind: ExKind::With { binds, value: Box::new(value), body, other } })
+    }
+
+    /// `lock(m)` or `lock(a, b, …)` behind a `with`. It is a form of its own, since it takes as many as it likes.
+    fn lock(&mut self, args: &[ast::Arg], at: Span) -> Ex {
+        self.need("lock", at, "`lock`");
+        if args.is_empty() {
+            return self.bad("E0105", at, "`lock` takes the mutexes to hold, such as `lock(m)`".into());
+        }
+        let all = args.iter().map(|a| {
+            let m = self.expr(&a.value, None);
+            let stays = a.label.is_none() && !a.mutable && !matches!(m.kind, ExKind::Move(_));
+            if m.ty != Ty::Never && !(stays && matches!(peel(&m.ty), Ty::Named(n, _) if n == "mutex")) {
+                self.say("E0110", m.at, format!("`lock` takes mutexes that stay where they are, as `lock(m)`, and this is a `{}`", m.ty));
+            }
+            m
+        }).collect();
+        Ex { at, ty: unit(), kind: ExKind::Lock(all) }
     }
 
     // ---- nurseries
@@ -2608,9 +2676,12 @@ impl Cx<'_> {
         let task = self.expr(task, Some(&ty));
         self.room_for_each([&task]);
         if let Ty::Fn(f) = &task.ty {
+            // The task runs later, when nothing is held.
+            let locked = std::mem::take(&mut self.frame().locked);
             for n in f.needs.iter().flatten() {
                 self.need(n, at, "this task");
             }
+            self.frame().locked = locked;
             let fails = &mut self.nurseries[i].fails;
             let new: Vec<Ty> = f.fails.iter().filter(|t| !fails.contains(t)).cloned().collect();
             fails.extend(new);
@@ -2744,6 +2815,9 @@ impl Cx<'_> {
         let own = self.w.fns.contains_key(&(here.clone(), n.clone())) && !args.first().is_some_and(|a| matches!(&a.value.kind, ExprKind::Name(n) if self.find(n).is_some_and(|i| self.locals[i].ty.is("nursery"))));
         if n == "spawn" && !own {
             return self.spawn(args, at, marks);
+        }
+        if n == "lock" && !self.has_own(n, at) {
+            return self.bad("E0308", at, "`lock` holds a mutex for a block, so only `with` can use it".into());
         }
         match (n.as_str(), args) {
             ("old", [a]) if !own && self.moved_in.is_some() => {
@@ -3114,6 +3188,12 @@ impl Cx<'_> {
             }
             let unmet: Vec<String> = g.bounds.iter().map(ast::Path::text).filter(|b| !self.w.meets(&ty, b, &self.generics)).collect();
             for b in unmet {
+                // A rule of its own, which says why and not only that.
+                if b == "mutex.value" && !matches!(ty, Ty::Param(_)) {
+                    let why = crate::callback::stays(&self.w, &ty).expect("it does not meet that");
+                    self.say("E0717", at, format!("a `{ty}` cannot be in a `mutex`, which threads share: {why}"));
+                    continue;
+                }
                 let hint = if let Some(c) = closed_bound(&b) {
                     c.2.into()
                 } else if let Some(way) = orderless(&ty, &b) {
@@ -3548,7 +3628,7 @@ impl Cx<'_> {
             }
         }
         let ret = if unsolved(&f.ret) { Returns::Undecided(outline(&f.ret)) } else { Returns::Value(f.ret.clone()) };
-        self.frames.push(Frame { ret, lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None });
+        self.frames.push(Frame { ret, lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None, locked: false });
         self.scopes.push(Vec::new());
         let first = self.locals.len();
         let mut locals = Vec::new();

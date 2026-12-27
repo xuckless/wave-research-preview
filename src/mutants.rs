@@ -175,7 +175,7 @@ impl Site {
                 self.ex(a);
                 self.ex(b);
             }
-            ExKind::Join(es) | ExKind::Struct(es) | ExKind::Variant(_, es) | ExKind::Array(es) => es.iter_mut().for_each(|e| self.ex(e)),
+            ExKind::Join(es) | ExKind::Lock(es) | ExKind::Struct(es) | ExKind::Variant(_, es) | ExKind::Array(es) => es.iter_mut().for_each(|e| self.ex(e)),
             ExKind::Call { args, .. } => {
                 for (mode, a) in args {
                     // A literal or a sum changes by itself.

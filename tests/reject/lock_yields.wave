@@ -1,0 +1,6 @@
+// E0716 the loop of the caller would run with the mutex held
+iter fn each(m: mutex[vec[i64]]) -> i64 needs { lock } {
+    with v = lock(m) {
+        for x in v { yield x }
+    }
+}

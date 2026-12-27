@@ -48,6 +48,7 @@ ROWS = {
     "run/joined": ([], "560 true true\n12671 true true\n6 true\n[] [1, 2, 3]\n", ""),
     "run/sorted": ([], "40003 texts, true\ntrue true\ntrue true\ntrue\n6999 first\n", ""),
     "tasks/par": ([], "1124750\n", ""),
+    "tasks/mutex_threads": ([], "5000 313 0 12000\n", ""),
     "tasks/par_await": ([], "8064\n", ""),
     "tasks/par_across": ([], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\none of 6\none of 6\none of 6\none of 6\none of 6\none of 6\n", ""),
     "tasks/par_away": ([], "60 of 60\n", ""),
@@ -207,6 +208,15 @@ MISTAKES = [
     ("a folder is listed while a task beside the loop goes on", " || n->s.up != &x->visits.s : n->s.owner != &x->main || n->s.up != &x->top) return false;", " : n->s.owner != &x->main) return false;", FOLDERS, "tasks/par_folders"),
     ("who never waits does not hear that it is called off", "  wave_look(x);\n  wave_read_notes(x);\n", "  wave_look(x);\n", "address,undefined", "tasks/par_folders"),
     ("the failure of an item on another thread is not told", "    wave_send(p->home, &p->failed);\n", "", "address,undefined", "tasks/par_across"),
+    ("taking a mutex takes nothing", "static inline void wave_mutex_lock(wave_mutex *m) {\n", "static inline void wave_mutex_lock(wave_mutex *m) {\n  return;\n", "thread", "tasks/mutex_threads"),
+    ("the next holder of a mutex may not see what the last one wrote", "&seen, 1, false, __ATOMIC_ACQUIRE", "&seen, 1, false, __ATOMIC_RELAXED", "thread", "tasks/mutex_threads"),
+    ("giving a mutex back says nothing of what was written", "__atomic_exchange_n(m, 0, __ATOMIC_RELEASE)", "__atomic_exchange_n(m, 0, __ATOMIC_RELAXED)", "thread", "tasks/mutex_threads"),
+    ("who wakes takes the mutex without another look", "  while (seen) {\n", "  if (seen) {\n", "thread", "tasks/mutex_threads"),
+    ("nobody wakes who sleeps at a mutex", "__ATOMIC_RELEASE) == 2))", "__ATOMIC_RELEASE) == 3))", "address,undefined", "tasks/mutex_threads"),
+    ("who wakes does not say that others may sleep", "    seen = __atomic_exchange_n(m, 2, __ATOMIC_ACQUIRE);\n  }", "    seen = __atomic_exchange_n(m, 1, __ATOMIC_ACQUIRE);\n  }", "address,undefined", "tasks/mutex_threads"),
+    ("several mutexes are taken as they were written", "for (; k && (uintptr_t)all[k - 1] > (uintptr_t)m; k--)", "for (; k && false; k--)", "address,undefined", "tasks/mutex_threads"),
+    ("a mutex that is there twice is taken twice", "if (all[i] == all[i - 1]) return false;", "if (false) return false;", "address,undefined", "tasks/mutex_threads"),
+    ("only the first of several is given back", "for (int i = 0; i < n; i++) wave_mutex_unlock(all[i]);", "wave_mutex_unlock(all[0]);", "address,undefined", "tasks/mutex_threads"),
 ]
 
 

@@ -13,6 +13,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `proofs/Tasks.lean` | The same for nurseries: a function answers for the tasks it starts, in every interleaving |
 | `proofs/Blocks.lean` | One overflow check per block of a sum misses nothing |
 | `proofs/Hook.lean` | A callback that C keeps never touches freed or shared state |
+| `proofs/Lock.lean` | Mutexes: one holder, no deadlock, and nothing that a trap left half changed is seen |
 | `experiments/` | Benchmarks, two random-program checkers, the Go effect measurement and the Dafny runs; output in `experiments/out/` |
 | `experiments/perf/` | Ten kernels as plain, checked and block-checked C, the same in Rust, and a test that block checks trap when they should |
 | `experiments/backend/` | Five kernels compiled by `wave build`, against the same in C, and the limits of the block sum with each of them set wrong; output in `run.out` |
@@ -20,6 +21,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `experiments/atomics.c`, `experiments/twolibs/` | Cost of atomics; two Wave libraries in one process |
 | `experiments/framac/` | Contracts against Frama-C on 175 planted bugs; `run.sh` needs Docker |
 | `experiments/hook/` | Prototype for callbacks that C keeps, its stress test and its cost |
+| `experiments/mutex/` | A `mutex` against `pthread_mutex_t` of C and `sync.Mutex` of Go, free and with four threads; `run.py` builds the three and runs them in turns, output of one busy machine in `run.out` |
 | `experiments/away/` | What `await isolate.run` costs on `examples/server.wave`, with several times for the first start; `trial.py` measures |
 | `experiments/outside/` | What a question by `isolate.outside` costs, alone and in a server with its connections outside; `compare.py` |
 | `experiments/bind/` | A prototype of `wave bind` on zlib, SQLite and SDL: what it drafts, what a person must decide and what Wave cannot say, and a program on SQLite; `README.md`, output in `count.out` |
@@ -36,7 +38,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `experiments/async/bench/` | What Wave's tasks will be measured against: echo and HTTP servers in C, Go and Rust, one load generator, and `run.py` |
 
 ```
-for f in Freeze Linear Roots Joined Cancel Signs Blocks Hook; do lean proofs/$f.lean; done      # Lean 4.37.1, no libraries
+for f in Freeze Linear Roots Joined Cancel Signs Blocks Hook Lock; do lean proofs/$f.lean; done      # Lean 4.37.1, no libraries
 python3 tools/parse.py SPEC.md examples/*.wave
 python3 experiments/freeze_fuzz.py none 11 300000       # try coro, restore, scope or spawnfreeze to see a rule fail
 python3 experiments/roots_fuzz.py none 11 125000         # or the name of a rule, to switch it off

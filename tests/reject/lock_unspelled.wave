@@ -1,0 +1,4 @@
+// E0716 nothing says what a function that is passed in does
+fn change(m: mutex[i64], f: fn(i64) -> i64) needs { lock, f } {
+    with mut n = lock(m) { n = f(n) }
+}

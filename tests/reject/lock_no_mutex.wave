@@ -1,0 +1,4 @@
+// E0110 only a mutex can be held
+fn one(a: vec[i64]) needs { lock } {
+    with v = lock(a) { }
+}

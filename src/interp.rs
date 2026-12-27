@@ -279,7 +279,7 @@ pub struct Interp<'a> {
     /// The programs that it has.
     roles: Vec<proc::Role>,
     tasks: Tasks<'a>,
-    /// What each `atomic` holds.
+    /// What each `atomic` and each `mutex` holds: what can change through a read reference.
     atomics: Vec<Value>,
     /// Whether the program uses tasks or channels. Then it matters when a value ends, and not only that it does.
     shares: bool,
@@ -901,6 +901,15 @@ impl<'a> Interp<'a> {
                 self.let_go(e, arm)?;
                 out
             }
+            ExKind::With { binds, value, body, other } if let ExKind::Lock(all) = &value.kind => {
+                let (arm, out) = match self.locked(all, binds, body)? {
+                    Some(v) => (0, v),
+                    None => (1, self.block(other.as_ref().expect("two may be one, so there is an `else`"))?),
+                };
+                self.let_go(e, arm)?;
+                out
+            }
+            ExKind::Lock(_) => unreachable!("only `with` has it"),
             ExKind::With { binds, value, body, other } if value.opens().is_some() => {
                 let (arm, out) = match self.open(value, binds, body, false)? {
                     Some(v) => (0, v),
@@ -1050,6 +1059,34 @@ impl<'a> Interp<'a> {
         self.calls.pop();
         self.consts.insert(name, v.clone());
         Ok(v)
+    }
+
+    /// Runs the block of a `lock`, or nothing when one mutex is there twice. No other hand takes a turn meanwhile, so nobody
+    /// can want one of them.
+    fn locked(&mut self, all: &[Ex], binds: &[usize], body: &Block) -> Run<Option<Value>> {
+        let mut cells = Vec::new();
+        for m in all {
+            let v = self.eval(m)?;
+            let Value::Atomic(cell) = self.own(v) else { unreachable!("a mutex") };
+            if cells.contains(&cell) {
+                return Ok(None);
+            }
+            cells.push(cell);
+        }
+        let mut lent = Vec::new();
+        for (b, cell) in binds.iter().zip(&cells) {
+            let v = std::mem::replace(&mut self.atomics[*cell], Value::Unit);
+            let place = self.keep(v);
+            self.slots[self.base + b] = Some(Value::Ref(place.clone()));
+            lent.push(place);
+        }
+        self.tasks.locked += 1;
+        let out = self.block(body);
+        self.tasks.locked -= 1;
+        for (cell, place) in cells.into_iter().zip(lent) {
+            self.atomics[cell] = std::mem::replace(self.at_mut(&place), Value::Unit);
+        }
+        out.map(Some)
     }
 
     /// The places a `with` opens, or `None` when its `else` runs.

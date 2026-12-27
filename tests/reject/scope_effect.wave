@@ -1,2 +1,0 @@
-// E0001 nothing in 0.2 holds a lock
-fn f() needs { lock } { }

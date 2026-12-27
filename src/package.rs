@@ -6,7 +6,7 @@ use crate::diag::Diag;
 use crate::git::Address;
 use crate::lex::KEYWORDS;
 use crate::settings::{C, FILE, Read, Refused, Section, Vouched};
-use crate::types::{Has, has, library_modules};
+use crate::types::{has, library_modules};
 use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
 
@@ -201,10 +201,8 @@ fn ceiling(s: &Section, whose: &str, diags: &mut Vec<Diag>) -> Vec<String> {
         return Vec::new();
     };
     for (name, at) in all {
-        match has(name) {
-            Some(Has::Runs) => {}
-            Some(Has::Refuses) => diags.push(Diag::new("E0001", *at, format!("not in 0.3: the effect `{name}`"))),
-            None => diags.push(Diag::new("E0501", *at, format!("there is no effect `{name}`"))),
+        if !has(name) {
+            diags.push(Diag::new("E0501", *at, format!("there is no effect `{name}`")));
         }
     }
     all.iter().map(|n| n.0.clone()).collect()

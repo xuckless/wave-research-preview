@@ -1,0 +1,4 @@
+// E0806 C may call the handler on the thread that holds the mutex
+extern fn tick(total: mutex[i64]) needs { lock } else { } {
+    with mut n = lock(total) { n += 1 }
+}
