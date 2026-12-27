@@ -538,6 +538,8 @@ test "greeted" {
 `serve` runs `answer` in an isolate, where it cannot reach what requests change, such as a store. For that there is
 `http.serve_asking(move l, limits, settings, answer, outside)`: `answer(m, settings, ask)` calls `await ask(question)`, which runs `outside`, and
 gets a copy of its answer. The store stands in a `mutex` that `outside` captures. SPEC.md, "HTTP", has a whole one.
+A database is C, which `outside` gets to none of: one task beside the server owns the connection, and `outside` sends it each question with a
+channel for the reply (`experiments/ports/rest/sqlite`). A call of C that waits holds each linear `cptr` it is lent as `mut` would: `var` or `mut`.
 
 ```wave
 import proc
