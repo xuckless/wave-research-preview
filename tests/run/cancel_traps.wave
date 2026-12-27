@@ -1,0 +1,62 @@
+// A call that is cut off leaves what it had as `mut` whole, or traps.
+import clock
+import term
+
+type acc = struct { n: i64 }
+    invariant n >= 0
+type pair = struct { one: acc, two: acc }
+
+pub fn plain(a: mut acc) needs { suspend, io.clock } {
+    a.n = -1
+    await clock.sleep(sec(5))
+    a.n = 1
+}
+
+pub fn within_one(p: mut pair) needs { suspend, io.clock } {
+    p.two.n = -1
+    await clock.sleep(sec(5))
+    p.two.n = 1
+}
+
+pub fn waits_for_tasks(a: mut acc) needs { suspend, io.clock, alloc } {
+    a.n = -1
+    await nursery n {
+        spawn(n, fn() { await clock.sleep(sec(5)) })
+    }
+    a.n = 1
+}
+
+// A `defer` and an epilogue run before anything is looked at.
+pub fn repaired(a: mut acc) needs { suspend, io.clock } {
+    defer a.n = 2
+    a.n = -1
+    await clock.sleep(sec(5))
+}
+
+pub access fn lent(a: mut acc) -> mut i64 from a {
+    a.n = -1
+    yield mut a.n
+    a.n = 3
+}
+
+fn main(args: vec[string]) needs { suspend, io.clock, io.term, alloc } {
+    let name = args[1]
+    var a = acc(n: 0)
+    var p = pair(one: acc(n: 0), two: acc(n: 0))
+    await nursery n within ms(1) {
+        spawn(n, fn[mut a]() { await repaired(mut a) })
+    } catch _ { }
+    term.print("{a.n}")
+    await nursery n within ms(1) {
+        spawn(n, fn[mut a]() { with mut x = lent(mut a) { await clock.sleep(sec(5)) } })
+    } catch _ { }
+    term.print("{a.n}")
+    await nursery n within ms(1) {
+        spawn(n, fn[name, mut a, mut p]() {
+            if name == "plain" { await plain(mut a) }
+            if name == "within_one" { await within_one(mut p) }
+            if name == "waits_for_tasks" { await waits_for_tasks(mut a) }
+        })
+    } catch _ { }
+    term.print("went on with {a.n} and {p.two.n}")
+}

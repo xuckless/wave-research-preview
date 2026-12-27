@@ -425,7 +425,7 @@ impl<'a> Emit<'a> {
 
     /// The first statement of a function that calls itself for what is inside a value. A program has room for a very long
     /// chain of them, and the stack of C that calls may be small.
-    fn goes_down(&self, ty: &Ty) -> &'static str {
+    pub(super) fn goes_down(&self, ty: &Ty) -> &'static str {
         let again = |t: &Ty| t == ty || matches!(self.shape(t), Shape::Dyn(_));
         let again = (matches!(self.root, Root::Library(_)) || self.p.called_back) && (matches!(self.shape(ty), Shape::Dyn(_)) || self.reaches(ty, &again, &mut vec![]));
         if again { "wave_go_down(); " } else { "" }
@@ -566,8 +566,41 @@ impl<'a> Emit<'a> {
         }
     }
 
+    /// Checks what the value at `x` holds, for `invariants_of`. Its blocks on the heap are looked into with `--audit`.
+    pub(super) fn held_invariants(&mut self, f: &Func, ty: &Ty) -> String {
+        let check = |cx: &mut Self, ty: &Ty, place: &str| {
+            if f.guarded(cx.w, cx.p, ty, cx.audit).is_empty() {
+                return String::new();
+            }
+            format!("{}(&{place}, message, {}); ", cx.invariants_of(f, ty), cx.passed("depth"))
+        };
+        if self.w.contents(ty, self.audit).is_empty() {
+            return String::new();
+        }
+        match self.shape(ty) {
+            Shape::Array(..) | Shape::Struct(_) | Shape::Enum(_) | Shape::OneOf(_) => self.each_part(ty, check),
+            Shape::Box(inner) => {
+                let inside = check(self, &inner, "**x");
+                format!("if (*x) {{ {inside}}}")
+            }
+            Shape::List(elem, kept) => {
+                let each = check(self, &elem, kept.nth());
+                format!("for (int64_t i = 0; i < x->len; i++) {{ {each}}}")
+            }
+            Shape::Map(k, v) => {
+                let each = check(self, &k, "x->data[i].key") + &check(self, &v, "x->data[i].value");
+                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each}}}")
+            }
+            Shape::Pool(elem) => {
+                let each = check(self, &elem, "x->data[i].value");
+                format!("for (int64_t i = 0; i < x->len; i++) if (x->data[i].live) {{ {each}}}")
+            }
+            Shape::Text | Shape::Scalar | Shape::Opaque | Shape::Ref(_) | Shape::Out(..) | Shape::Two(_) | Shape::Chunks(_) | Shape::Fn(_) | Shape::Dyn(_) | Shape::End(_) => unreachable!("it holds no value of the program"),
+        }
+    }
+
     /// What `one` writes for each part that lies in the value itself, in the order in which they lie there.
-    fn each_part(&mut self, ty: &Ty, one: fn(&mut Self, &Ty, &str) -> String) -> String {
+    fn each_part(&mut self, ty: &Ty, one: impl Fn(&mut Self, &Ty, &str) -> String) -> String {
         match self.shape(ty) {
             Shape::Array(elem, n) => format!("for (int64_t i = 0; i < {n}; i++) {{ {} }}", one(self, &elem, "x->at[i]")),
             Shape::Struct(fields) => fields.iter().map(|(n, t)| one(self, t, &format!("x->f_{n}"))).collect(),

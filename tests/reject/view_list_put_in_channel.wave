@@ -1,0 +1,6 @@
+// E0201 a list of views is a view, and no channel takes it.
+import channel
+type err = enum { no }
+fn view_of(s: str) -> str from s fails err { s }
+
+fn f(tx: channel.sender[array[str, 2]]) { }

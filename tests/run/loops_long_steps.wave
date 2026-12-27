@@ -1,0 +1,20 @@
+// A `while` that is written twice (src/emit/quick.rs), with steps so large that 1,024 of them are more than an `i64` holds.
+import term
+
+fn main() needs { io.term, alloc } {
+    var turns = 0
+    var i: i64 = -9000000000000000000
+    while i < 9000000000000000000 {
+        turns += 1
+        i += 9007199254740992
+    }
+    term.print("{turns} {i}")
+
+    var j: i64 = -9223372036854775807 - 1
+    var last = 0
+    while j <= 9000000000000000000 {
+        last = j
+        j += 8796093022208000
+    }
+    term.print("{last} {j}")
+}

@@ -148,6 +148,10 @@ struct Walk<'a> {
     /// Whether each local was opened from a function that still has code to run when its block ends.
     pinned: Vec<bool>,
     holds: Vec<Hold>,
+    /// What the calls in progress have lent already, and resolve only when all their operands are worked out. It stays
+    /// lent until the call, so no later operand changes it under the callee. It may be read, as in `push(mut v, len(v))`.
+    /// An operand that leaves instead ends the lending, so no `defer` on the way out is held up.
+    lending: Vec<Hold>,
     scopes: Vec<Scope>,
     bodies: Vec<Body>,
     ends: Ends,
@@ -228,6 +232,7 @@ impl<'a> Walk<'a> {
             names: vec![false; locals.len()],
             pinned: vec![false; locals.len()],
             holds: Vec::new(),
+            lending: Vec::new(),
             scopes: vec![Scope { locals: (0..sig.map_or(0, |s| s.params.len())).collect(), defers: vec![], mark: 0, nursery: None }],
             bodies: vec![Body { runs: Runs::Called, depth: 0, first: 0, captures: vec![], used: vec![], loops: vec![] }],
             ends: Ends::Task,
@@ -475,7 +480,8 @@ impl<'a> Walk<'a> {
         let outside = if p.local < body.first { self.scopes[body.depth].mark } else { 0 };
         let first = if p.local < body.first { body.first } else { 0 };
         let tasks = state.tasks.iter().filter(|t| t.nursery >= first).map(|t| (&t.hold, true));
-        let hit = self.holds[outside..].iter().map(|h| (h, false)).chain(tasks).find(|(h, _)| (h.mutable || access != Access::Read) && overlap(&h.place, p)).map(|(h, task)| (h.at, h.mutable, task));
+        let lending = self.lending.iter().filter(|_| p.local >= first);
+        let hit = self.holds[outside..].iter().chain(lending).map(|h| (h, false)).chain(tasks).find(|(h, _)| (h.mutable || access != Access::Read) && overlap(&h.place, p)).map(|(h, task)| (h.at, h.mutable, task));
         if let Some((held, mutable, task)) = hit {
             let what = match access {
                 Access::Read => "read",
@@ -947,13 +953,15 @@ impl<'a> Walk<'a> {
             Mode::Mut => cx.place(e),
             Mode::Move => None,
         };
+        let lending = self.lending.len();
         // What a call that waits in C holds counts as lent to be changed.
         let changed = |cx: &Self, mode: Mode, e: &Ex| {
             mode == Mode::Mut || mode == Mode::Read && matches!(callee, Callee::Fn(module, name, _) if cx.w.held_by_c(&(module.to_string(), name.to_string()), &e.ty))
         };
         for (mode, e) in args {
-            roots.push(if waits(self, *mode, e).is_some() {
+            roots.push(if let Some(p) = waits(self, *mode, e) {
                 self.operands(e);
+                self.lending.push(Hold { place: p, mutable: false, at: e.at });
                 vec![]
             } else if *mode == Mode::Move {
                 let changes = matches!(&e.ty, Ty::Fn(f) if f.mode == Mode::Mut && !f.pointer);
@@ -981,6 +989,8 @@ impl<'a> Walk<'a> {
                 _ => drop(self.value(f, false)),
             }
         }
+        // From here on each is held as the call lends it.
+        self.lending.truncate(lending);
         for (i, (mode, e)) in args.iter().enumerate() {
             if let Some(p) = waits(self, *mode, e) {
                 let mutable = changed(self, *mode, e);
@@ -1342,6 +1352,7 @@ impl<'a> Walk<'a> {
         if let Some(lost) = self.pending[kept..].last().copied().filter(|_| how != Exit::Normal || scopes.len() > 1) {
             self.say("E0405", at, "leaving here would lose a value that is already on its way into this call".into(), vec![(lost, "that value".into())], Some("do this step first, in its own `let`"));
         }
+        let lending = std::mem::take(&mut self.lending);
         let mut leaving = leaving.to_vec();
         for i in scopes.rev() {
             // The scope inside this one is over, with its holds. What leaves it refers to what its names stood for.
@@ -1379,6 +1390,7 @@ impl<'a> Walk<'a> {
             self.holds.truncate(until);
             self.holds.extend(inside);
         }
+        self.lending = lending;
     }
 
     /// The tasks of the nursery in this scope are over, and with them what they held.

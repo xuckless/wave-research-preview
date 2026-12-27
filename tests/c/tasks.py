@@ -496,7 +496,13 @@ SEEN = {"deadlock": "trap: deadlock", "cleanup too long": "more than five second
         "no sender left": "none@", "no receiver left": "closed@", "offer refused": "-@", "item dropped": "~", "drained": "drained@", "a sender's holder": "held by task"}
 
 
-def run(command, text=None, limit=600):
+# These only end what hangs for ever. The programs play on simulated time and a thousand of them take seconds, so a machine
+# forty times busier stays far below. A mistake that hangs is noticed when its time is up, which is shorter, since it is
+# waited for in full.
+HANGS, MISTAKE_HANGS = 900, 180
+
+
+def run(command, text=None, limit=HANGS):
     """Ends whatever it started when that takes too long."""
     # Without the option each program that traps would sleep a second under the thread sanitizer.
     p = subprocess.Popen(["nice", *command], env={**os.environ, "TSAN_OPTIONS": "atexit_sleep_ms=0"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=alarm.after(limit + 30))
@@ -532,7 +538,7 @@ def programs(count, seed):
     return made, [Model(p).run() for p in made]
 
 
-def compare(room, program, made, expected, limit=60):
+def compare(room, program, made, expected, limit=HANGS):
     """The first program that ran otherwise than the model says, or None."""
     path = os.path.join(room, "programs")
     with open(path, "w") as f:
@@ -551,7 +557,7 @@ ALONE = [("many", 0, ""), ("threads", 101, "t:21:1: trap: too many tasks wait at
          ("room", 101, "t:4:2: trap: a channel has room for at least one item, not for 0"), ("stack", 101, "t: trap: the stack is full")]
 
 
-def alone(program, checked, limit=30):
+def alone(program, checked, limit=HANGS):
     for name, code, says in ALONE:
         if name == "stack" and checked: continue  # The sanitizers have their own answer to that.
         got, said = run([program, "alone", name], limit=limit)
@@ -617,7 +623,7 @@ def main():
         for what, right, wrong, *how in MISTAKES:
             if text.count(right) != 1: sys.exit(f"{what}: tasks.h has {text.count(right)} places for it")
             program = build(room, *(how or ["address,undefined"]), text.replace(right, wrong))
-            found = compare(room, program, made[:500], expected[:500], 8) or alone(program, True, 8)
+            found = compare(room, program, made[:500], expected[:500], MISTAKE_HANGS) or alone(program, True, MISTAKE_HANGS)
             missed += not found
             how = re.search(r"\w+Sanitizer: \S+(?: race)?|runtime error: [^\n]*|took too long|LEAK", found or "")
             print(f"{'noticed' if found else 'MISSED '}: {what} ({how.group() if how else 'ran otherwise'})", flush=True)

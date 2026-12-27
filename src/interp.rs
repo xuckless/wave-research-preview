@@ -2133,8 +2133,7 @@ impl<'a> Interp<'a> {
             self.contracts = contracts;
             return out;
         }
-        // A real run is a release build, where `audit` clauses rest.
-        let audits = matches!(self.files, Files::Memory(_));
+        let audits = self.audits();
         let ensures: Vec<&Ex> = f.ensures.iter().chain(f.audit_ensures.iter().filter(|_| audits)).collect();
         self.clauses(f.requires.iter().chain(f.audit_requires.iter().filter(|_| audits)), "requires", &f.name)?;
         let mut olds = Vec::new();
@@ -2154,6 +2153,10 @@ impl<'a> Interp<'a> {
         }
         self.contracts = Contracts::Checked;
         let out = self.inside(f);
+        // A call that was cut off promises nothing of its result, and still leaves what it had as `mut` whole.
+        if matches!(out, Err(Leave::Cancel)) {
+            self.invariants(f, None)?;
+        }
         let stopped = matches!(out, Err(Leave::Stop));
         let mut out = self.finish(out, f.sig.lends.is_some())?;
         if let Ok(v) = &out {
@@ -2180,15 +2183,20 @@ impl<'a> Interp<'a> {
         Ok(())
     }
 
+    /// A real run is a release build, where `audit` clauses rest.
+    fn audits(&self) -> bool {
+        matches!(self.files, Files::Memory(_))
+    }
+
     /// Checks the types of its module that a public function hands back or had `mut` access to.
     fn invariants(&mut self, f: &Func, result: Option<&mut Value>) -> Run<()> {
         let mark = self.slots.len();
         // The result lies in a slot meanwhile, where a clause can refer to it.
         let held = result.map(|r| (self.keep(std::mem::replace(r, Value::Unit)), r));
         let changed = f.sig.params.iter().enumerate().filter(|(_, p)| p.1 == Mode::Mut).map(|(i, p)| (self.direct(self.base + i), &p.2));
-        let checked: Vec<(Place, &Ty)> = changed.chain(held.as_ref().map(|(p, _)| (p.clone(), &f.sig.ret))).filter(|(_, ty)| matches!(ty, Ty::Named(name, _) if f.guards(self.w, name))).collect();
+        let checked: Vec<(Place, &Ty)> = changed.chain(held.as_ref().map(|(p, _)| (p.clone(), &f.sig.ret))).collect();
         for (p, ty) in checked {
-            if let Some(clause) = self.breaks(p, ty)? {
+            if let Some(clause) = self.broken(f, p, self.real(ty))? {
                 return self.trap(clause.at, format!("`{}` left a `{ty}` that breaks this invariant", f.name));
             }
         }
@@ -2197,6 +2205,51 @@ impl<'a> Interp<'a> {
             self.slots.truncate(mark);
         }
         Ok(())
+    }
+
+    /// The first invariant that `f` answers for and that is false, of what is at `p` or of anything that this holds.
+    fn broken(&mut self, f: &Func, p: Place, ty: Ty) -> Run<Option<&'a Ex>> {
+        let heap = self.audits();
+        let mut todo = vec![(p, ty)];
+        while let Some((mut p, ty)) = todo.pop() {
+            if f.guarded(self.w, self.p, &ty, heap).is_empty() {
+                continue;
+            }
+            while let Look::Value(Value::Ref(to)) = self.follow(&p) {
+                p = to.clone();
+            }
+            if matches!(&ty, Ty::Named(name, _) if f.guards(self.w, name))
+                && let Some(clause) = self.breaks(p.clone(), &ty)?
+            {
+                return Ok(Some(clause));
+            }
+            todo.extend(self.parts(&p, &ty, heap).into_iter().rev());
+        }
+        Ok(None)
+    }
+
+    /// Where the values lie that the one at `p` holds, with their types, in the order in which compiled code has them.
+    fn parts(&self, p: &Place, ty: &Ty, heap: bool) -> Vec<(Place, Ty)> {
+        let held = self.w.contents(ty, heap);
+        // A box is not seen here: its value lies where it does.
+        if held.is_empty() || ty.is("box") {
+            return held.into_iter().map(|t| (p.clone(), t)).collect();
+        }
+        let each = |places: Vec<usize>, step: fn(usize) -> Step, ty: &Ty| places.into_iter().map(|i| (p.then(step(i)), ty.clone())).collect::<Vec<_>>();
+        let parts = |tys: Vec<Ty>| tys.into_iter().enumerate().map(|(i, t)| (p.then(Step::Part(i)), self.real(&t))).collect();
+        match self.follow(p) {
+            Look::Value(Value::Struct(..)) => parts(self.w.fields(ty).unwrap_or_default().into_iter().map(|f| f.1).collect()),
+            Look::Value(Value::Variant(_, i, _)) => parts(self.w.variants(ty).into_iter().find(|v| v.1 == *i as usize).map_or(vec![], |v| v.3)),
+            Look::Value(Value::OneOf(name, _)) => held.iter().filter(|t| matches!(t, Ty::Named(n, _) if **n == **name)).map(|t| (p.then(Step::Part(0)), t.clone())).collect(),
+            Look::Value(Value::List(vs) | Value::Buf(vs, _)) => each((0..vs.len()).collect(), Step::Element, &held[0]),
+            Look::List(vs) => each((0..vs.len()).collect(), Step::Element, &held[0]),
+            Look::Value(Value::Pool(vs)) => each(vs.iter().enumerate().filter(|v| v.1.1.is_some()).map(|v| v.0).collect(), Step::Element, &held[0]),
+            Look::Value(Value::Map(m)) => {
+                let live = m.entries.iter().enumerate().filter(|e| e.1.is_some()).map(|e| e.0);
+                live.flat_map(|i| [(p.then(Step::Key(i)), held[0].clone()), (p.then(Step::Entry(i)), held[1].clone())]).collect()
+            }
+            _ => vec![],
+        }
     }
 
     /// The first invariant of `ty` that is false for what is at `p`.

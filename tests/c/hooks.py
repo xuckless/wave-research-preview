@@ -26,7 +26,7 @@ USED = "C called this while its context was in use, or after the call was over t
 KIND = "C called this with the number of a hook that has another state"
 # The rows of hooks.c and the trap that each ends with.
 ROWS = {
-    **dict.fromkeys(["in_turn", "many", "at_once", "crowded", "worn_out", "swapped", "forked", "copied", "late", "lent_well"]),
+    **dict.fromkeys(["in_turn", "between", "many", "at_once", "crowded", "worn_out", "swapped", "forked", "copied", "late", "lent_well"]),
     "never": "the program has ended, and C is still inside a handler of a closed `hook` after 5 seconds",
     "lent_late": USED, "lent_twice": USED, "made_up": USED, "lent_other": KIND,
     "lent_elsewhere": "C called this on another thread than that of the call that lent its context",
@@ -56,7 +56,7 @@ MISTAKES = [
     ("two change it at once", "(how == ALONE ? HOOK_HELD : HOOK_ALONE)", "(how == ALONE ? HOOK_TOGETHER : HOOK_ALONE)", "plain", "in_turn"),
     ("one changes it while others read", "(how == ALONE ? HOOK_HELD : HOOK_ALONE)", "HOOK_ALONE", "plain", "in_turn"),
     ("one reads it while another changes it", "(how == ALONE ? HOOK_HELD : HOOK_ALONE)", "(how == ALONE ? HOOK_HELD : 0)", "plain", "in_turn"),
-    ("looking and coming in are two steps", "while (!atomic_compare_exchange_weak_explicit(&h->word, &word, word + how, memory_order_acquire, memory_order_relaxed));", "while (0);\n  atomic_fetch_add(&h->word, how);", "address", "many"),
+    ("looking and coming in are two steps", "while (!atomic_compare_exchange_weak_explicit(&h->word, &word, word + how, memory_order_acquire, memory_order_relaxed));", "while (0);\n  atomic_fetch_add(&h->word, how);", "plain", "between"),
     ("more come in than the word can count", "    if (UNLIKELY((word & HOOK_TOGETHER) == HOOK_TOGETHER)) return NULL;\n", "", "plain", "crowded"),
     ("it is freed when it is closed, whoever is inside", "  if (word & HOOK_HELD) return true;\n", "", "address", "in_turn"),
     ("who leaves a closed hook frees nothing", "  if (UNLIKELY(!(word & (HOOK_OPEN | HOOK_HELD)))) wave_hook_last(h, HOOK_SLOT(number), word);\n", "", "plain", "in_turn"),

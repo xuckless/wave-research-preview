@@ -53,6 +53,16 @@ Nothing here is proved; "held" means the programs that were written did not get 
 | memcmp and padding, hashing | only plain numbers | read only | f57f0462 |
 | room made before a loop (room.rs) | no more than before | read only | f57f0462 |
 
+- SPEC said references are never put in a container, and the library did it with a list and a `catch`: both are views
+  themselves now, and `array[str, 2]` and `result[str, err]` may be written. Field, result of a function, `move`
+  capture, generic, channel, temporary and isolate by `move`: refused. A task and an isolate that only read one: as with
+  any view. 2026-12-27.
+
+- `f(x, bump(mut x))` for an array, a struct with one, a string, a slice: `f` saw the changed `x`. `E0312` now, also
+  where `x` is lent as `mut`. Fields of a struct being built, items of a list, pieces of a text, sides of an operator
+  and indexes were worth what they were already. `x[bump(mut x)]`, `x[0] += bump(mut x)` and `x[bump(mut x)] = x`
+  still see the change: the place is resolved after the operands. 2026-12-27.
+
 ## Every kind of expression, and where the roots of a view of that kind come from
 
 Since 2026-12-27 the class of the type decides: what is a view refers into all that its parts do. Every build stops
@@ -75,19 +85,18 @@ with an internal error where a view holds nothing though a part of it holds some
 - `Range`, `Binary`, `Join`, `Neg`, `Not`, `BitNot`, `Convert`, `Truncate`, `Box`, `Dyn`, `Copy`, `Spawn`, `Quant`,
   `Return`, `Fail`, `Break`, `Continue`: never a view. The compiler stops if one is.
 
+## Decided by the owner, and built
+
+- An invariant broken inside a struct, an `option` or a variant that a public function hands back or has as `mut`:
+  was not looked at. A trap now; the items of arrays, lists, maps and pools, and a `box`, with `--audit` alone.
+  2026-12-27.
+- The same for a generic public function, interpreted: expected the trap that compiled code gives, got none. Mended with
+  the same change. 2026-12-27.
+- A value behind a `mutex` or a `dyn`, broken by a public function that only reads them: not looked at, and SPEC says so
+  now. 2026-12-27, not tried beyond that.
+- A public function cancelled between breaking what it has as `mut` and mending it: nothing was looked at. A trap now,
+  also through a nursery of its own; `defer` and the epilogue of an `access fn` run first. 2026-12-27.
+
 ## Open, for the owner to decide
 
-1. SPEC says an invariant "is checked when a public function of the module builds the type, returns it, or finishes with
-   mut access to it". Only a parameter or result that is the type itself is looked at. Accepted, and no trap:
-   `pub fn mk() -> holder { holder(a: acc(n: -5)) }` and `pub fn f(v: mut vec[acc]) { v[0].n = -1 }`.
-   Choices: (a) look through structs, enums and arrays, which takes constant time, and leave lists to audit builds;
-   (b) look through lists too; (c) refuse such signatures; (d) say in SPEC that only the type itself is checked.
-   Recommended: (a), with (d) said for lists.
-2. SPEC says "on success, failure and cancellation". A cancelled function checks nothing, in the interpreter and in C
-   ("a call that was cut off promises nothing" in src/emit.rs): `pub fn f(a: mut acc)` that sets `a.n = -1`, awaits, and
-   sets it back leaves -1 to its caller when a `within` ends it. Choices: trap on cancel as SPEC says, or take
-   "cancellation" out of SPEC. Recommended: check, as SPEC says.
-3. SPEC says references are never "placed in a container, used as a type argument". The library does both:
-   `for group in [places[0..n], options[0..m]]` in std/flags.wave, `catch` of a text lent in std/json.wave. Since 769e6ef9
-   these are held like the views in them. Choices: say so in SPEC, or refuse them and change the library.
-   Recommended: say so.
+Nothing from the first round.

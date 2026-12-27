@@ -1,0 +1,8 @@
+// E0312 what is lent as `mut` stays lent until the call, so no later argument changes it
+fn f() needs { alloc } {
+    var v = vec.new[i64]()
+    push(mut v, 1)
+    push_two(mut v[0], clear(mut v))
+}
+
+fn push_two(x: mut i64, _n: unit) { x += 1 }

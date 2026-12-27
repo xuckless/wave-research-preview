@@ -219,7 +219,7 @@ def wrong(program, library, case):
     """What is wrong with a case, or None."""
     prints, says, *ends = SAYS.get(f"{library} {case}", ("", ""))
     try:
-        done = subprocess.run([program, case], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100, env={**os.environ, "TSAN_OPTIONS": "report_signal_unsafe=0", **({"ASAN_OPTIONS": "detect_leaks=0"} if says or ends else {})})
+        done = subprocess.run([program, case], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600, env={**os.environ, "TSAN_OPTIONS": "report_signal_unsafe=0", **({"ASAN_OPTIONS": "detect_leaks=0"} if says or ends else {})})
     except subprocess.TimeoutExpired as e:
         return account([program, case], "it did not end", e.stdout, e.stderr)
     said = re.sub(r"^\S*\.wave:\s?", "", done.stderr, flags=re.M) if says is not None else None

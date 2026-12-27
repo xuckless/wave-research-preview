@@ -1,9 +1,9 @@
 a timer meanwhile
-130 calls, in time: true
+130 calls, not before their time: true
 written
-timed_out
+enough
 those that had begun are done
-left: 6
-timed_out, and read 108
+left: 7
+enough, and read 108
 err(is_a_directory)
 ok("")

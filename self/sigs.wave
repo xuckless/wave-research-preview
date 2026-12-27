@@ -94,6 +94,8 @@ pub fn sig(p: program, w: mut world, part: i64, kind: tree.fn_kind, front: slice
     var closure = false
     if w.kinds.types[ret] is y_fn(f) { closure = not f.pointer }
     if closure { say(mut w, "E0201", part, head.name.at) }
+    let written_views = kinds.is_named(w.kinds, ret, "array") or kinds.is_named(w.kinds, ret, "result")
+    if written_views and facts.class(w, ret) == k_view { say(mut w, "E0201", part, head.name.at) }
     let lent = if lends is some(_) { true } else { facts.class(w, ret) == k_view }
     var written_from: vec[tree.path] = []
     if head.ret is some(written) { written_from = copy written.from }

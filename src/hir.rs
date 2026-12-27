@@ -57,6 +57,20 @@ impl Func {
     pub fn guards(&self, w: &World, name: &str) -> bool {
         (self.public || self.sig.kind != FnKind::Plain) && apart(name).0 == w.source.module(self.at)
     }
+
+    /// The types with an invariant to check here that a value of `ty` may hold, itself among them. `heap` says whether
+    /// blocks on the heap are looked into, as a build with `--audit` does.
+    pub fn guarded(&self, w: &World, p: &Program, ty: &Ty, heap: bool) -> Vec<Ty> {
+        let (mut todo, mut seen) = (vec![ty.clone()], Vec::new());
+        while let Some(ty) = todo.pop() {
+            if !seen.contains(&ty) {
+                todo.extend(w.contents(&ty, heap));
+                seen.push(ty);
+            }
+        }
+        seen.retain(|t| p.invariants.iter().any(|i| t.is(&i.0) && self.guards(w, &i.0)));
+        seen
+    }
 }
 
 #[derive(Debug, Clone)]
