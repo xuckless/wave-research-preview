@@ -1459,6 +1459,8 @@ const UNBUILT: &[(&str, &[&str])] = &[
     ("invariant", &["self/"]),
     ("channel", &["self/"]),
     ("for in move", &["self/"]),
+    ("else of a value", &["self/"]),
+    ("alternatives of two types", &["self/"]),
 ];
 
 /// Where this compiler refuses something only when it looks at the program as a whole, which `self/` does not do yet: the
