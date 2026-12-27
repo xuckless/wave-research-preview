@@ -1028,6 +1028,7 @@ STRICTER = [
     ("E0125", r"", "an interface that no `dyn` can have"),
     ("E0503", r"may be called here while another call of it waits", "the rule on frames, which the core leaves out"),
     ("E0101", r"there is no type", "a type parameter that the function does not have"),
+    ("E0212", r"is only lent here", "a value that is only lent is given away, and the core has no holds"),
 ]
 
 
