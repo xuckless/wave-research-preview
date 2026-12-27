@@ -1233,6 +1233,18 @@ fn the_compiler_in_wave_agrees_with_this_one() {
     said(verify);
 }
 
+/// Arguments and indexes in any number are refused, and not read until the stack is full.
+#[test]
+fn any_depth_of_calls_is_refused() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("calls_without_end.wave");
+    for (open, close) in [("f(", ")"), ("v[", "]")] {
+        let levels = 2_000_000;
+        std::fs::write(&path, format!("fn f() {{ {}1{} }}\n", open.repeat(levels), close.repeat(levels))).unwrap();
+        let (ok, text) = check(&path);
+        assert!(!ok && text.contains(": E0002 this is more than 1000 levels deep"), "{}", text.chars().take(200).collect::<String>());
+    }
+}
+
 /// Compiles with every check Clang has. The program itself fails when it leaves memory behind.
 fn build(path: &Path, purpose: &str, extra: &[&str]) -> Result<PathBuf, String> {
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{purpose}", path.file_stem().unwrap().to_str().unwrap()));
