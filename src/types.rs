@@ -358,6 +358,8 @@ pub struct World {
     in_constant: bool,
     /// Through whom each function gets to C that a package answers for, itself first, by module and name.
     pub reach: Table<(String, String), Vec<String>>,
+    /// The externs that wait and hold the C objects they are lent, by module and name.
+    holding: Table<(String, String), ()>,
 }
 
 /// Whether a type parameter stands for a number.
@@ -641,6 +643,10 @@ pub fn collect(source: Arc<Source>) -> (World, Vec<Diag>) {
                 w.foreign(&sig, f, &mut diags);
                 // C has no way to copy, drop or store one.
                 sig.generics.iter_mut().for_each(|g| g.bounds.push(crate::ast::Path { at: g.name.at, parts: vec!["any".into()] }));
+                let package = &source.project.packages[source.part(f.head.name.at).expect("a function is in a file").package];
+                if sig.needs.iter().any(|n| n == "suspend") && !package.c.as_ref().is_some_and(|c| c.shared.contains(&f.head.name.text)) {
+                    w.holding.insert(w.function_key(&f.head.name), ());
+                }
                 w.fns.insert(w.function_key(&f.head.name), Arc::new(sig));
             }
             ItemKind::Fn(FnDef { kind, head, .. }) => {
@@ -1054,6 +1060,12 @@ impl World {
             }
             kept.extend(more);
         }
+    }
+
+    /// Whether a call of `key` holds this argument of type `ty` as if it changed it: it waits in C, on a thread of its own,
+    /// with what has a C object inside that is owned once. A pointer that is copied is for whoever binds the library.
+    pub fn held_by_c(&self, key: &(String, String), ty: &Ty) -> bool {
+        self.holding.contains_key(key) && self.class(ty) == Class::Linear && self.inside(ty).iter().any(|n| n == "cptr")
     }
 
     /// The class inside a generic body, where a parameter with the bound `any` may turn out linear.

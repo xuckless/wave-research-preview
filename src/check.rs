@@ -2014,6 +2014,12 @@ impl Cx<'_> {
         if !sig.generics.is_empty() || sig.kind.opens() || sig.lends.is_some() || !sig.fails_like.is_empty() {
             return Some(self.bad("E0116", at, format!("`{n}` is generic or lends its result, so it cannot be used as a value; wrap it in a closure")));
         }
+        // Its type as a value would not say that a call holds them.
+        if sig.params.iter().any(|p| p.1 == Mode::Read && self.w.held_by_c(&(module.into(), n.into()), &p.2)) {
+            let d = self.bad("E0806", at, format!("`{n}` waits in C and holds what it is lent, so it is no value"));
+            self.diags.last_mut().unwrap().hint("call it by its name, or pass a function that takes the object as `mut` and calls it");
+            return Some(d);
+        }
         let mut params: Vec<_> = sig.params.iter().map(|p| (p.1, p.2.clone())).collect();
         // C has the number of the hook where the handler has its state.
         if let (FnKind::Handler, Some(state)) = (sig.kind, params.first_mut()) {
@@ -3399,7 +3405,17 @@ impl Cx<'_> {
                     let ExKind::Move(inner) = &e.kind else { unreachable!() };
                     self.say("E0211", e.at, format!("`{name}` only reads this argument, so it takes no `move`")).fix(Fixer::Mechanical, "leave the `move` out", vec![Edit::up_to(e.at, inner.at, "")]);
                 }
-                (Mode::Read, false) => {}
+                (Mode::Read, false) => {
+                    if let Make::Fn(m) = &make
+                        && self.w.held_by_c(&(m.to_string(), name.to_string()), &ty)
+                    {
+                        let before = self.diags.len();
+                        self.writable(&e);
+                        if let Some(d) = self.diags.get_mut(before) {
+                            d.message.push_str(&format!(": `{name}` waits in C, and holds what it is lent as if it changed it"));
+                        }
+                    }
+                }
             }
             debug_assert!(!stores || *mode == Mode::Move);
             out.push((*mode, e));

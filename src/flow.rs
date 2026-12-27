@@ -954,6 +954,10 @@ impl<'a> Walk<'a> {
             Mode::Move => None,
         };
         let lending = self.lending.len();
+        // What a call that waits in C holds counts as lent to be changed.
+        let changed = |cx: &Self, mode: Mode, e: &Ex| {
+            mode == Mode::Mut || mode == Mode::Read && matches!(callee, Callee::Fn(module, name, _) if cx.w.held_by_c(&(module.to_string(), name.to_string()), &e.ty))
+        };
         for (mode, e) in args {
             roots.push(if let Some(p) = waits(self, *mode, e) {
                 self.operands(e);
@@ -989,7 +993,7 @@ impl<'a> Walk<'a> {
         self.lending.truncate(lending);
         for (i, (mode, e)) in args.iter().enumerate() {
             if let Some(p) = waits(self, *mode, e) {
-                let mutable = *mode == Mode::Mut;
+                let mutable = changed(self, *mode, e);
                 self.touch(&p, if mutable { Access::Change } else { Access::Read }, e.at);
                 roots[i] = vec![Root::Place(p, mutable)];
                 self.hold(&roots[i].clone(), at);
