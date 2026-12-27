@@ -3245,7 +3245,8 @@ impl Cx<'_> {
             // One that may not pause here is reported where it is passed.
             let does = self.borrowed(sig, like, &done, &solved).1;
             shares |= like.contains('.') && does.iter().any(|x| x == "alloc" || passed(x).ends_with(&like[like.find('.').unwrap()..]));
-            needs.extend(does.into_iter().filter(|x| n.starts_with(WAITS) || !pauses(x)));
+            // `await g` stays: it also stands for all else that `g` does.
+            needs.extend(does.into_iter().filter(|x| n.starts_with(WAITS) || x != "suspend"));
         }
         for n in &sig.fails_like {
             for f in self.borrowed(sig, n, &done, &solved).0 {

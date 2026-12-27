@@ -3109,6 +3109,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | A pattern with a set of 4,000 characters, or 64 KB under `{0}` | 0.5 s and 55 MB until it was `too_large`, or free of any limit | 2.4 ms, and what is read counts |
 | Blocks of ten bits for `deflate` | The tables for the fixed codes were made anew for each: 1.9 s for 250 KB | They are kept, and it takes 2 ms |
 | JSON with a control sign beyond ASCII in a name, and a mistake behind it | The error had the sign as it was, for a terminal or a log | It is written as an escape |
+| A parameter whose type has a limit, named as `await g` and handed on to one that is named without `await`, as in `fn() { await takes(g) }` | All that `g` does beside pausing was forgotten, so a closure that wrote to the terminal went where only `suspend` is allowed | `E0503` |
 
 ### What each version holds
 

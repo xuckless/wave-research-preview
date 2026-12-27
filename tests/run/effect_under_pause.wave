@@ -1,0 +1,21 @@
+// What is passed on under `await g` keeps what it does besides pausing, so it needs a type that says it.
+fn says(out: mut i64) needs { suspend, alloc } {
+    let n = signal.new()
+    notify(n)
+    await wait(n)
+    _ = box 1
+    out += 1
+}
+
+fn takes(p: fn(mut i64) needs { suspend, alloc }, out: mut i64) needs { suspend, p } { await p(mut out) }
+fn holds(c: fn(mut i64) needs { suspend, alloc }, out: mut i64) needs { suspend, alloc } { await c(mut out) }
+
+fn middle(g: fn(mut i64) needs { suspend, alloc }, out: mut i64) needs { suspend, alloc, await g } {
+    await holds(fn(n: mut i64) { await takes(g, mut n) }, mut out)
+}
+
+test "it goes where its effects are allowed" {
+    var n = 0
+    await middle(says, mut n)
+    assert n == 1
+}
