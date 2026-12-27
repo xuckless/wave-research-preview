@@ -113,7 +113,7 @@ The mode is written in the signature and repeated at the call.
 
 ### Second-class values
 
-References, views (`str`, `slice[t]`), closures, iterators and lock guards are second-class. One rule covers them all: they may be passed down and bound to a name, but never stored in a field, placed in a container, used as a type argument, reassigned, captured by `move`, or sent to another isolate. A function type may not return one. A structure that must remember a piece of text stores a `span { start, len }`.
+References, views (`str`, `slice[t]`), closures, iterators and lock guards are second-class. One rule covers them all: they may be passed down and bound to a name, but never stored in a field, placed in a container, used as a type argument, reassigned, captured by `move`, or sent to another isolate. A function type may not return one. A structure that must remember a piece of text stores a `span { start, len }`. The one exception is a constant, whose texts are literals and live as long as the program (see Compile-time evaluation).
 
 ### The hold rule
 
@@ -1819,6 +1819,8 @@ const crc_table: array[u32, 256] = make_crc_table()
 - The interpreter runs the call during `check`, with limits on steps, stack, memory and result size. The value is stored in the program, so nothing runs before `main`.
 - A trap, a broken contract, an unhandled failure or a reached limit is a compile error at the constant, whether or not anything uses it.
 - The result may hold no heap memory, reference, `fn`, linear value or shared type. A constant may be a `str`, since its text lies in the program. A `fnptr` may be in it, since it holds nothing but which function it is, so a table of commands or routes can be a constant.
+- In the type of a constant, and nowhere else, a `str` may be what an `array`, an `option` or a generic struct is of, at any depth: `const keywords: array[str, 58] = [...]`, `array[pair[str], 4]`. A field that is declared `str` stays refused. In such a table every text is written as a literal, or names a constant whose texts are (`E0201`): a literal lives as long as the program, and what a call gives need not.
+- A table of texts is a reference like any other: it is read, indexed, looped over, matched and counted with `len`, and never stored, returned, copied or given to a generic function. Nothing changes one, also not through a name for a part of it (`E0201`). What is read out of it lives as long as the program, so it may leave a function whatever its `from` says. Every other reference in a constant is refused.
 - A constant may use other constants, but not in a cycle.
 - The code cannot ask which target it is built for, so a constant has the same value everywhere. It also cannot read a file.
 

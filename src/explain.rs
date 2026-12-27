@@ -136,7 +136,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0190", "reject/hole", "explain/E0190",
         "A `?` stands for code that is not written yet. The message says what type goes there and which names fit.";
     "E0201", "reject/view_in_field", "explain/E0201",
-        "A reference such as `str`, `slice` or a closure is passed down or named, and never stored, returned by a function type or moved into a closure. Store an owned value, an id or a span.";
+        "A reference such as `str`, `slice` or a closure is passed down or named, and never stored, returned by a function type or moved into a closure. Store an owned value, an id or a span. A constant alone may keep texts, such as an `array[str, 4]`: every one is a literal, and nothing changes the table.";
     "E0202", "reject/copy_of_owned", "explain/E0202",
         "A `copy struct` holds only what is copied by copying its bytes: numbers, ids, handles and other `copy` types.";
     "E0203", "reject/linear_in_generic", "explain/E0203",

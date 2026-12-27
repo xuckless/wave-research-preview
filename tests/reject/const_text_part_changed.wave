@@ -1,0 +1,10 @@
+// E0201 also not by a name for a part of it
+type pair[t] = struct { a: t, b: i64 }
+
+const both: pair[array[str, 2]] = pair(a: ["a", "b"], b: 1)
+
+fn f(s: str) -> i64 {
+    var pair(a, b) = both
+    a[0] = s
+    b
+}

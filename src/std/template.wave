@@ -472,7 +472,7 @@ const START: state = state(at: between, element: -1, quote: 0, value: words, par
 
 // Those that are read in a way of their own come first, and what is in them ends only at their end. The rest is here for the
 // table below.
-const ELEMENTS: array[string, 24] = [
+const ELEMENTS: array[str, 24] = [
     "script", "title", "textarea", "style", "xmp", "iframe", "noembed", "noframes", "noscript", "plaintext",
     "meta", "link", "base", "frame", "embed", "object", "use", "image", "input", "button", "ol", "ul", "li", "source",
 ]
@@ -510,10 +510,10 @@ const QUIET: string = " alternate author canonical help icon license next prev s
 // htmx reads each of its names behind `data-` too: all that begin with `hx-`, and these of its extensions.
 const BEHIND_DATA: string = " data-sse-connect data-ws-connect "
 
-const CODE: array[string, 2] = ["js:", "javascript:"]
+const CODE: array[str, 2] = ["js:", "javascript:"]
 
 // The references to what `String.trim` of JavaScript takes for a blank that have a name.
-const BLANK_NAMES: array[string, 16] = [
+const BLANK_NAMES: array[str, 16] = [
     "&Tab;", "&NewLine;", "&nbsp;", "&NonBreakingSpace;", "&ensp;", "&emsp;", "&emsp13;", "&emsp14;", "&numsp;", "&puncsp;",
     "&thinsp;", "&ThinSpace;", "&hairsp;", "&VeryThinSpace;", "&MediumSpace;", "&ThickSpace;",
 ]

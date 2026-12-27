@@ -338,6 +338,8 @@ pub struct World {
     given: Table<String, Vec<String>>,
     /// What C is given in a `box` by some export of the first file, and lends back.
     pub objects: Vec<Ty>,
+    /// Set while the type of a constant is read, where a `str` may be in a table of texts.
+    in_constant: bool,
     /// Through whom each function gets to C that a package answers for, itself first, by module and name.
     pub reach: Table<(String, String), Vec<String>>,
 }
@@ -555,7 +557,9 @@ pub fn collect(source: Arc<Source>) -> (World, Vec<Diag>) {
         match &item.kind {
             ItemKind::Type(_) => {}
             ItemKind::Const(name, ty, _) => {
+                w.in_constant = true;
                 let ty = w.ty(ty, &[], &mut diags);
+                w.in_constant = false;
                 w.consts.insert(w.mine(name), ty);
             }
             ItemKind::Interface(name, _) => {
@@ -1116,7 +1120,7 @@ impl World {
             (Kind::Extern { linear: false }, ShapeTy::Struct(fields)) if fields.is_empty() => Class::Copy,
             (Kind::Plain | Kind::Extern { linear: false }, _) => Class::Owned,
         };
-        declared.max(of_args.min(Class::Linear))
+        declared.max(of_args)
     }
 
     /// Whether `ty` is an `extern struct {}`: C knows what is in it, and nobody here does.
@@ -1305,7 +1309,8 @@ impl World {
                         return Ty::Never;
                     }
                 }
-                for a in args.iter().filter(|a| self.class(a) == Class::View && !["items", "slice.two", "map.view"].contains(&name.as_str())) {
+                let table = self.in_constant && self.may_keep_texts(&name);
+                for a in args.iter().filter(|a| self.class(a) == Class::View && !["items", "slice.two", "map.view"].contains(&name.as_str()) && !(table && self.is_text(a))) {
                     let mut d = Diag::new("E0201", t.at, format!("`{a}` is a reference and cannot be a type argument"));
                     if name == "option" {
                         let whole = if let Ty::Named(n, of) = a && n == "slice" { Ty::Named("vec".into(), of.clone()) } else { Ty::Named("string".into(), Vec::new()) };
@@ -1648,6 +1653,21 @@ impl World {
     pub fn caseless<'t>(&self, ty: &'t Ty) -> Option<&'t Ty> {
         let Ty::Named(_, all) = ty else { return None };
         all.iter().filter(|_| ty.is("one_of")).find_map(|t| if t.is("one_of") { self.caseless(t) } else { self.variants(t).is_empty().then_some(t) })
+    }
+
+    fn may_keep_texts(&self, name: &str) -> bool {
+        ["array", "option"].contains(&name) || matches!(self.types.get(name), Some(TypeInfo { shape: ShapeTy::Struct(_), .. }))
+    }
+
+    /// Whether it is a `str`, or a table of texts: an `array`, `option` or struct with a `str` in it and no other
+    /// reference. Only a constant is such a table, so nothing may change one.
+    pub fn is_text(&self, ty: &Ty) -> bool {
+        ty.is("str") || self.keeps_texts(ty)
+    }
+
+    pub fn keeps_texts(&self, ty: &Ty) -> bool {
+        let Ty::Named(name, args) = ty else { return false };
+        self.may_keep_texts(name) && self.class(ty) == Class::View && args.iter().all(|a| self.class(a) != Class::View || self.is_text(a))
     }
 
     pub fn fields(&self, ty: &Ty) -> Option<Vec<(String, Ty)>> {
