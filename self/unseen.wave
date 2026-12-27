@@ -1,0 +1,48 @@
+// Characters that nobody sees in a file. People review what agents write and read, so neither may find there what the
+// other does not. U+200C, U+200D and U+FE00 to U+FE0F are not here: Persian, the scripts of India and emoji need them.
+import diag
+import span
+import utf8
+
+type why = copy enum { turn, hide, tell }
+
+type range = copy struct { first: u32, last: u32, why: why }
+
+const ranges: array[range, 13] = [
+    range(first: 0xad, last: 0xad, why: hide), range(first: 0x61c, last: 0x61c, why: turn),
+    range(first: 0x180e, last: 0x180e, why: hide), range(first: 0x200b, last: 0x200b, why: hide),
+    range(first: 0x200e, last: 0x200f, why: turn), range(first: 0x202a, last: 0x202e, why: turn),
+    range(first: 0x2060, last: 0x2064, why: hide), range(first: 0x2066, last: 0x2069, why: turn),
+    range(first: 0x206a, last: 0x206f, why: turn), range(first: 0xfeff, last: 0xfeff, why: hide),
+    range(first: 0xfff9, last: 0xfffb, why: hide), range(first: 0xe0000, last: 0xe007f, why: tell),
+    range(first: 0xe0100, last: 0xe01ef, why: tell),
+]
+
+fn says(w: why) -> string {
+    match w {
+        turn => "changes the order in which the rest of the line is shown",
+        hide => "can make two texts differ that look the same",
+        tell => "can hide instructions from the person who reviews this",
+    }
+}
+
+fn why_of(c: u32) -> option[why] {
+    if c < 0x80 { return none }
+    for r in ranges { if r.first <= c and c <= r.last { return some(r.why) } }
+    none
+}
+
+// What is wrong with the first such character in `src[from.start..from.end]`. Places are counted from `from`.
+pub fn first(src: str, from: span) -> option[diag] needs { alloc } {
+    let text = src[from.start..from.end]
+    var i = 0
+    for c in utf8.chars(text) {
+        let width = utf8.length_of(c)
+        if why_of(c) is some(why) {
+            let at = past(from, text[..i])
+            return some(diag.syntax(here(at, width), "the character U+{c} is not seen, and {says(why)}"))
+        }
+        i += width
+    }
+    none
+}

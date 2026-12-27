@@ -1,0 +1,208 @@
+// What stands between quotes, raw text, characters and numbers. The lexer finds where each ends, and the parser asks
+// again what it says.
+import diag
+import span
+import token
+import utf8
+import wide
+
+// A raw text, `r#"…"#`, with as many `#` as its writer chose. `open` is the length of what begins it.
+pub type raw = copy struct { pub open: i64, pub marks: i64, pub len: option[i64] }
+
+// What the end of a line, or of the file, came before. The numbers say how far in it begins.
+pub type unclosed = enum {
+    u_quote,
+    u_brace(i64),
+    u_raw(i64, raw),
+    // It may be closed, but nobody looks further in.
+    u_deep(i64),
+}
+
+pub fn begins_word(c: u8) -> bool { c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c == '_' }
+
+pub fn is_digit(c: u8) -> bool { c >= '0' and c <= '9' }
+
+// How long the word is that `rest` begins with.
+pub fn word(rest: str) -> i64 {
+    var i = 0
+    while i < len(rest) and (begins_word(rest[i]) or is_digit(rest[i])) { i += 1 }
+    i
+}
+
+// The raw text that `rest` begins with. One without a `#` is refused, but it has to be found first.
+pub fn raw_at(rest: str) -> option[raw] needs { alloc } {
+    if len(rest) == 0 or rest[0] != 'r' { return none }
+    var marks = 0
+    while 1 + marks < len(rest) and rest[1 + marks] == '#' { marks += 1 }
+    if 1 + marks >= len(rest) or rest[1 + marks] != '"' { return none }
+    let open = marks + 2
+    let close = "\"{repeat("#", marks)}"
+    let end = match find(rest[open..], close) {
+        some(i) => some(open + i + len(close)),
+        none => none,
+    }
+    some(raw(open: open, marks: marks, len: end))
+}
+
+pub fn never_closed(r: raw, at: span) -> diag needs { alloc } {
+    diag.syntax(here(at, r.open), "this raw text is never closed; it ends at the first `\"{repeat("#", r.marks)}`")
+}
+
+// As seen from around something that begins at `at`. There the brace is what is wrong, but a raw text says so itself.
+fn inside(what: unclosed, at: i64) -> unclosed {
+    match what {
+        u_quote | u_brace(_) => u_brace(at),
+        u_raw(i, r) => u_raw(at + i, r),
+        u_deep(i) => u_deep(at + i),
+    }
+}
+
+// How many bytes the character at `i` of `s` takes, and none behind the end.
+fn width(s: str, i: i64) -> i64 {
+    if i >= len(s) { 0 } else if s[i] < 0x80 { 1 } else { utf8.length_of(utf8.code_at(s, i)) }
+}
+
+// Length up to and including the closing quote.
+pub fn closing(rest: str, quote: u8, deep: i64) -> i64 fails unclosed needs { alloc } {
+    var at = 1
+    while at < len(rest) {
+        let c = rest[at]
+        if c == '\\' {
+            at += if at + 2 < len(rest) and rest[at + 1] == 'u' and rest[at + 2] == '\{' { 3 } else { 1 + width(rest, at + 1) }
+        } else if c == '\n' {
+            fail u_quote
+        } else if c == '\{' and quote == '"' {
+            at += value(rest[at..], deep + 1) catch what { fail inside(what, at) }
+        } else if c == quote {
+            return at + 1
+        } else {
+            at += width(rest, at)
+        }
+    }
+    fail u_quote
+}
+
+// Length of a `{ }` inside a string, with `deep` of them around it. What is between may hold braces and strings of its own.
+pub fn value(rest: str, deep: i64) -> i64 fails unclosed needs { alloc } {
+    if deep > diag.DEEP { fail u_deep(0) }
+    var at = 0
+    var open = 0
+    while at < len(rest) {
+        let c = rest[at]
+        if begins_word(c) {
+            if raw_at(rest[at..]) is some(r) {
+                match r.len {
+                    some(n) => { at += n },
+                    none => fail u_raw(at, r),
+                }
+            } else {
+                // All of it, or the `r` of `or"a"` would begin a raw text.
+                at += word(rest[at..])
+            }
+        } else if c == '"' or c == '\'' {
+            at += closing(rest[at..], c, deep) catch what { fail inside(what, at) }
+        } else if c == '\\' {
+            at += 1 + width(rest, at + 1)
+        } else if c == '\n' {
+            fail u_brace(0)
+        } else {
+            at += width(rest, at)
+        }
+        open += if c == '\{' { 1 } else if c == '}' { -1 } else { 0 }
+        if open == 0 { return at }
+    }
+    fail u_brace(0)
+}
+
+// For the text at `at`, with which `rest` begins, and the `{` that is `brace` bytes into it.
+pub fn brace_meant(rest: str, at: span, brace: i64) -> diag needs { alloc } {
+    diag.syntax(here(past(at, rest[..brace]), 1), "a `\{` in a string starts a value, up to its `}`")
+}
+
+// Reads one character from `s` at `i`, resolving an escape.
+pub fn character(s: str, i: mut i64, at: span) -> u32 fails diag needs { alloc }
+    requires 0 <= i and (i >= len(s) or s[i] & 0xc0 != 0x80)
+{
+    if i >= len(s) { fail diag.syntax(at, "empty character literal") }
+    let first = utf8.code_at(s, i)
+    i += utf8.length_of(first)
+    if first != '\\' { return first }
+    if i >= len(s) { fail diag.syntax(at, "unknown escape") }
+    let c = utf8.code_at(s, i)
+    i += utf8.length_of(c)
+    if c == 'u' and i < len(s) and s[i] == '\{' {
+        let body = s[i..]
+        let end = find(body, "}") else { fail diag.syntax(at, "`\\u\{` is never closed") }
+        i += end + 1
+        var code: u32 = 0
+        for d in bytes(body)[1..end] {
+            if not (is_digit(d) or d >= 'a' and d <= 'f' or d >= 'A' and d <= 'F') or code > 0x10ffff {
+                fail diag.syntax(at, "not a Unicode character")
+            }
+            code = code * 16 + u32(if d <= '9' { d - '0' } else if d >= 'a' { d - 'a' + 10 } else { d - 'A' + 10 })
+        }
+        if end == 1 or code > 0x10ffff or code >= 0xd800 and code < 0xe000 { fail diag.syntax(at, "not a Unicode character") }
+        return code
+    }
+    match c {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        '\\' => '\\',
+        '"' => '"',
+        '\'' => '\'',
+        '\{' => '\{',
+        '}' => fail diag.syntax(at, "`}` takes no backslash; only `\{` does"),
+        _ => fail diag.syntax(at, "unknown escape"),
+    }
+}
+
+pub type number = copy struct { pub kind: token.kind, pub len: i64 }
+
+fn digits(s: str, from: i64, radix: u8) -> i64 {
+    var i = from
+    while i < len(s) {
+        let c = s[i]
+        let fits = c == '_' or if radix == 2 { c == '0' or c == '1' } else {
+            is_digit(c) or radix == 16 and (c >= 'a' and c <= 'f' or c >= 'A' and c <= 'F')
+        }
+        if not fits { break }
+        i += 1
+    }
+    i
+}
+
+fn radix_of(text: str) -> u8 { if starts_with(text, "0x") { 16 } else if starts_with(text, "0b") { 2 } else { 10 } }
+
+// What a whole number says. None if it is no number, or too large.
+pub fn whole(text: str) -> option[wide] {
+    let radix = radix_of(text)
+    wide.read(text[if radix == 10 { 0 } else { 2 }..], u64(radix))
+}
+
+fn digit_at(s: str, i: i64) -> bool { i < len(s) and is_digit(s[i]) }
+
+// The number that `rest` begins with, which starts with a digit.
+pub fn number_at(rest: str) -> option[number] {
+    let radix = radix_of(rest)
+    if radix != 10 {
+        let n = digits(rest, 2, radix)
+        return if is_some(whole(rest[..n])) { some(number(kind: t_int, len: n)) } else { none }
+    }
+    let whole_part = digits(rest, 0, 10)
+    var n = whole_part
+    if n < len(rest) and rest[n] == '.' and digit_at(rest, n + 1) { n = digits(rest, n + 1, 10) }
+    if n < len(rest) and (rest[n] == 'e' or rest[n] == 'E') {
+        let sign = if n + 1 < len(rest) and (rest[n + 1] == '+' or rest[n + 1] == '-') { 1 } else { 0 }
+        if digit_at(rest, n + 1 + sign) { n = digits(rest, n + 1 + sign, 10) }
+    }
+    if n != whole_part { return some(number(kind: t_float, len: n)) }
+    if is_some(whole(rest[..n])) { some(number(kind: t_int, len: n)) } else { none }
+}
+
+// What is wrong with a `_` in a number: it stands only between two digits of a whole one.
+pub fn misparted(text: str, kind: token.kind) -> bool {
+    if not contains(text, "_") { return false }
+    let body = if radix_of(text) == 10 { text } else { text[2..] }
+    kind != t_int or starts_with(body, "_") or ends_with(body, "_") or contains(body, "__")
+}

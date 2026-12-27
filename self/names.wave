@@ -1,0 +1,18 @@
+// Each name once, so that later passes compare numbers and not texts.
+
+pub type symbol = id
+
+pub type names = struct { texts: store[symbol, string], known: map[string, symbol] }
+
+pub fn new() -> names needs { alloc } { names(texts: store.new(), known: map.new()) }
+
+pub fn intern(n: mut names, text: str) -> symbol needs { alloc }
+    audit ensures shown(n, result) == text
+{
+    with found = lookup(n.known, text) { return copy found } else { }
+    let added = add(mut n.texts, "{text}")
+    insert(mut n.known, "{text}", added)
+    added
+}
+
+pub fn shown(n: names, s: symbol) -> str from n { n.texts[s] }
