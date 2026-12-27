@@ -57,14 +57,14 @@ pub enum Class {
     View,
 }
 
-enum Builtin {
+pub(crate) enum Builtin {
     Is(Class),
     /// As strict as its arguments, but at least this.
     Holds(Class),
 }
 
 /// Name, number of type arguments, and how it may be kept.
-const BUILTIN: &[(&str, usize, Builtin)] = &[
+pub(crate) const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("bool", 0, Builtin::Is(Class::Copy)),
     ("unit", 0, Builtin::Is(Class::Copy)),
     ("i8", 0, Builtin::Is(Class::Copy)),
@@ -129,21 +129,21 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
 
 /// What can change through a read reference, whether `copy` makes another one of it, and whether it needs the runtime of
 /// tasks.
-const SHARED: &[(&str, bool, bool)] = &[("channel.sender", true, true), ("channel.receiver", false, true), ("signal", false, true), ("atomic", false, false), ("hook", false, false), ("mutex", false, false)];
+pub(crate) const SHARED: &[(&str, bool, bool)] = &[("channel.sender", true, true), ("channel.receiver", false, true), ("signal", false, true), ("atomic", false, false), ("hook", false, false), ("mutex", false, false)];
 
 /// What a type parameter has to say so that its values may cross the border of an isolate.
 pub const CROSSES: &str = "isolate.value";
 /// What neither goes into an isolate nor comes out, besides what is shared.
-const STAYS_OUT: &[(&str, &str)] = &[
+pub(crate) const STAYS_OUT: &[(&str, &str)] = &[
     ("blob", "whose count would be wrong after a trap; lend or give a list"),
     ("dyn", "and nothing says what else is in that"),
     ("cptr", "and only C knows whose memory that is"),
 ];
 
 /// Library functions that lend to the block of a `with`, as an `access fn` does.
-const OPENED: &[(&str, &str)] = &[("channel", "reserve"), ("hook", "state"), ("slice", "lift")];
+pub(crate) const OPENED: &[(&str, &str)] = &[("channel", "reserve"), ("hook", "state"), ("slice", "lift")];
 
-const EFFECTS: &[&str] = &["alloc", "suspend", "par", "lock", "io.fs.read", "io.fs.write", "io.net.connect", "io.net.listen", "io.clock", "io.rand", "io.env", "io.term", "io.proc", "ffi"];
+pub(crate) const EFFECTS: &[&str] = &["alloc", "suspend", "par", "lock", "io.fs.read", "io.fs.write", "io.net.connect", "io.net.listen", "io.clock", "io.rand", "io.env", "io.term", "io.proc", "ffi"];
 
 /// Whether there is an effect with this name. `io` stands for whatever of it there is.
 pub fn has(effect: &str) -> bool {
@@ -161,13 +161,13 @@ pub fn vouched(need: &str) -> bool {
     [VOUCHED, THREADS].contains(&need)
 }
 
-const LATER_MODULES: &[&str] = &["board"];
+pub(crate) const LATER_MODULES: &[&str] = &["board"];
 pub const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones and `OPENED_BY`. `int` marks a whole-number parameter.
 /// An `atomic.value` can be in an `atomic`, and an `atomic.bits` has bits to set there.
-const BOUNDS: &[&str] = &["any", "int", "number", "atomic.value", "atomic.bits", "mutex.value", CROSSES];
+pub(crate) const BOUNDS: &[&str] = &["any", "int", "number", "atomic.value", "atomic.bits", "mutex.value", CROSSES];
 /// Bounds that only types of the library meet: which they are, and what to say of any other.
-const OPENED_BY: &[(&str, &[&str], &str)] = &[
+pub(crate) const OPENED_BY: &[(&str, &[&str], &str)] = &[
     ("fs.opened", &["fs.file", "fs.appended"], "only a `fs.file` and a `fs.appended` have it, and a `fs.temp_file` ends with `persist` or `discard`"),
     ("fs.writes", &["fs.temp_file", "fs.appended"], "only a `fs.temp_file` and a `fs.appended` have it"),
     ("net.socket", &["net.conn", "net.listener"], "only a whole `net.conn` or a `net.listener` has it"),
@@ -175,7 +175,7 @@ const OPENED_BY: &[(&str, &[&str], &str)] = &[
     ("net.writes", &["net.conn", "net.writing"], "only a `net.conn` and its `outgoing` have it"),
 ];
 /// What only one module makes and takes apart. Having one is the permission to use it, so nobody may forge one.
-const SEALED: &[&str] = &["fs.file", "fs.temp_file", "fs.appended", "net.conn", "net.reading", "net.writing", "net.listener", "rand.repeatable", "simd.u8x16", "proc.command", "proc.child"];
+pub(crate) const SEALED: &[&str] = &["fs.file", "fs.temp_file", "fs.appended", "net.conn", "net.reading", "net.writing", "net.listener", "rand.repeatable", "simd.u8x16", "proc.command", "proc.child"];
 
 /// Where a value passes between Wave and C.
 #[derive(Clone, Copy, PartialEq)]
@@ -220,7 +220,7 @@ pub struct TypeInfo {
     pub shape: ShapeTy,
     pub derives: Vec<String>,
     /// The fields that only its own module may use.
-    private: Vec<String>,
+    pub(crate) private: Vec<String>,
     /// Of a type that is copied, whether an array is in it apart from the type arguments, once every type is known. The
     /// interpreter asks for each argument that it passes.
     arrays: Option<bool>,
@@ -309,7 +309,7 @@ pub enum Meaning {
 pub struct World {
     pub types: Table<String, TypeInfo>,
     /// The enums that have a variant of each name, in the order of their names.
-    variants: Table<String, Vec<String>>,
+    pub(crate) variants: Table<String, Vec<String>>,
     pub source: Arc<Source>,
     /// By full name, which is `geo.shapes.tree` for a type `tree` in `geo/shapes.wave`, and `tree` in the first file.
     /// Everything that the program defines.
@@ -324,9 +324,9 @@ pub struct World {
     /// Interface and type name of every `impl`.
     pub impls: Vec<(String, String)>,
     /// The parameters and the whole type of each of those, in the same order.
-    targets: Vec<(Vec<Generic>, Ty)>,
+    pub(crate) targets: Vec<(Vec<Generic>, Ty)>,
     /// The interfaces that a type's own module implements for it, by the type.
-    given: Table<String, Vec<String>>,
+    pub(crate) given: Table<String, Vec<String>>,
     /// What C is given in a `box` by some export of the first file, and lends back.
     pub objects: Vec<Ty>,
     /// Through whom each function gets to C that a package answers for, itself first, by module and name.
@@ -438,7 +438,7 @@ pub fn library() -> &'static File {
 
 /// The modules of the library that are written in Wave, each in a file of `std/`. A program that imports one has it
 /// among its files.
-const WRITTEN: &[(&str, &str)] = &[("binary", include_str!("std/binary.wave")), ("bits", include_str!("std/bits.wave")), ("bitset", include_str!("std/bitset.wave")), ("bytes", include_str!("std/bytes.wave")), ("checksums", include_str!("std/checksums.wave")), ("csv", include_str!("std/csv.wave")), ("dates", include_str!("std/dates.wave")), ("deflate", include_str!("std/deflate.wave")), ("deque", include_str!("std/deque.wave")), ("encodings", include_str!("std/encodings.wave")), ("files", include_str!("std/files.wave")), ("flags", include_str!("std/flags.wave")), ("folders", include_str!("std/folders.wave")), ("heap", include_str!("std/heap.wave")), ("http", include_str!("std/http.wave")), ("json", include_str!("std/json.wave")), ("lines", include_str!("std/lines.wave")), ("lists", include_str!("std/lists.wave")), ("log", include_str!("std/log.wave")), ("mime", include_str!("std/mime.wave")), ("numbers", include_str!("std/numbers.wave")), ("parallel", include_str!("std/parallel.wave")), ("paths", include_str!("std/paths.wave")), ("pattern", include_str!("std/pattern.wave")), ("sample", include_str!("std/sample.wave")), ("set", include_str!("std/set.wave")), ("sorted_map", include_str!("std/sorted_map.wave")), ("tar", include_str!("std/tar.wave")), ("template", include_str!("std/template.wave")), ("text", include_str!("std/text.wave")), ("url", include_str!("std/url.wave")), ("utf8", include_str!("std/utf8.wave")), ("whole", include_str!("std/whole.wave")), ("zip", include_str!("std/zip.wave"))];
+pub(crate) const WRITTEN: &[(&str, &str)] = &[("binary", include_str!("std/binary.wave")), ("bits", include_str!("std/bits.wave")), ("bitset", include_str!("std/bitset.wave")), ("bytes", include_str!("std/bytes.wave")), ("checksums", include_str!("std/checksums.wave")), ("csv", include_str!("std/csv.wave")), ("dates", include_str!("std/dates.wave")), ("deflate", include_str!("std/deflate.wave")), ("deque", include_str!("std/deque.wave")), ("encodings", include_str!("std/encodings.wave")), ("files", include_str!("std/files.wave")), ("flags", include_str!("std/flags.wave")), ("folders", include_str!("std/folders.wave")), ("heap", include_str!("std/heap.wave")), ("http", include_str!("std/http.wave")), ("json", include_str!("std/json.wave")), ("lines", include_str!("std/lines.wave")), ("lists", include_str!("std/lists.wave")), ("log", include_str!("std/log.wave")), ("mime", include_str!("std/mime.wave")), ("numbers", include_str!("std/numbers.wave")), ("parallel", include_str!("std/parallel.wave")), ("paths", include_str!("std/paths.wave")), ("pattern", include_str!("std/pattern.wave")), ("sample", include_str!("std/sample.wave")), ("set", include_str!("std/set.wave")), ("sorted_map", include_str!("std/sorted_map.wave")), ("tar", include_str!("std/tar.wave")), ("template", include_str!("std/template.wave")), ("text", include_str!("std/text.wave")), ("url", include_str!("std/url.wave")), ("utf8", include_str!("std/utf8.wave")), ("whole", include_str!("std/whole.wave")), ("zip", include_str!("std/zip.wave"))];
 
 /// Two types of `ordered` whose order is not that of their part. It is told here, since Wave cannot say one.
 pub const DOWN: &str = "ordered.down";
@@ -469,6 +469,47 @@ fn types_of(file: &File) -> impl Iterator<Item = &TypeDef> {
 /// Whether a module `module` gives this type or interface to others with nothing in front.
 pub fn leads(module: &str, own: &str) -> bool {
     own.strip_suffix("_err").unwrap_or(own) == module || own == module
+}
+
+fn row(name: &str, fields: &[String]) -> String {
+    format!("    {name}({}),\n", fields.join(", "))
+}
+
+fn table(out: &mut String, name: &str, of: &str, rows: Vec<String>) {
+    *out += &format!("\npub const {name}: array[{of}, {}] = [\n{}]\n", rows.len(), rows.concat());
+}
+
+/// The tables above and those of its neighbours that say what the language knows, as a file of `self/`.
+pub(crate) fn tables() -> String {
+    let q = |s: &str| format!("{s:?}");
+    let word = |name: &str, s: &str| format!("{name}: {}", q(s));
+    let flag = |name: &str, b: bool| format!("{name}: {b}");
+    let class = |c: Class| format!("class: k_{}", format!("{c:?}").to_lowercase());
+    let words = |all: &[&str]| all.iter().map(|w| format!("    {},\n", q(w))).collect::<Vec<_>>();
+    let pairs = |all: &[(&str, &str)]| all.iter().map(|(a, b)| row("pair", &[word("first", a), word("second", b)])).collect::<Vec<_>>();
+    let mut out = String::from("// Written by `wave dump --tables` from the tables of the Rust compiler, which are the one source of them.\n// A test fails when this file and they differ. Change them there.\n\n// How a value may be kept. Later is stricter.\npub type class = copy enum { k_copy, k_owned, k_linear, k_view } derives eq, order\n\n// A type of the language: as strict as its class says, or, where it `holds`, as its arguments, but at least that.\npub type builtin = struct { pub name: string, pub arity: i64, pub holds: bool, pub class: class }\n\npub type shared = struct { pub name: string, pub copies: bool, pub tasks: bool }\n\npub type pair = struct { pub first: string, pub second: string }\n");
+    table(&mut out, "builtins", "builtin", BUILTIN.iter().map(|(n, a, b)| {
+        let (holds, c) = match b {
+            Builtin::Is(c) => (false, *c),
+            Builtin::Holds(c) => (true, *c),
+        };
+        row("builtin", &[word("name", n), format!("arity: {a}"), flag("holds", holds), class(c)])
+    }).collect());
+    table(&mut out, "shared_types", "shared", SHARED.iter().map(|(n, c, t)| row("shared", &[word("name", n), flag("copies", *c), flag("tasks", *t)])).collect());
+    table(&mut out, "stays_out", "string", words(&STAYS_OUT.iter().map(|s| s.0).collect::<Vec<_>>()));
+    table(&mut out, "stays_put", "string", words(&crate::callback::STAYS.iter().map(|s| s.0).collect::<Vec<_>>()));
+    table(&mut out, "opened", "pair", pairs(OPENED));
+    table(&mut out, "effects", "string", words(EFFECTS));
+    table(&mut out, "later_modules", "string", words(LATER_MODULES));
+    table(&mut out, "later_words", "pair", pairs(crate::scope::LATER));
+    table(&mut out, "derived", "string", words(DERIVES));
+    table(&mut out, "bounds", "string", words(BOUNDS));
+    table(&mut out, "closed_bounds", "pair", pairs(&OPENED_BY.iter().flat_map(|(b, types, _)| types.iter().map(move |t| (*b, *t))).collect::<Vec<_>>()));
+    table(&mut out, "sealed", "string", words(SEALED));
+    table(&mut out, "made_by", "string", words(&MADE_BY.iter().map(|m| m.0).collect::<Vec<_>>()));
+    table(&mut out, "whole_numbers", "string", words(&INTS.iter().map(|i| i.0).collect::<Vec<_>>()));
+    table(&mut out, "written_modules", "string", words(&WRITTEN.iter().map(|w| w.0).collect::<Vec<_>>()));
+    out
 }
 
 /// Reads the library, then the files. Every problem found is returned; the world is usable for what was fine.
@@ -1769,7 +1810,7 @@ pub fn varies(ty: &Ty) -> bool {
 }
 
 /// What the language writes like a call, and nothing with a name in front of it.
-const MADE_BY: &[(&str, &str)] = &[("some", "an `option`"), ("none", "an `option`"), ("ok", "a `result`"), ("err", "a `result`")];
+pub(crate) const MADE_BY: &[(&str, &str)] = &[("some", "an `option`"), ("none", "an `option`"), ("ok", "a `result`"), ("err", "a `result`")];
 
 /// Whether `name` is a type of the language or the library.
 pub fn is_builtin(name: &str) -> bool {

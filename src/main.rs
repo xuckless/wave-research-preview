@@ -8,6 +8,7 @@ mod check;
 #[cfg(unix)]
 mod ci;
 mod clause;
+mod collected;
 mod content;
 mod context;
 mod cpu;
@@ -148,8 +149,30 @@ fn command() -> ExitCode {
     };
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     // Neither is in the usage: they are there to compare `self/`, the compiler in Wave, with this one.
+    // Names are not one pass over a text: each round loads the program from the disk and collects it, as `self bench` does.
+    if let ["dump", "--bench", "names", times, paths @ ..] = &words[..] && let Ok(times) = times.parse::<usize>() {
+        let collected = |path: &&str| load(path).map_or(0, |source| types::collect(source).1.len() + 1);
+        println!("{}", (0..times).flat_map(|_| paths.iter().map(collected)).sum::<usize>());
+        return ExitCode::SUCCESS;
+    }
     if let ["dump", "--bench", pass, times, paths @ ..] = &words[..] && let Ok(times) = times.parse() {
         return told(sources(paths).map(|s| dump::bench(pass, times, &s).to_string()));
+    }
+    // Nor are these, which are there for the names and types of `self/`.
+    if let ["dump", "--tables"] = words[..] {
+        print!("{}", collected::tables());
+        return ExitCode::SUCCESS;
+    }
+    if let ["dump", which @ ("--names" | "--library"), paths @ ..] = &words[..] {
+        for path in paths {
+            let later = |source| check_all(source).err().map(|refused| refused.stage.word());
+            let said = match load(path) {
+                Ok(source) => collected::named(source, *which == "--library", later),
+                Err(_) => "part project\n".into(),
+            };
+            print!("== {path}\n{said}");
+        }
+        return ExitCode::SUCCESS;
     }
     if let ["dump", paths @ ..] = &words[..] {
         return match sources(paths) {
@@ -1017,6 +1040,19 @@ enum Stage {
     Bodies,
     /// Every check passed, and it needs what a later version has.
     Unbuilt,
+}
+
+impl Stage {
+    fn word(self) -> &'static str {
+        match self {
+            Stage::Parse => "parse",
+            Stage::Scope => "scope",
+            Stage::Imports => "imports",
+            Stage::Declarations => "declarations",
+            Stage::Bodies => "bodies",
+            Stage::Unbuilt => "unbuilt",
+        }
+    }
 }
 
 struct Refused {

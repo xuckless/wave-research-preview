@@ -1,0 +1,229 @@
+// Written by `wave dump --tables` from the tables of the Rust compiler, which are the one source of them.
+// A test fails when this file and they differ. Change them there.
+
+// How a value may be kept. Later is stricter.
+pub type class = copy enum { k_copy, k_owned, k_linear, k_view } derives eq, order
+
+// A type of the language: as strict as its class says, or, where it `holds`, as its arguments, but at least that.
+pub type builtin = struct { pub name: string, pub arity: i64, pub holds: bool, pub class: class }
+
+pub type shared = struct { pub name: string, pub copies: bool, pub tasks: bool }
+
+pub type pair = struct { pub first: string, pub second: string }
+
+pub const builtins: array[builtin, 53] = [
+    builtin(name: "bool", arity: 0, holds: false, class: k_copy),
+    builtin(name: "unit", arity: 0, holds: false, class: k_copy),
+    builtin(name: "i8", arity: 0, holds: false, class: k_copy),
+    builtin(name: "i16", arity: 0, holds: false, class: k_copy),
+    builtin(name: "i32", arity: 0, holds: false, class: k_copy),
+    builtin(name: "i64", arity: 0, holds: false, class: k_copy),
+    builtin(name: "u8", arity: 0, holds: false, class: k_copy),
+    builtin(name: "u16", arity: 0, holds: false, class: k_copy),
+    builtin(name: "u32", arity: 0, holds: false, class: k_copy),
+    builtin(name: "u64", arity: 0, holds: false, class: k_copy),
+    builtin(name: "f32", arity: 0, holds: false, class: k_copy),
+    builtin(name: "f64", arity: 0, holds: false, class: k_copy),
+    builtin(name: "handle", arity: 1, holds: false, class: k_copy),
+    builtin(name: "option", arity: 1, holds: true, class: k_copy),
+    builtin(name: "result", arity: 2, holds: true, class: k_copy),
+    builtin(name: "array", arity: 2, holds: true, class: k_copy),
+    builtin(name: "string", arity: 0, holds: false, class: k_owned),
+    builtin(name: "blob", arity: 0, holds: false, class: k_owned),
+    builtin(name: "box", arity: 1, holds: true, class: k_owned),
+    builtin(name: "dyn", arity: 1, holds: false, class: k_owned),
+    builtin(name: "vec", arity: 1, holds: true, class: k_owned),
+    builtin(name: "buf", arity: 1, holds: true, class: k_owned),
+    builtin(name: "ringbuf", arity: 1, holds: true, class: k_owned),
+    builtin(name: "map", arity: 2, holds: true, class: k_owned),
+    builtin(name: "store", arity: 2, holds: true, class: k_owned),
+    builtin(name: "pool", arity: 1, holds: true, class: k_owned),
+    builtin(name: "str", arity: 0, holds: false, class: k_view),
+    builtin(name: "slice", arity: 1, holds: false, class: k_view),
+    builtin(name: "items", arity: 1, holds: false, class: k_view),
+    builtin(name: "slice.two", arity: 1, holds: false, class: k_view),
+    builtin(name: "slice.gap", arity: 1, holds: false, class: k_view),
+    builtin(name: "map.view", arity: 1, holds: false, class: k_view),
+    builtin(name: "atomic", arity: 1, holds: false, class: k_owned),
+    builtin(name: "signal", arity: 0, holds: false, class: k_owned),
+    builtin(name: "channel.sender", arity: 1, holds: false, class: k_owned),
+    builtin(name: "channel.receiver", arity: 1, holds: true, class: k_owned),
+    builtin(name: "channel.slot", arity: 1, holds: false, class: k_view),
+    builtin(name: "clock.duration", arity: 0, holds: false, class: k_copy),
+    builtin(name: "mutex", arity: 1, holds: false, class: k_owned),
+    builtin(name: "hook", arity: 1, holds: false, class: k_linear),
+    builtin(name: "hook.id", arity: 1, holds: false, class: k_copy),
+    builtin(name: "c_char", arity: 0, holds: false, class: k_copy),
+    builtin(name: "c_short", arity: 0, holds: false, class: k_copy),
+    builtin(name: "c_ushort", arity: 0, holds: false, class: k_copy),
+    builtin(name: "c_int", arity: 0, holds: false, class: k_copy),
+    builtin(name: "c_uint", arity: 0, holds: false, class: k_copy),
+    builtin(name: "c_long", arity: 0, holds: false, class: k_copy),
+    builtin(name: "c_ulong", arity: 0, holds: false, class: k_copy),
+    builtin(name: "c_longlong", arity: 0, holds: false, class: k_copy),
+    builtin(name: "c_ulonglong", arity: 0, holds: false, class: k_copy),
+    builtin(name: "c_size", arity: 0, holds: false, class: k_copy),
+    builtin(name: "cptr", arity: 1, holds: true, class: k_copy),
+    builtin(name: "cstr", arity: 0, holds: false, class: k_view),
+]
+
+pub const shared_types: array[shared, 6] = [
+    shared(name: "channel.sender", copies: true, tasks: true),
+    shared(name: "channel.receiver", copies: false, tasks: true),
+    shared(name: "signal", copies: false, tasks: true),
+    shared(name: "atomic", copies: false, tasks: false),
+    shared(name: "hook", copies: false, tasks: false),
+    shared(name: "mutex", copies: false, tasks: false),
+]
+
+pub const stays_out: array[string, 3] = [
+    "blob",
+    "dyn",
+    "cptr",
+]
+
+pub const stays_put: array[string, 3] = [
+    "signal",
+    "channel.receiver",
+    "dyn",
+]
+
+pub const opened: array[pair, 3] = [
+    pair(first: "channel", second: "reserve"),
+    pair(first: "hook", second: "state"),
+    pair(first: "slice", second: "lift"),
+]
+
+pub const effects: array[string, 14] = [
+    "alloc",
+    "suspend",
+    "par",
+    "lock",
+    "io.fs.read",
+    "io.fs.write",
+    "io.net.connect",
+    "io.net.listen",
+    "io.clock",
+    "io.rand",
+    "io.env",
+    "io.term",
+    "io.proc",
+    "ffi",
+]
+
+pub const later_modules: array[string, 1] = [
+    "board",
+]
+
+pub const later_words: array[pair, 1] = [
+    pair(first: "interrupt", second: "interrupts"),
+]
+
+pub const derived: array[string, 4] = [
+    "eq",
+    "hash",
+    "order",
+    "show",
+]
+
+pub const bounds: array[string, 7] = [
+    "any",
+    "int",
+    "number",
+    "atomic.value",
+    "atomic.bits",
+    "mutex.value",
+    "isolate.value",
+]
+
+pub const closed_bounds: array[pair, 10] = [
+    pair(first: "fs.opened", second: "fs.file"),
+    pair(first: "fs.opened", second: "fs.appended"),
+    pair(first: "fs.writes", second: "fs.temp_file"),
+    pair(first: "fs.writes", second: "fs.appended"),
+    pair(first: "net.socket", second: "net.conn"),
+    pair(first: "net.socket", second: "net.listener"),
+    pair(first: "net.reads", second: "net.conn"),
+    pair(first: "net.reads", second: "net.reading"),
+    pair(first: "net.writes", second: "net.conn"),
+    pair(first: "net.writes", second: "net.writing"),
+]
+
+pub const sealed: array[string, 11] = [
+    "fs.file",
+    "fs.temp_file",
+    "fs.appended",
+    "net.conn",
+    "net.reading",
+    "net.writing",
+    "net.listener",
+    "rand.repeatable",
+    "simd.u8x16",
+    "proc.command",
+    "proc.child",
+]
+
+pub const made_by: array[string, 4] = [
+    "some",
+    "none",
+    "ok",
+    "err",
+]
+
+pub const whole_numbers: array[string, 18] = [
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "c_char",
+    "c_short",
+    "c_ushort",
+    "c_int",
+    "c_uint",
+    "c_long",
+    "c_ulong",
+    "c_longlong",
+    "c_ulonglong",
+    "c_size",
+]
+
+pub const written_modules: array[string, 34] = [
+    "binary",
+    "bits",
+    "bitset",
+    "bytes",
+    "checksums",
+    "csv",
+    "dates",
+    "deflate",
+    "deque",
+    "encodings",
+    "files",
+    "flags",
+    "folders",
+    "heap",
+    "http",
+    "json",
+    "lines",
+    "lists",
+    "log",
+    "mime",
+    "numbers",
+    "parallel",
+    "paths",
+    "pattern",
+    "sample",
+    "set",
+    "sorted_map",
+    "tar",
+    "template",
+    "text",
+    "url",
+    "utf8",
+    "whole",
+    "zip",
+]
