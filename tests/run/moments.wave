@@ -24,6 +24,19 @@ test "a test says what date it is" {
     assert clock.moment(seconds: -2, nanos: 900000000) < clock.moment(seconds: -1, nanos: 0)
 }
 
+test "what is left of a time that began is what a limit on several steps may still take" {
+    let since = clock.now()
+    await clock.sleep(sec(1))
+    // Of three seconds two are left, and of one none.
+    await nursery n within clock.left(sec(3), since) { await clock.sleep(sec(5)) } catch _ { }
+    assert clock.now() - since == 3_000_000_000
+    await nursery n within clock.left(sec(1), since) { await clock.sleep(sec(5)) } catch _ { }
+    assert clock.now() - since == 3_000_000_000
+    // What is still to come takes nothing off, and adds nothing.
+    await nursery n within clock.left(sec(1), clock.now() + 5_000_000_000) { await clock.sleep(sec(9)) } catch _ { }
+    assert clock.now() - since == 4_000_000_000
+}
+
 pub fn main() needs { suspend, io.clock, io.term, alloc } {
     let first = clock.wall()
     await clock.sleep(ms(20))

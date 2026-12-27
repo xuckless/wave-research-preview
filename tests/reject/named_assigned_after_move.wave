@@ -1,0 +1,12 @@
+// E0503 a name whose value was moved out still stands for what was given
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+
+fn f(p: move fnptr() needs { io.term }) needs { p } {
+    let was = move p
+    p = says
+    p()
+    was()
+}
+fn main() { f(quiet) }

@@ -1,0 +1,176 @@
+// HTTP/1.1 with TLS in between: `http.serve` and `http.ask` of the library, with the package `tls` between the connection and
+// them. HTTP is read, and answers are made, in an isolate, and the connection and the state of TLS stay outside of it, so a
+// mistake in either costs one client a `500` and nobody else anything. A mistake in TLS itself ends the server. Whoever uses this says `trust = ["tls"]`.
+//
+// The limits, the times of grace, what is refused and what happens when the program is asked to end are those of `http`, and all
+// that the other side does before both have agreed counts as part of the first request: a client that is silent, or that sends
+// the handshake a byte at a time, has the time for a head.
+import http
+import net
+import tls
+import url
+import websocket
+
+// What this speaks, by the names of RFC 7301.
+const protocols: array[string, 1] = ["http/1.1"]
+
+// ---- What stands between a connection and HTTP
+
+// The wire of TLS, for whoever talks over a connection by `http.linked` himself, as a client of `wss` does:
+// `fn[mut s](op: move http.wire_op) { https.through(mut s, move op) }`.
+pub fn through(s: mut tls.session, op: move http.wire_op) -> http.passed needs { io.clock, io.rand, alloc }
+    changes s
+{
+    var got: vec[u8] = []
+    let state = match move op {
+        start => turned(mut s, mut got),
+        came(part) => {
+            tls.give(mut s, part)
+            turned(mut s, mut got)
+        },
+        out(data) => said(mut s, data),
+        bye => {
+            tls.end(mut s)
+            http.wire_state.done
+        },
+    }
+    let back = copy tls.written(s)
+    tls.sent(mut s)
+    http.passed(got: move got, back: move back, state: state)
+}
+
+// What cannot be said, as before both have agreed or after a failure, is dropped, and whoever wanted to say it hears that.
+fn said(s: mut tls.session, data: slice[u8]) -> http.wire_state needs { io.clock, alloc } {
+    if tls.is_open(s) {
+        match catch tls.put(mut s, data) {
+            ok(_) => { return up },
+            err(_) => { },
+        }
+    }
+    failed(tls.pause(s))
+}
+
+// Goes on until TLS wants more bytes, and adds to `got` what the other side said.
+fn turned(s: mut tls.session, got: mut vec[u8]) -> http.wire_state needs { io.clock, io.rand, alloc } {
+    while true {
+        match catch tls.next(mut s) {
+            ok(more) => { return if tls.is_open(s) { up } else { opening } },
+            ok(ready) => { },
+            ok(part) => append(mut got, tls.received(s)),
+            ok(over) => { return over },
+            err(_) => { return failed(tls.pause(s)) },
+        }
+    }
+}
+
+// ---- A server
+
+// `http.serve` for a client that speaks TLS. `chain` and `key` are those of `tls.new_identity`.
+pub fn serve[s: isolate.value](
+    l: move net.listener, most: http.server_limits, chain: slice[u8], key: slice[u8], settings: s,
+    answer: fnptr(http.message, s) -> http.reply needs { suspend, io, par, alloc },
+) fails net_err | tls.setup_err needs { suspend, await answer, par, io.net.listen, io.clock, io.proc, io.rand, alloc }
+    requires most.sessions > 0 and most.cores > 0
+{
+    match catch checked(chain, key) {
+        ok(_) => { },
+        err(e) => {
+            await net.close(move l)
+            fail e
+        },
+    }
+    let http.front(door, house) = http.new_house(most)
+    await nursery both {
+        spawn(both, fn[move l, move door] { try await http.keep_door(move l, move door, house) })
+        // Each core has its identity: C may not be shared by what a `par for` runs.
+        await par for nth in 0..most.cores {
+            var id = try tls.new_identity(chain, key, protocols)
+            defer tls.close_identity(move id)
+            await http.core(house, nth, most, fn(c: move net.conn) {
+                match catch tls.server(id) {
+                    ok(made) => {
+                        var t = move made
+                        defer tls.close_session(move t)
+                        var open = http.linked(move c)
+                        defer await http.unlink(move open)
+                        _ = await http.converse(mut open, most, settings, answer, fn[mut t](op: move http.wire_op) { through(mut t, move op) })
+                    },
+                    err(_) => await net.close(move c),
+                }
+            })
+        }
+    } catch e { fail move e }
+}
+
+// `websocket.serve` with TLS in between: `wss`.
+pub fn serve_sockets[s: isolate.value](
+    l: move net.listener, most: http.server_limits, chain: slice[u8], key: slice[u8], sockets: websocket.limits, settings: s,
+    answer: fnptr(http.message, s) -> http.reply needs { suspend, io, par, alloc },
+    talk: fnptr(mut fn(vec[websocket.message]) -> option[websocket.message] needs { suspend, alloc }, s) -> vec[websocket.message] needs { suspend, io, par, alloc },
+) fails net_err | tls.setup_err needs { suspend, await answer, await talk, par, io.net.listen, io.clock, io.proc, io.rand, alloc }
+    requires most.sessions > 0 and most.cores > 0
+{
+    match catch checked(chain, key) {
+        ok(_) => { },
+        err(e) => {
+            await net.close(move l)
+            fail e
+        },
+    }
+    let http.front(door, house) = http.new_house(most)
+    await nursery both {
+        spawn(both, fn[move l, move door] { try await http.keep_door(move l, move door, house) })
+        await par for nth in 0..most.cores {
+            var id = try tls.new_identity(chain, key, protocols)
+            defer tls.close_identity(move id)
+            await http.core(house, nth, most, fn(c: move net.conn) {
+                match catch tls.server(id) {
+                    ok(made) => {
+                        var t = move made
+                        defer tls.close_session(move t)
+                        var open = http.linked(move c)
+                        defer await http.unlink(move open)
+                        match await http.converse(mut open, most, settings, answer, fn[mut t](op: move http.wire_op) { through(mut t, move op) }) {
+                            some(rest) => await websocket.attend(mut open, fn[mut t](op: move http.wire_op) { through(mut t, move op) }, rest, most, sockets, settings, talk),
+                            none => { },
+                        }
+                    },
+                    err(_) => await net.close(move c),
+                }
+            })
+        }
+    } catch e { fail move e }
+}
+
+// Says what is wrong with them before anybody is answered.
+fn checked(chain: slice[u8], key: slice[u8]) fails tls.setup_err needs { alloc } {
+    tls.close_identity(try tls.new_identity(chain, key, protocols))
+}
+
+// ---- A client
+
+// `http.get` for an `https` address, by a server whose certificate comes from a root that `trust` knows, see the package `tls`.
+pub fn get(trust: tls.trust, address: str, most: http.client_limits) -> http.message
+    fails net_err | http_err | url_err | timed_out | tls_err | tls.setup_err needs { suspend, io.net.connect, io.clock, io.rand, alloc }
+{
+    try await ask(trust, "GET", address, [], [], most)
+}
+
+// `http.ask` for an `https` address.
+pub fn ask(
+    trust: tls.trust, method: str, address: str, fields: slice[http.field], body: slice[u8], most: http.client_limits,
+) -> http.message fails net_err | http_err | url_err | timed_out | tls_err | tls.setup_err
+    needs { suspend, io.net.connect, io.clock, io.rand, alloc }
+{
+    let q = try http.prepare(method, address, fields, body, "https")
+    var s = try tls.client(trust, q.host)
+    defer tls.close_session(move s)
+    match catch await http.fetch(q, most, fn[mut s](op: move http.wire_op) { through(mut s, move op) }) {
+        ok(found) => found,
+        // Where TLS failed, that says more than what became of the connection.
+        err(e) => {
+            _ = try tls.next(mut s)
+            fail e
+        },
+    }
+}

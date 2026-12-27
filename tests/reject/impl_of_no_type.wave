@@ -1,0 +1,12 @@
+// E0108 an impl for a function type, or for a type parameter alone, was taken and its bodies never looked at
+interface named {
+    fn called(x: self) -> i64
+}
+
+impl named for fn() {
+    fn called(x: self) -> i64 { nonsense() }
+}
+
+impl[t] named for t {
+    fn called(x: t) -> i64 { nonsense() }
+}

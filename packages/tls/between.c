@@ -2,6 +2,8 @@
 #include "with-s2n.h"
 #include "api/s2n.h"
 #include "error/s2n_errno.h"
+#include "tls/s2n_alerts.h"
+#include "tls/s2n_connection.h"
 #include "utils/s2n_safety.h"
 #include <errno.h>
 #include <openssl/crypto.h>
@@ -9,6 +11,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* TLS 1.2 and 1.3 with forward secrecy alone. It is named by its day, so that a new version of s2n-tls changes nothing unseen. */
 #define POLICY "20251014"
@@ -76,6 +79,23 @@ static const int KINDS[] = {
     [S2N_ERR_T_USAGE] = WAVE_TLS_OURS,
 };
 
+/* What fails for one of these reasons tells nothing secret, and is said to the other side by an alert of its own. Every other
+ * failure is one and the same from outside: `bad_record_mac`, after a pause. So nobody who forges records learns how far one
+ * got. s2n-tls itself would only say `close_notify`, and here nothing goes out before the pause is over, see tls.wave.
+ *
+ * The policy above has no CBC suite, only AES-GCM and ChaCha20-Poly1305, so there is no padding that could be checked
+ * before a tag. s2n-tls draws its pause for a header that it refuses and for a record that does not open. It draws none for
+ * what it finds once a record is open: a TLS 1.3 record of nothing but padding, one that is too long in there, or a content
+ * type that nobody knows. Only who has the keys can make such a record, and it is answered like the others all the same. */
+static const uint8_t SAYS[] = {
+    [WAVE_TLS_NOTHING_SHARED] = S2N_TLS_ALERT_HANDSHAKE_FAILURE,
+    [WAVE_TLS_WRONG_NAME] = S2N_TLS_ALERT_BAD_CERTIFICATE,
+    [WAVE_TLS_UNKNOWN_ROOT] = S2N_TLS_ALERT_UNKNOWN_CA,
+    [WAVE_TLS_EXPIRED] = S2N_TLS_ALERT_CERTIFICATE_EXPIRED,
+    [WAVE_TLS_NOT_YET_VALID] = S2N_TLS_ALERT_BAD_CERTIFICATE,
+    [WAVE_TLS_BAD_CERTIFICATE] = S2N_TLS_ALERT_BAD_CERTIFICATE,
+};
+
 static int meaning(int error) {
     for (size_t i = 0; i < sizeof MEANINGS / sizeof *MEANINGS; i++) {
         if (MEANINGS[i].error == error) return MEANINGS[i].means;
@@ -98,6 +118,16 @@ void wave_tls_let_go(struct wave_tls_setup *setup) {
     free(setup);
 }
 
+/* The pause after a failure is timed here and slept by `clock.sleep`. So both read one clock: s2n-tls would take the one that
+ * runs at the pace of the hardware, which over a pause of seconds falls behind the one of the sleep, and `end` then comes
+ * a moment too early and says nothing. */
+static int monotonic(void *unused, uint64_t *nanoseconds) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
+    *nanoseconds = (uint64_t)now.tv_sec * 1000000000 + (uint64_t)now.tv_nsec;
+    return 0;
+}
+
 struct wave_tls_setup *wave_tls_new_setup(void) {
     if (!ready()) return NULL;
     struct wave_tls_setup *setup = calloc(1, sizeof *setup);
@@ -105,7 +135,9 @@ struct wave_tls_setup *wave_tls_new_setup(void) {
     atomic_init(&setup->users, 1);
     /* This one trusts nobody yet. */
     setup->config = s2n_config_new_minimal();
-    if (setup->config && !s2n_config_set_cipher_preferences(setup->config, POLICY) && !s2n_config_set_recv_multi_record(setup->config, true)) return setup;
+    if (setup->config && !s2n_config_set_cipher_preferences(setup->config, POLICY) && !s2n_config_set_recv_multi_record(setup->config, true) &&
+        !s2n_config_set_monotonic_clock(setup->config, monotonic, NULL))
+        return setup;
     wave_tls_let_go(setup);
     return NULL;
 }
@@ -143,6 +175,20 @@ struct wave_tls_session {
     int ended;
     struct wave_tls_went *went;
 };
+
+/* An alert that s2n-tls has chosen itself stays. */
+static void say(struct wave_tls_session *s, uint8_t alert) {
+    if (!s->with->reader_alert_out) s->with->reader_alert_out = alert;
+}
+
+/* The session is over, for `how`, which s2n_errno still says more of. */
+static void fails(struct wave_tls_session *s, int how) {
+    uint8_t own = (size_t)how < sizeof SAYS ? SAYS[how] : 0;
+    say(s, own ? own : S2N_TLS_ALERT_BAD_RECORD_MAC);
+    struct s2n_connection *with = s->with;
+    /* Drawn as s2n-tls draws its own. */
+    if (!own && !s2n_connection_get_delay(with)) s2n_result_ignore(s2n_connection_apply_error_blinding(&with));
+}
 
 static size_t least(size_t a, size_t b) { return a < b ? a : b; }
 
@@ -196,6 +242,7 @@ static void lend(struct wave_tls_session *s, const uint8_t *in, size_t have, int
 /* `result` of s2n-tls as one of ours. */
 static int over(struct wave_tls_session *s, int64_t result, s2n_blocked_status blocked) {
     int how = result < 0 ? meaning(s2n_errno) : WAVE_TLS_DONE;
+    if (how == WAVE_TLS_BROKEN || how >= WAVE_TLS_NOTHING_SHARED) fails(s, how);
     s->in = NULL, s->out = NULL, s->went = NULL;
     return how == WAVE_TLS_WANTS_BYTES && blocked == S2N_BLOCKED_ON_WRITE ? WAVE_TLS_WANTS_ROOM : how;
 }
@@ -232,6 +279,7 @@ int wave_tls_end(struct wave_tls_session *s, uint8_t *out, size_t room, struct w
     return over(s, s2n_shutdown_send(s->with, &blocked), blocked);
 }
 
+void wave_tls_unexpected(struct wave_tls_session *s) { say(s, S2N_TLS_ALERT_UNEXPECTED_MESSAGE); }
 int wave_tls_alert(struct wave_tls_session *s) { return s2n_connection_get_alert(s->with); }
 const char *wave_tls_protocol(struct wave_tls_session *s) { return s2n_get_application_protocol(s->with); }
 uint64_t wave_tls_pause(struct wave_tls_session *s) { return s2n_connection_get_delay(s->with); }

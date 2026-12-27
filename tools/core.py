@@ -9,7 +9,7 @@ them and with each of the 15 left out, and `wave check` says what the checker ma
 the checker accepts what the rules refuse there may be a hole, and the other way round it is stricter than it has to be.
 A difference that is known and harmless has a row in STRICTER or LOOSER.
 
-It needs Lean 4.37.1, as `lean` or by its path in the variable LEAN. Without it nothing is tried, and it says so.
+It needs Lean 4.36.0, as `lean` or by its path in the variable LEAN. Without it nothing is tried, and it says so.
 """
 import collections, copy, os, random, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path

@@ -1,0 +1,11 @@
+// E0503 a closure that has it as `mut` changes the same place
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+fn go(c: mut fn()) needs { c } { c() }
+
+fn f(p: move fnptr() needs { io.term }) needs { p } {
+    go(fn[mut p]() { p = says })
+    p()
+}
+fn main() { f(quiet) }

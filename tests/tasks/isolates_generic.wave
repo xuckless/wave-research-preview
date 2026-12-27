@@ -1,0 +1,50 @@
+// The work of an isolate may be generic, and what it asks outside names its type parameters. They are what is written in
+// brackets, or else what the other arguments say, as in any call.
+import isolate
+import term
+
+fn twice[t: isolate.value](start: t, ask: mut fn(t) -> t needs { suspend, alloc }) -> t needs { suspend, alloc } {
+    let once = await ask(start)
+    await ask(once)
+}
+
+// What is asked outside stands first, so what `t` is comes from an argument behind it.
+fn each[t: isolate.value, u: isolate.value](ask: fn(t) -> u needs { suspend, alloc }, first: t, second: t) -> vec[u] needs { suspend, alloc } {
+    [await ask(first), await ask(second)]
+}
+
+fn longer(more: str) -> string needs { suspend, io.clock, alloc } {
+    var asked = 0
+    let written = await isolate.run(mb(1), sec(1), twice[string], "a", isolate.outside(fn[mut asked](s: string) {
+        asked += 1
+        "{s}{more}{asked}"
+    })) catch why { "{why}" }
+    let found = await isolate.run(mb(1), sec(1), twice, written, isolate.outside(fn[mut asked](s: string) {
+        asked += 1
+        "{s}{asked}"
+    })) catch why { "{why}" }
+    "{found} after {asked}"
+}
+
+fn lengths() -> string needs { suspend, io.clock, alloc } {
+    let found = await isolate.run(mb(1), sec(1), each, isolate.outside(fn(s: string) { len(s) }), "one", "three") catch _ { [] }
+    let written = await isolate.run(mb(1), sec(1), each[i64, string], isolate.outside(fn(n: i64) { "{n * n}" }), 3, 4) catch _ { [] }
+    "{found} {written}"
+}
+
+// One that is generic itself hands its own parameter on.
+fn passed[w: isolate.value](x: w) -> w needs { suspend, io.clock, alloc } {
+    await isolate.run(mb(1), sec(1), twice, copy x, isolate.outside(fn(v: w) { copy v })) catch _ { copy x }
+}
+
+test "written out, found from the arguments, and handed on" {
+    assert await longer("-") == "a-1-234 after 4"
+    assert await lengths() == "[3, 5] [\"9\", \"16\"]"
+    assert await passed(7) == 7
+}
+
+pub fn main() needs { suspend, io.clock, io.term, alloc } {
+    term.print(await longer("-"))
+    term.print(await lengths())
+    term.print("{await passed(7)} {await passed("seven")}")
+}

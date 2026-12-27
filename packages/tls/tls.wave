@@ -19,7 +19,8 @@
 // valid today. Nothing here switches that off. A test makes a root of its own and trusts that.
 //
 // Whoever is done calls `end` and sends what it wrote. Without that the other side cannot know whether something is missing. After
-// a failure `end` tells the other side why, but only once `pause` is over, and the connection has to stay open until then:
+// a failure `end` tells the other side why, where that is about certificates or about finding nothing that both speak, and
+// otherwise only that a record was broken. It does so only once `pause` is over, and the connection has to stay open until then:
 //
 //     await clock.sleep(tls.pause(s))
 //     tls.end(mut s)
@@ -58,6 +59,7 @@ extern "c" fn wave_tls_write(session: cptr[wave_tls_session], from: slice[u8], s
 extern "c" fn wave_tls_end(session: cptr[wave_tls_session], out: mut slice[u8], room: c_size, went: mut wave_tls_went) -> c_int needs { ffi, io.clock, alloc }
     requires i64(room) <= len(out)
 extern "c" fn wave_tls_alert(session: cptr[wave_tls_session]) -> c_int needs { ffi }
+extern "c" fn wave_tls_unexpected(session: cptr[wave_tls_session]) needs { ffi }
 extern "c" fn wave_tls_protocol(session: cptr[wave_tls_session]) -> option[cptr[c_char]] needs { ffi }
 extern "c" fn wave_tls_pause(session: cptr[wave_tls_session]) -> u64 needs { ffi, io.clock }
 
@@ -381,7 +383,10 @@ fn shaken(s: mut session) -> step fails tls_err needs { ffi, io.clock, io.rand, 
 {
     if s.stage == alone and len(s.src) > 0 {
         // Whoever speaks something else, such as HTTP, would be waited for, since its first bytes promise more.
-        if s.src[0] != ALERT and s.src[0] != HANDSHAKE { fail failure(mut s, BROKEN) }
+        if s.src[0] != ALERT and s.src[0] != HANDSHAKE {
+            wave_tls_unexpected(s.state)
+            fail failure(mut s, BROKEN)
+        }
         s.stage = shaking
     }
     var room = new_room()
@@ -484,7 +489,7 @@ pub fn end(s: mut session) needs { io.clock, alloc }
 
 // How long the connection has to stay open from now on, with nothing said, after a failure. See the beginning.
 pub fn pause(s: session) -> clock.duration needs { io.clock } {
-    let nanos = trunc[i64](wave_tls_pause(s.state) & (1 << 62) - 1)
+    let nanos = trunc[i64](wave_tls_pause(s.state) & ((1 << 62) - 1))
     if nanos == 0 { ms(0) } else { ms(nanos / 1_000_000 + 1) }
 }
 
@@ -600,6 +605,13 @@ fn part_ways(b: move both) {
     close_session(move s)
 }
 
+// How long `pause` makes one wait, in nanoseconds of the clock of a test.
+fn paused(s: session) -> i64 needs { suspend, io.clock } {
+    let start = clock.now()
+    await clock.sleep(pause(s))
+    clock.now() - start
+}
+
 // Carries what one wrote to the other, so many bytes at a time, and gives all that it understands, or how it ended.
 type heard = struct { said: vec[u8], how: result[step, tls_err] }
 
@@ -684,6 +696,7 @@ test "a certificate that does not hold is refused, and the server hears nothing 
         end(mut b.client)
         let nanos = wave_tls_pause(b.client.state)
         assert nanos > 9_000_000_000 and nanos <= 30_000_000_000 and len(written(b.client)) == 0
+        assert await paused(b.client) > 9_000_000_000
     }
 }
 
@@ -693,7 +706,7 @@ test "an end that nobody announced is a failure" {
     _ = talk(mut b, 1 << 20)
     give(mut b.client, [])
     assert (catch next(mut b.client)) == err(cut_short)
-    assert not is_open(b.client)
+    assert not is_open(b.client) and await paused(b.client) == 0 and await paused(b.server) == 0
 }
 
 test "what was changed on the way is not taken, and asks for a pause" {

@@ -1,0 +1,9 @@
+// E0122 `fails p` passes on the failures of the given function, not of one that is put in its place
+type oops = enum { bad }
+fn breaks() fails oops { fail oops.bad }
+fn calm() { }
+fn f(p: move fnptr()) fails p needs { p } {
+    p = breaks
+    try p()
+}
+fn main() { f(calm) }

@@ -1,0 +1,12 @@
+// E0503 and so does a task
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+
+fn f(p: move fnptr() needs { io.term }) needs { suspend, alloc, p } {
+    await nursery n {
+        spawn(n, fn[mut p]() { p = says })
+    }
+    p()
+}
+fn main() needs { suspend, alloc } { await f(quiet) }
