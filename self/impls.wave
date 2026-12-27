@@ -1,0 +1,258 @@
+// Interfaces, their implementations, and what types derive.
+import convert
+import declare
+import facts
+import kinds
+import program
+import sigs
+import span
+import tables
+import names
+import tree
+import world
+
+pub fn add_sig(w: mut world, made: move world.sig) -> world.sig_id needs { alloc } { add(mut w.sigs, move made) }
+
+pub fn declared(p: program, w: mut world, part: i64, name: tree.name, heads: slice[tree.head]) needs { alloc } {
+    var every = vec.with_room[world.sig_id](len(heads))
+    let nothing: vec[tree.generic] = []
+    for h in heads {
+        let made = sigs.sig(p, mut w, part, fn_plain, nothing, h, true)
+        push(mut every, add_sig(mut w, move made))
+    }
+    insert(mut w.interfaces, program.joined(program.module_of(p, part), program.text(p, part, name)), move every)
+}
+
+// Which parameter each lent result comes from, whatever it is called here.
+fn from_places(s: world.sig) -> vec[i64] needs { alloc } {
+    var out = vec.new[i64]()
+    for n in s.from {
+        var at = -1
+        for i, x in s.params {
+            if x.name == n {
+                at = i
+                break
+            }
+        }
+        push(mut out, at)
+    }
+    out
+}
+
+fn own_bounds(s: world.sig, around: slice[tree.generic], p: program, part: i64) -> vec[string] needs { alloc } {
+    var out = vec.new[string]()
+    for g in s.generics {
+        var outer = g.name == "self"
+        for h in around { if program.text(p, part, h.name) == g.name { outer = true } }
+        if not outer { push(mut out, "{join(g.bounds, "+")}") }
+    }
+    out
+}
+
+fn fail_in(w: world, every: slice[kinds.ty_id], one: kinds.ty_id) -> bool {
+    for x in every { if kinds.same(w.kinds, x, one) { return true } }
+    false
+}
+
+fn says(s: world.sig, name: str) -> bool {
+    for n in s.needed { if starts_with(n, "await ") and n[6..] == name { return true } }
+    false
+}
+
+pub fn implement(p: program, w: mut world, part: i64, generics: slice[tree.generic], of: tree.path, target: tree.type_id, fns: slice[tree.fn_def]) needs { alloc } {
+    let r = convert.reading(part: part, generics: world.bounded(p, w, generics, part))
+    let ty = convert.ty(p, mut w, r, target)
+    var type_name = ""
+    if copy w.kinds.types[ty] is y_named(n, _) {
+        type_name = copy n
+    } else {
+        // Nothing would ask for its methods or check their bodies. A type that is not known is reported already.
+        let unknown = if w.kinds.types[ty] is y_never { true } else { false }
+        if not unknown { say(mut w, "E0108", part, program.tree_of(p, part).types[target].at) }
+        return
+    }
+    let written = program.dotted(p, part, of)
+    let found = world.interface_at(p, mut w, written, part, of.at)
+    var name = ""
+    if found is some(full) { name = copy full } else { return }
+    var wanted = vec.new[world.sig_id]()
+    with every = lookup(w.interfaces, name) { append(mut wanted, every) } else { }
+    var homes = vec.new[string]()
+    let first = home(w, name)
+    if first is some(h) { push(mut homes, copy h) }
+    let second = home(w, type_name)
+    if second is some(h) { push(mut homes, copy h) }
+    if len(homes) > 0 and not kinds.holds(homes, program.module_of(p, part)) { say(mut w, "E0128", part, of.at) }
+    if type_name == "dyn" {
+        say(mut w, "E0108", part, program.tree_of(p, part).types[target].at)
+        return
+    }
+    var twice = false
+    for row in w.impls { if row.of_interface == name and row.of == type_name { twice = true } }
+    if twice { say(mut w, "E0102", part, of.at) }
+    push(mut w.impls, world.impl_row(of_interface: copy name, of: copy type_name, generics: world.copied(r.generics), target: ty))
+    let type_home = home(w, type_name)
+    if type_home is some(h) {
+        if h == program.module_of(p, part) {
+            var listed = vec.new[string]()
+            with every = lookup(w.given, type_name) { listed = copy every } else { }
+            push(mut listed, copy name)
+            insert(mut w.given, copy type_name, move listed)
+        }
+    }
+    let module = "{name} for {type_name}"
+    var given = map.new[string, kinds.ty_id]()
+    insert(mut given, "self", ty)
+    for id in wanted {
+        let wanted_name = copy w.sigs[id].name
+        var at = -1
+        for i, f in fns {
+            if program.text(p, part, f.head.name) == wanted_name {
+                at = i
+                break
+            }
+        }
+        if at < 0 {
+            say(mut w, "E0108", part, of.at)
+            continue
+        }
+        let made = sigs.sig(p, mut w, part, fn_plain, generics, fns[at].head, false)
+        compare(p, mut w, part, id, made, generics, given, name, fns[at].head.name.at)
+        let added = add_sig(mut w, move made)
+        insert(mut w.fns, world.key(module, wanted_name), added)
+    }
+    for f in fns {
+        var declared = false
+        for id in wanted { if w.sigs[id].name == program.text(p, part, f.head.name) { declared = true } }
+        if not declared { say(mut w, "E0108", part, f.head.name.at) }
+    }
+}
+
+// Whether the function of an impl is as its interface says.
+fn compare(
+    p: program,
+    w: mut world,
+    part: i64,
+    want: world.sig_id,
+    s: world.sig,
+    around: slice[tree.generic],
+    given: map[string, kinds.ty_id],
+    face: str,
+    at: span,
+) needs { alloc } {
+    let wanted = copy_sig(w, want)
+    var same = len(s.params) == len(wanted.params)
+    for i, a in s.params {
+        if i >= len(wanted.params) { break }
+        let b = wanted.params[i]
+        let filled = kinds.filled(mut w.kinds, b.ty, given)
+        if a.mode != b.mode or not kinds.same(w.kinds, a.ty, filled) { same = false }
+    }
+    let ret = kinds.filled(mut w.kinds, wanted.ret, given)
+    if not kinds.same(w.kinds, s.ret, ret) or s.lends != wanted.lends or from_places(s) != from_places(wanted) { same = false }
+    if own_bounds(s, around, p, part) != own_bounds(wanted, around, p, part) { same = false }
+    for f in s.failing { if not fail_in(w, wanted.failing, f) { same = false } }
+    if not same { say(mut w, "E0108", part, at) }
+    for n in s.needed {
+        var allowed = false
+        for have in wanted.needed { if convert.covers(have, n) { allowed = true } }
+        if not allowed { say(mut w, "E0503", part, at) }
+    }
+    // Who calls it by the interface may give it a function that pauses or fails, where the interface says so.
+    for i, mine in s.params {
+        if i >= len(wanted.params) { break }
+        let theirs = wanted.params[i].name
+        if says(wanted, theirs) and not says(s, mine.name) { say(mut w, "E0503", part, at) }
+        if kinds.holds(wanted.failing_like, theirs) and not kinds.holds(s.failing_like, mine.name) { say(mut w, "E0122", part, at) }
+    }
+}
+
+fn copy_sig(w: world, id: world.sig_id) -> world.sig needs { alloc } {
+    let s = w.sigs[id]
+    var params = vec.with_room[world.param](len(s.params))
+    for x in s.params { push(mut params, world.param(name: copy x.name, mode: x.mode, ty: x.ty)) }
+    world.sig(
+        kind: s.kind, name: copy s.name, generics: world.copied(s.generics), params: move params, ret: s.ret, lends: s.lends,
+        from: copy s.from, failing: copy s.failing, failing_like: copy s.failing_like, needed: copy s.needed,
+    )
+}
+
+// Looks at what types derive and at the `show` they have of their own, once every `impl` is known.
+pub fn derived(p: program, w: mut world, defs: slice[declare.defined]) needs { alloc } {
+    // A type parameter is checked where the type is used.
+    for d in defs {
+        let item = program.tree_of(p, d.part).items[d.item]
+        if item.kind is i_type(t) {
+            for n in t.derived {
+                let asked = program.text(p, d.part, n)
+                var known = false
+                for x in tables.derived { if x == asked { known = true } }
+                if not known { continue }
+                var generics = vec.new[world.generic]()
+                for g in t.generics { push(mut generics, world.generic(name: "{program.text(p, d.part, g.name)}", bounds: ["{asked}"])) }
+                let held = facts.parts(w, declare.full_name(p, d))
+                for x in held {
+                    if not facts.meets(mut w, x, asked, generics) {
+                        say(mut w, "E0113", d.part, n.at)
+                        break
+                    }
+                }
+            }
+        }
+    }
+    for part in 0..len(p.parts) {
+        for item in p.parts[part].tree.items {
+            if item.kind is i_impl(_, of, target, _) { shown(p, mut w, part, defs, of, target) }
+        }
+    }
+}
+
+// What is written as the target of an impl, if it is a path.
+fn target_name(p: program, part: i64, target: tree.type_id) -> string needs { alloc } {
+    if program.tree_of(p, part).types[target].kind is t_path(parts, _) {
+        var out = ""
+        for i, s in parts {
+            if i > 0 { append(mut out, ".") }
+            append(mut out, names.shown(program.tree_of(p, part).names, s))
+        }
+        return move out
+    }
+    ""
+}
+
+fn shown(p: program, w: mut world, part: i64, defs: slice[declare.defined], of: tree.path, target: tree.type_id) needs { alloc } {
+    if program.dotted(p, part, of) != "show" { return }
+    let at = program.tree_of(p, part).types[target].at
+    let written = target_name(p, part, target)
+    let asked = world.whole(p, w, written, part)
+    var found = -1
+    if asked is some(full) {
+        for i, d in defs {
+            if declare.full_name(p, d) == full {
+                found = i
+                break
+            }
+        }
+    }
+    if found < 0 {
+        say(mut w, "E0108", part, at)
+        return
+    }
+    let d = defs[found]
+    let item = program.tree_of(p, d.part).items[d.item]
+    if item.kind is i_type(t) {
+        for n in t.derived {
+            if program.text(p, d.part, n) == "show" {
+                say(mut w, "E0102", part, of.at)
+                break
+            }
+        }
+        let held = facts.parts(w, declare.full_name(p, d))
+        for x in held {
+            if facts.holds_shared(w, x) {
+                say(mut w, "E0707", part, at)
+                break
+            }
+        }
+    }
+}

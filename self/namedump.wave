@@ -1,0 +1,217 @@
+// What was collected from a program, in the form that `wave dump --names` prints too (`src/collected.rs`).
+import collect
+import facts
+import kinds
+import load
+import names
+import program
+import tables
+import tree
+import world
+
+type line = struct { part: i64, start: i64, text: string } derives eq, order
+
+fn mistakes(out: mut string, p: program, stage: str, found: slice[world.finding]) needs { alloc } {
+    append(mut out, "part {stage}\n")
+    var lines = vec.new[line]()
+    for f in found {
+        let path = p.parts[f.part].path
+        push(mut lines, line(part: f.part, start: f.at.start, text: "error {f.code} {path}:{f.at.line}:{f.at.col} {f.at.start}..{f.at.end}\n"))
+    }
+    sort(mut lines)
+    for l in lines { append(mut out, l.text) }
+}
+
+// What `wave check` would refuse first, or all that was collected. `library` asks for that of `std.wave`.
+pub fn named(l: load.loaded, library: bool) -> string needs { alloc } {
+    var out = ""
+    if l.beyond { return "part unread\n" }
+    if len(l.slips) > 0 {
+        mistakes(mut out, l.program, "parse", l.slips)
+        return move out
+    }
+    if len(l.later) > 0 {
+        mistakes(mut out, l.program, "scope", l.later)
+        return move out
+    }
+    if len(l.refused) > 0 {
+        mistakes(mut out, l.program, "imports", l.refused)
+        return move out
+    }
+    var w = collect.collect(l.program)
+    if len(w.found) > 0 {
+        mistakes(mut out, l.program, "declarations", w.found)
+        return move out
+    }
+    mistakes(mut out, l.program, "none", [])
+    for part in l.program.parts {
+        append(mut out, "module \"{part.module}\" {part.path}\n")
+        var names = vec.new[string]()
+        for short, full in part.names { push(mut names, "  import {short} {full}\n") }
+        sort(mut names)
+        for n in names { append(mut out, n) }
+    }
+    if library {
+        items(mut out, l.program, mut w, -1)
+    } else {
+        for i, part in l.program.parts { if not part.library { items(mut out, l.program, mut w, i) } }
+    }
+    move out
+}
+
+fn items(out: mut string, p: program, w: mut world, part: i64) needs { alloc } {
+    let module = program.module_of(p, part)
+    let written = program.tree_of(p, part)
+    for item in written.items {
+        match item.kind {
+            i_type(t) => {
+                let name = program.joined(module, program.text(p, part, t.name))
+                named_as(mut out, w, name)
+                type_info(mut out, mut w, name)
+            },
+            i_const(n, _, _) => {
+                let name = program.joined(module, program.text(p, part, n))
+                named_as(mut out, w, name)
+                with found = lookup(w.consts, name) { append(mut out, "const {name}: {kinds.shown(w.kinds, copy found)}\n") } else { }
+            },
+            i_interface(n, heads) => {
+                // Those of the library are its modules, and their functions are its own.
+                let name = program.joined(module, program.text(p, part, n))
+                named_as(mut out, w, name)
+                append(mut out, "interface {name}\n")
+                with methods = lookup(w.interfaces, name) {
+                    for id in methods { sig(mut out, w, "  method", w.sigs[id]) }
+                } else {
+                    for h in heads {
+                        with id = lookup(w.fns, world.key(name, program.text(p, part, h.name))) { sig(mut out, w, "  fn", w.sigs[copy id]) } else { }
+                    }
+                }
+            },
+            i_fn(f) => function(mut out, p, w, part, f.head),
+            i_extern(_, f) => function(mut out, p, w, part, f.head),
+            i_impl(_, of, target, fns) => implementation(mut out, p, w, part, of, target, fns),
+            i_test(_, _) => { },
+        }
+    }
+}
+
+fn function(out: mut string, p: program, w: world, part: i64, head: tree.head) needs { alloc } {
+    let name = program.text(p, part, head.name)
+    let module = program.module_of(p, part)
+    named_as(mut out, w, program.joined(module, name))
+    with id = lookup(w.fns, world.key(module, name)) { sig(mut out, w, "fn {module}|", w.sigs[copy id]) } else { }
+}
+
+fn implementation(out: mut string, p: program, w: world, part: i64, of: tree.path, target: tree.type_id, fns: slice[tree.fn_def]) needs { alloc } {
+    let written = program.dotted(p, part, of)
+    let found = world.whole(p, w, written, part)
+    var i = ""
+    if found is some(full) { i = copy full } else { return }
+    var name = ""
+    if program.tree_of(p, part).types[target].kind is t_path(parts, _) {
+        for n, s in parts {
+            if n > 0 { append(mut name, ".") }
+            append(mut name, names.shown(program.tree_of(p, part).names, s))
+        }
+    }
+    let at = world.whole(p, w, name, part)
+    var t = ""
+    if at is some(full) { t = copy full } else { return }
+    append(mut out, "impl {i} for {t}\n")
+    let module = "{i} for {t}"
+    for f in fns {
+        with id = lookup(w.fns, world.key(module, program.text(p, part, f.head.name))) { sig(mut out, w, "  fn", w.sigs[copy id]) } else { }
+    }
+}
+
+fn named_as(out: mut string, w: world, name: str) needs { alloc } {
+    with k = lookup(w.items, name) {
+        let public = if k.public { "public" } else { "private" }
+        let meant = if k.meaning == n_type { "type" } else { "value" }
+        append(mut out, "name {name} {public} {meant}\n")
+    } else { }
+}
+
+fn listed(every: slice[string]) -> string needs { alloc } { "[{join(every, ", ")}]" }
+
+fn generics(every: slice[world.generic]) -> string needs { alloc } {
+    var out = vec.with_room[string](len(every))
+    for g in every { push(mut out, "{g.name}: {join(g.bounds, " + ")}") }
+    listed(out)
+}
+
+fn types(w: world, every: slice[kinds.ty_id]) -> string needs { alloc } { "[{kinds.shown_all(w.kinds, every, ", ")}]" }
+
+fn class_word(c: tables.class) -> string needs { alloc } {
+    match c {
+        k_copy => "copy",
+        k_owned => "owned",
+        k_linear => "linear",
+        k_view => "view",
+    }
+}
+
+fn kind_word(k: tree.data_kind) -> string needs { alloc } {
+    match k {
+        d_plain => "plain",
+        d_copy => "copy",
+        d_linear => "linear",
+        d_extern => "extern",
+        d_linear_extern => "linear_extern",
+    }
+}
+
+fn type_info(out: mut string, w: mut world, name: str) needs { alloc } {
+    let t = kinds.plain(mut w.kinds, name)
+    let class = class_word(facts.class(w, t))
+    with info = lookup(w.types, name) {
+        append(mut out, "type {name} {kind_word(info.kind)} class={class} generics={generics(info.generics)} derives={listed(info.derived)}\n")
+        match info.shape {
+            st_struct(fields) => {
+                for f in fields {
+                    var hidden = false
+                    for x in info.private { if x == f.name { hidden = true } }
+                    let mark = if hidden { "private " } else { "" }
+                    append(mut out, "  {mark}{f.name}: {kinds.shown(w.kinds, f.ty)}\n")
+                }
+            },
+            st_enum(variants) => {
+                for v in variants {
+                    var enums = ""
+                    with found = lookup(w.variants, v.name) { enums = listed(found) } else { enums = "[]" }
+                    append(mut out, "  {v.name}({types(w, v.carried)}) of {enums}\n")
+                }
+            },
+            st_id => append(mut out, "  id\n"),
+        }
+    } else { }
+}
+
+fn fn_word(k: tree.fn_kind) -> string needs { alloc } {
+    match k {
+        fn_plain => "plain",
+        fn_access => "access",
+        fn_iter => "iter",
+        fn_interrupt => "interrupt",
+        fn_extern => "extern",
+        fn_callback => "callback",
+        fn_handler => "handler",
+        fn_c => "c",
+    }
+}
+
+fn mode_word(m: tree.mode) -> string needs { alloc } {
+    match m {
+        m_read => "read",
+        m_mut => "mut",
+        m_move => "move",
+    }
+}
+
+fn sig(out: mut string, w: world, label: str, s: world.sig) needs { alloc } {
+    var params = vec.with_room[string](len(s.params))
+    for x in s.params { push(mut params, "{mode_word(x.mode)} {x.name}: {kinds.shown(w.kinds, x.ty)}") }
+    let lends = if s.lends is some(l) { "mutable={l.mutable},optional={l.optional}" } else { "-" }
+    append(mut out, "{label}{s.name} {fn_word(s.kind)} {generics(s.generics)} {listed(params)} -> {kinds.shown(w.kinds, s.ret)} ")
+    append(mut out, "lends={lends} from={listed(s.from)} fails={types(w, s.failing)} like={listed(s.failing_like)} needs={listed(s.needed)}\n")
+}

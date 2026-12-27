@@ -1,0 +1,198 @@
+// Signatures, and what an `access fn` and an `iter fn` may take and give.
+import convert
+import facts
+import kinds
+import names
+import program
+import span
+import tables
+import tree
+import world
+
+fn is_function(p: program, part: i64, t: tree.type_id) -> bool {
+    if program.tree_of(p, part).types[t].kind is t_fn(_) { return true }
+    false
+}
+
+fn has_param(p: program, part: i64, head: tree.head, name: str) -> bool {
+    for x in head.params {
+        if program.text(p, part, x.name) == name and is_function(p, part, x.ty) { return true }
+    }
+    false
+}
+
+fn has_generic(generics: slice[world.generic], name: str) -> bool {
+    for g in generics { if g.name == name { return true } }
+    false
+}
+
+// A function `f` or a method `s.get`, whose failures and effects are meant.
+fn given(p: program, part: i64, head: tree.head, generics: slice[world.generic], path: tree.path) -> bool {
+    if len(path.parts) == 1 { return has_param(p, part, head, names.shown(program.tree_of(p, part).names, path.parts[0])) }
+    if len(path.parts) == 2 { return has_generic(generics, names.shown(program.tree_of(p, part).names, path.parts[0])) }
+    false
+}
+
+fn check_bounds(p: program, w: mut world, part: i64, every: slice[tree.generic]) needs { alloc } {
+    for g in every {
+        for b in g.bounds {
+            let name = program.dotted(p, part, b)
+            var known = facts.is_closed_bound(name)
+            for x in tables.derived { if x == name { known = true } }
+            for x in tables.bounds { if x == name { known = true } }
+            if not known { _ = world.interface_at(p, mut w, name, part, b.at) }
+        }
+    }
+}
+
+// The signature of `head`. `front` are the type parameters of an `impl` around it, and `selfish` says that it is in an
+// interface, where `self` is the implementing type and so one more type parameter.
+pub fn sig(p: program, w: mut world, part: i64, kind: tree.fn_kind, front: slice[tree.generic], head: tree.head, selfish: bool) -> world.sig needs { alloc } {
+    check_bounds(p, mut w, part, front)
+    check_bounds(p, mut w, part, head.generics)
+    var generics = world.bounded(p, w, front, part)
+    var more = world.bounded(p, w, head.generics, part)
+    append_moved(mut generics, move more)
+    if selfish { push(mut generics, world.generic(name: "self", bounds: [])) }
+    let r = convert.reading(part: part, generics: move generics)
+    var params = vec.with_room[world.param](len(head.params))
+    for x in head.params {
+        let written = program.tree_of(p, part).types[x.ty]
+        let name = program.text(p, part, x.name)
+        var read = kinds.never(mut w.kinds)
+        match written.kind {
+            t_fn(f) => {
+                read = convert.function(p, mut w, r, written.at, f)
+                // What the clause names may need what it likes. C says nothing of what it needs.
+                var named = kind == fn_c
+                for e in head.needed { if program.dotted(p, part, e.path) == name { named = true } }
+                if not named { read = closed(mut w, read) }
+            },
+            t_path(_, _) | t_int(_) => {
+                read = if kind == fn_c { convert.given_to_c(p, mut w, r, x.ty) } else { convert.ty(p, mut w, r, x.ty) }
+            },
+        }
+        read = kinds.passed(mut w.kinds, read, x.mode)
+        push(mut params, world.param(name: "{name}", mode: x.mode, ty: read))
+    }
+    for i, x in head.params {
+        for j in 0..i {
+            if program.text(p, part, head.params[j].name) == program.text(p, part, x.name) {
+                say(mut w, "E0102", part, x.name.at)
+                break
+            }
+        }
+    }
+    for e in head.needed { clause_names(p, mut w, r, head, e.path, true) }
+    for path in head.failing { clause_names(p, mut w, r, head, path, false) }
+    var ret = kinds.plain(mut w.kinds, "unit")
+    var lends: option[world.lent] = none
+    var from = vec.new[string]()
+    var from_at = vec.new[span]()
+    if head.ret is some(written) {
+        ret = if kind == fn_c { convert.given_to_c(p, mut w, r, written.ty) } else { convert.ty(p, mut w, r, written.ty) }
+        if written.mutable or written.optional or len(written.from) > 0 { lends = some(world.lent(mutable: written.mutable, optional: written.optional)) }
+        for n in written.from {
+            push(mut from, "{program.text(p, part, n)}")
+            push(mut from_at, n.at)
+        }
+    }
+    var closure = false
+    if w.kinds.types[ret] is y_fn(f) { closure = not f.pointer }
+    if closure { say(mut w, "E0201", part, head.name.at) }
+    let lent = if lends is some(_) { true } else { facts.class(w, ret) == k_view }
+    if kind != fn_c and len(from) == 0 and lent { say(mut w, "E0301", part, head.name.at) }
+    for i, name in from {
+        var mode: option[tree.mode] = none
+        for x in head.params {
+            if program.text(p, part, x.name) == name {
+                mode = some(x.mode)
+                break
+            }
+        }
+        if mode is some(m) {
+            if m == m_move { say(mut w, "E0302", part, from_at[i]) }
+        } else {
+            say(mut w, "E0101", part, from_at[i])
+        }
+    }
+    var failing = vec.new[kinds.ty_id]()
+    var failing_like = vec.new[string]()
+    var named = vec.new[i64]()
+    for i, path in head.failing {
+        if given(p, part, head, r.generics, path) {
+            push(mut failing_like, program.dotted(p, part, path))
+        } else {
+            let written = program.dotted(p, part, path)
+            push(mut failing, convert.path_as_type(p, mut w, r, written, path.at))
+            push(mut named, i)
+        }
+    }
+    for i, t in failing {
+        if facts.class_in(mut w, t, r.generics) >= k_linear { say(mut w, "E0401", part, head.failing[named[i]].at) }
+    }
+    var needed = vec.new[string]()
+    for e in head.needed {
+        let passed = given(p, part, head, r.generics, e.path)
+        let found = convert.effect(p, mut w, part, e, passed)
+        if found is some(name) { push(mut needed, copy name) }
+    }
+    world.sig(
+        kind: kind, name: "{program.text(p, part, head.name)}", generics: world.copied(r.generics), params: move params, ret: ret,
+        lends: lends, from: move from, failing: move failing, failing_like: move failing_like, needed: move needed,
+    )
+}
+
+fn closed(w: mut world, t: kinds.ty_id) -> kinds.ty_id needs { alloc } {
+    if copy w.kinds.types[t] is y_fn(f) {
+        if f.open {
+            return kinds.intern(mut w.kinds, y_fn(kinds.fn_ty(pointer: f.pointer, mode: f.mode, params: copy f.params, ret: f.ret, failing: copy f.failing, open: false, needed: [])))
+        }
+    }
+    t
+}
+
+// Whether what a `needs` or `fails` names says one thing only.
+fn clause_names(p: program, w: mut world, r: convert.reading, head: tree.head, path: tree.path, effect: bool) needs { alloc } {
+    let shown = program.tree_of(p, r.part).names
+    let name = names.shown(shown, path.parts[0])
+    var meanings = 0
+    if has_param(p, r.part, head, name) { meanings += 1 }
+    if has_generic(r.generics, name) { meanings += 1 }
+    if effect {
+        for e in tables.effects {
+            if convert.covers(name, e) {
+                meanings += 1
+                break
+            }
+        }
+    }
+    if len(path.parts) > 1 and given(p, r.part, head, r.generics, path) {
+        let method = names.shown(shown, path.parts[1])
+        var found = 0
+        for g in r.generics {
+            if g.name != name { continue }
+            for b in g.bounds {
+                with every = lookup(w.methods, b) { for have in every { if have == method { found += 1 } } } else { }
+            }
+        }
+        if found == 0 { say(mut w, "E0101", r.part, path.at) }
+        if found > 1 { say(mut w, "E0118", r.part, path.at) }
+    }
+    if meanings > 1 { say(mut w, "E0118", r.part, path.at) }
+}
+
+// What an `access fn` and an `iter fn` may take and give.
+pub fn yields(p: program, w: mut world, part: i64, s: world.sig, head: tree.head) needs { alloc } {
+    if s.kind == fn_access {
+        let lent = if s.lends is some(_) { true } else { facts.class(w, s.ret) == k_view }
+        if not lent { say(mut w, "E0301", part, head.name.at) }
+        return
+    }
+    let generics = world.copied(s.generics)
+    for i, x in s.params {
+        if x.mode == m_move and facts.class_in(mut w, x.ty, generics) == k_linear { say(mut w, "E0409", part, head.params[i].name.at) }
+    }
+    if len(s.from) == 0 and facts.class_in(mut w, s.ret, generics) == k_linear { say(mut w, "E0409", part, head.name.at) }
+    if s.lends is some(l) { if l.optional { say(mut w, "E0114", part, head.name.at) } }
+}

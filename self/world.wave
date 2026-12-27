@@ -1,0 +1,203 @@
+// What was collected of a program, and where a name leads. It holds what every later pass reads: the types with their
+// kinds, signatures, constants, interfaces and impls, and what was refused.
+import kinds
+import program
+import span
+import tables
+import tree
+
+// What is wrong, and where.
+pub type finding = struct { pub part: i64, pub code: string, pub at: span }
+
+// What a name of the program stands for: a type or an interface, or a function or a constant.
+pub type meaning = copy enum { n_type, n_value } derives eq
+
+pub type known = copy struct { pub public: bool, pub meaning: meaning }
+
+// A type parameter, with the full names of its bounds.
+pub type generic = struct { pub name: string, pub bounds: vec[string] }
+
+// Set when a result is a reference: whether it is `mut`, and whether it may be absent.
+pub type lent = copy struct { pub mutable: bool, pub optional: bool } derives eq
+
+pub type param = struct { pub name: string, pub mode: tree.mode, pub ty: kinds.ty_id }
+
+pub type sig_id = id
+
+pub type sig = struct {
+    pub kind: tree.fn_kind,
+    pub name: string,
+    pub generics: vec[generic],
+    pub params: vec[param],
+    pub ret: kinds.ty_id,
+    pub lends: option[lent],
+    pub from: vec[string],
+    pub failing: vec[kinds.ty_id],
+    // Failures and effects taken from a parameter or an interface method, by its written name.
+    pub failing_like: vec[string],
+    pub needed: vec[string],
+}
+
+pub type field_ty = struct { pub name: string, pub ty: kinds.ty_id }
+
+pub type variant_ty = struct { pub name: string, pub carried: vec[kinds.ty_id] }
+
+pub type shape_ty = enum { st_struct(vec[field_ty]), st_enum(vec[variant_ty]), st_id }
+
+pub type type_info = struct {
+    pub generics: vec[generic],
+    pub kind: tree.data_kind,
+    pub shape: shape_ty,
+    pub derived: vec[string],
+    // The fields that only its own module may use.
+    pub private: vec[string],
+}
+
+pub type pair = struct { pub first: string, pub second: string }
+
+pub type impl_row = struct { pub of_interface: string, pub of: string, pub generics: vec[generic], pub target: kinds.ty_id }
+
+pub type world = struct {
+    pub kinds: kinds,
+    // By full name, which is `geo.shapes.tree` for a type `tree` in `geo/shapes.wave`.
+    pub types: map[string, type_info],
+    // The enums that have a variant of each name, in the order of their names.
+    pub variants: map[string, vec[string]],
+    // Everything that the program defines.
+    pub items: map[string, known],
+    pub sigs: store[sig_id, sig],
+    // By module and name, with a `|` between them. An impl has the module "interface for type".
+    pub fns: map[string, sig_id],
+    pub consts: map[string, kinds.ty_id],
+    pub interfaces: map[string, vec[sig_id]],
+    // What the methods of each interface of the program are called, known before any signature is read.
+    pub methods: map[string, vec[string]],
+    // The modules of the library.
+    pub modules: vec[string],
+    pub impls: vec[impl_row],
+    // The interfaces that a type's own module implements for it.
+    pub given: map[string, vec[string]],
+    // The row of each type of the language in `tables.builtins`.
+    pub builtin: map[string, i64],
+    pub found: vec[finding],
+}
+
+pub fn new() -> world needs { alloc } {
+    var builtin = map.new[string, i64]()
+    for i in 0..len(tables.builtins) { insert(mut builtin, copy tables.builtins[i].name, i) }
+    world(
+        kinds: kinds.new(), types: map.new(), variants: map.new(), items: map.new(), sigs: store.new(), fns: map.new(),
+        consts: map.new(), interfaces: map.new(), methods: map.new(), modules: [], impls: [], given: map.new(), builtin: move builtin,
+        found: [],
+    )
+}
+
+pub fn say(w: mut world, code: str, part: i64, at: span) needs { alloc } {
+    push(mut w.found, finding(part: part, code: "{code}", at: at))
+}
+
+pub fn key(module: str, name: str) -> string needs { alloc } { "{module}|{name}" }
+
+// The module of the program that defines this type or interface, if one does.
+pub fn home(w: world, name: str) -> option[string] needs { alloc } {
+    with found = lookup(w.items, name) {
+        if found.meaning == n_type { return some("{program.front(name)}") }
+    } else { }
+    none
+}
+
+fn is_home_first(w: world, name: str) -> bool {
+    with found = lookup(w.items, name) { return found.meaning == n_type and len(program.front(name)) == 0 } else { }
+    false
+}
+
+// The full name of a type or interface that is called like its module, or that with `_err` behind it.
+pub fn led(p: program, w: world, name: str, part: i64) -> option[string] needs { alloc } {
+    if part < 0 { return none }
+    let found = led_by(p, w, name, name, part)
+    let settled = if found is some(_) { true } else { not ends_with(name, "_err") }
+    if settled { return found }
+    led_by(p, w, name[..len(name) - 4], name, part)
+}
+
+fn led_by(p: program, w: world, module: str, name: str, part: i64) -> option[string] needs { alloc } {
+    with full = lookup(p.parts[part].names, module) {
+        let whole = program.joined(full, name)
+        if contains(w.types, whole) or contains(w.methods, whole) { return some(move whole) }
+    } else { }
+    none
+}
+
+// The full name of the type or interface that is written `name` in `part`, if it may be written like that. Whether there
+// is one is another question.
+pub fn whole(p: program, w: world, name: str, part: i64) -> option[string] needs { alloc } {
+    if part < 0 { return some("{name}") }
+    let module = program.module_of(p, part)
+    if find(name, ".") is some(dot) {
+        let before = name[..dot]
+        let rest = name[dot + 1..]
+        with full = lookup(p.parts[part].names, before) {
+            if program.leads(before, rest) { return none }
+            return some(program.joined(full, rest))
+        } else { }
+        if contains(w.items, name) { return none }
+        return some("{name}")
+    }
+    let mine = program.joined(module, name)
+    let at_home = home(w, mine)
+    if at_home is some(_) { return some(move mine) }
+    let by_module = led(p, w, name, part)
+    if by_module is some(found) { return some(copy found) }
+    // Nobody imports the first file, so another one that says a bare name never means what that file calls so.
+    if len(module) == 0 or not is_home_first(w, name) { return some("{name}") }
+    none
+}
+
+// Whether what has this full name may not be used in `part`, which is reported then.
+pub fn private(p: program, w: mut world, name: str, part: i64, at: span) -> bool needs { alloc } {
+    var hidden = false
+    with found = lookup(w.items, name) { hidden = not found.public and program.front(name) != program.module_of(p, part) } else { }
+    if hidden { say(mut w, "E0127", part, at) }
+    hidden
+}
+
+// Why there is no type or interface `name` here.
+pub fn unnamed(w: mut world, name: str, part: i64, at: span) needs { alloc } {
+    say(mut w, "E0101", part, span(line: at.line, col: at.col, start: at.start, end: at.start + len(name)))
+}
+
+// The interface called `name`, or none that this file may use, and then why is reported.
+pub fn interface_at(p: program, w: mut world, name: str, part: i64, at: span) -> option[string] needs { alloc } {
+    var found: option[string] = none
+    let asked = whole(p, w, name, part)
+    if asked is some(full) {
+        if contains(w.methods, full) or contains(w.interfaces, full) { found = some(copy full) }
+    }
+    if found is some(full) {
+        if private(p, mut w, full, part, at) { return none }
+        return some(copy full)
+    }
+    unnamed(mut w, name, part, at)
+    none
+}
+
+// These type parameters, with the full names of their bounds.
+pub fn bounded(p: program, w: world, given: slice[tree.generic], part: i64) -> vec[generic] needs { alloc } {
+    var out = vec.with_room[generic](len(given))
+    for g in given {
+        var bounds = vec.with_room[string](len(g.bounds))
+        for b in g.bounds {
+            let written = program.dotted(p, part, b)
+            let full = whole(p, w, written, part)
+            if full is some(found) { push(mut bounds, copy found) } else { push(mut bounds, copy written) }
+        }
+        push(mut out, generic(name: "{program.text(p, part, g.name)}", bounds: move bounds))
+    }
+    out
+}
+
+pub fn copied(every: slice[generic]) -> vec[generic] needs { alloc } {
+    var out = vec.with_room[generic](len(every))
+    for g in every { push(mut out, generic(name: copy g.name, bounds: copy g.bounds)) }
+    out
+}

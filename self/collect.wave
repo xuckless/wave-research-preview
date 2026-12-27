@@ -1,0 +1,297 @@
+// Reads the library, then the files, and gives all that was collected. Every problem found is in `found`, and what was
+// fine can be used.
+import convert
+import declare
+import impls
+import kinds
+import program
+import sigs
+import span
+import tables
+import tree
+import world
+
+pub fn collect(p: program) -> world needs { alloc }
+    audit ensures len(result.found) > 0 or resolved(result)
+{
+    var w = world.new()
+    library(p, mut w)
+    clear(mut w.found)
+    names_first(p, mut w)
+    let defs = declare.type_defs(p, 0, len(p.parts))
+    declare.declare(p, mut w, defs)
+    later_modules(p, mut w)
+    for part in 0..len(p.parts) {
+        for item in p.parts[part].tree.items {
+            if item.kind is i_interface(name, heads) { impls.declared(p, mut w, part, name, heads) }
+        }
+    }
+    items(p, mut w)
+    impls.derived(p, mut w, defs)
+    w
+}
+
+// What the passes behind this one rely on where nothing was refused: every name in a type is a type that there is.
+pub fn resolved(w: world) -> bool needs { alloc } {
+    for _, info in w.types {
+        match info.shape {
+            st_struct(fields) => { for f in fields { if not known(w, f.ty) { return false } } },
+            st_enum(variants) => { for v in variants { for c in v.carried { if not known(w, c) { return false } } } },
+            st_id => { },
+        }
+    }
+    for _, id in w.fns {
+        let s = w.sigs[id]
+        for x in s.params { if not known(w, x.ty) { return false } }
+        for f in s.failing { if not known(w, f) { return false } }
+        if not known(w, s.ret) { return false }
+    }
+    for _, t in w.consts { if not known(w, t) { return false } }
+    true
+}
+
+fn known(w: world, t: kinds.ty_id) -> bool needs { alloc } {
+    var todo: vec[kinds.ty_id] = [t]
+    while len(todo) > 0 {
+        let next = pop(mut todo)
+        match w.kinds.types[next] {
+            y_named(name, args) => {
+                if not (contains(w.builtin, name) or contains(w.types, name) or contains(w.interfaces, name)) { return false }
+                append(mut todo, args)
+            },
+            y_fn(f) => {
+                for x in f.params { push(mut todo, x.ty) }
+                append(mut todo, f.failing)
+                push(mut todo, f.ret)
+            },
+            y_param(_) | y_int(_) | y_never => { },
+        }
+    }
+    true
+}
+
+fn is_derived(name: str) -> bool {
+    for x in tables.derived { if x == name { return true } }
+    false
+}
+
+// `std.wave`: its types, and its interfaces, each of which is a module.
+fn library(p: program, w: mut world) needs { alloc } {
+    let defs = declare.type_defs(p, -1, 0)
+    declare.declare(p, mut w, defs)
+    for item in p.library.items {
+        if item.kind is i_interface(module, heads) {
+            let called = program.text(p, -1, module)
+            if is_derived(called) {
+                impls.declared(p, mut w, -1, module, heads)
+                continue
+            }
+            push(mut w.modules, "{called}")
+            for h in heads {
+                let name = program.text(p, -1, h.name)
+                var opened = false
+                for row in tables.opened { if row.first == called and row.second == name { opened = true } }
+                let kind = if opened { tree.fn_kind.fn_access } else { tree.fn_kind.fn_plain }
+                let nothing: vec[tree.generic] = []
+                let made = sigs.sig(p, mut w, -1, kind, nothing, h, false)
+                let added = impls.add_sig(mut w, move made)
+                insert(mut w.fns, world.key(called, name), added)
+            }
+        }
+    }
+}
+
+// The name that other items may call an item.
+fn item_name(item: tree.item) -> option[tree.name] {
+    match item.kind {
+        i_type(t) => some(t.name),
+        i_const(name, _, _) => some(name),
+        i_interface(name, _) => some(name),
+        i_fn(f) => some(f.head.name),
+        i_extern(_, f) => some(f.head.name),
+        i_impl(_, _, _, _) | i_test(_, _) => none,
+    }
+}
+
+fn is_type_item(item: tree.item) -> bool {
+    match item.kind {
+        i_type(_) | i_interface(_, _) => true,
+        i_const(_, _, _) | i_impl(_, _, _, _) | i_fn(_) | i_extern(_, _) | i_test(_, _) => false,
+    }
+}
+
+// A type, a bound or a clause may name an interface declared further down, and a method of it. Names go in before anything
+// is looked up.
+fn names_first(p: program, w: mut world) needs { alloc } {
+    for part in 0..len(p.parts) {
+        for item in p.parts[part].tree.items {
+            if item.kind is i_interface(name, heads) {
+                let mine = program.joined(program.module_of(p, part), program.text(p, part, name))
+                var methods = vec.with_room[string](len(heads))
+                for h in heads { push(mut methods, "{program.text(p, part, h.name)}") }
+                insert(mut w.interfaces, copy mine, [])
+                insert(mut w.methods, move mine, move methods)
+            }
+        }
+    }
+    for part in 0..len(p.parts) {
+        for item in p.parts[part].tree.items {
+            if item.kind is i_type(t) {
+                if find(program.text(p, part, t.name), ".") is some(_) { say(mut w, "E0002", part, t.name.at) }
+            }
+        }
+    }
+    for part in 0..len(p.parts) {
+        for item in p.parts[part].tree.items {
+            let called = item_name(item)
+            if called is some(name) {
+                let mine = program.joined(program.module_of(p, part), program.text(p, part, name))
+                let meant = if is_type_item(item) { world.meaning.n_type } else { world.meaning.n_value }
+                insert(mut w.items, move mine, world.known(public: item.public, meaning: meant))
+            }
+        }
+    }
+}
+
+fn later_modules(p: program, w: mut world) needs { alloc } {
+    for part in 0..len(p.parts) {
+        for path in p.parts[part].tree.imports {
+            let name = program.dotted(p, part, path)
+            for x in tables.later_modules { if x == name { say(mut w, "E0001", part, path.at) } }
+        }
+    }
+}
+
+// Whether the program calls so what can be called or stand as a value: a function, a constant or a struct.
+fn makes(w: world, name: str) -> bool needs { alloc } {
+    with found = lookup(w.items, name) { if found.meaning == n_value { return true } } else { }
+    if home(w, name) is none { return false }
+    with info = lookup(w.types, name) {
+        let structured = if info.shape is st_struct(_) { true } else { false }
+        return structured
+    } else { }
+    false
+}
+
+fn is_made_by_language(name: str) -> bool {
+    for x in tables.made_by { if x == name { return true } }
+    false
+}
+
+fn is_number_name(name: str) -> bool {
+    if name == "f32" or name == "f64" { return true }
+    for x in tables.whole_numbers { if x == name { return true } }
+    false
+}
+
+// A variant of an enum, and where it is written.
+type variant_at = copy struct { part: i64, at: span }
+
+fn variants_of(p: program) -> map[string, variant_at] needs { alloc } {
+    var out = map.new[string, variant_at]()
+    for part in 0..len(p.parts) {
+        for item in p.parts[part].tree.items {
+            if item.kind is i_type(t) {
+                if t.shape is sh_enum(variants) {
+                    for v in variants {
+                        insert(mut out, program.joined(program.module_of(p, part), program.text(p, part, v.name)), variant_at(part: part, at: v.name.at))
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn items(p: program, w: mut world) needs { alloc } {
+    var seen = map.new[string, bool]()
+    let variants = variants_of(p)
+    for part in 0..len(p.parts) {
+        for item in p.parts[part].tree.items {
+            let called = item_name(item)
+            if called is some(name) { named(p, mut w, part, item, name, mut seen, variants) }
+            match item.kind {
+                i_type(_) => { },
+                i_const(name, ty, _) => {
+                    let r = convert.reading(part: part, generics: [])
+                    let read = convert.ty(p, mut w, r, ty)
+                    insert(mut w.consts, program.joined(program.module_of(p, part), program.text(p, part, name)), read)
+                },
+                i_interface(name, _) => {
+                    // Whether a type meets one of these is asked of the type itself, and never of an `impl`.
+                    let called_so = program.text(p, part, name)
+                    var taken = is_derived(called_so)
+                    for x in tables.bounds { if x == called_so { taken = true } }
+                    if taken { say(mut w, "E0102", part, name.at) }
+                },
+                i_extern(_, f) => {
+                    let nothing: vec[tree.generic] = []
+                    var made = sigs.sig(p, mut w, part, fn_c, nothing, f.head, false)
+                    // C has no way to copy, drop or store one.
+                    made = any_added(move made)
+                    declare_fn(p, mut w, part, f.head, move made)
+                },
+                i_fn(f) => {
+                    let nothing: vec[tree.generic] = []
+                    let made = sigs.sig(p, mut w, part, f.kind, nothing, f.head, false)
+                    if f.kind == fn_access or f.kind == fn_iter { sigs.yields(p, mut w, part, made, f.head) }
+                    declare_fn(p, mut w, part, f.head, move made)
+                },
+                i_impl(generics, of, target, fns) => impls.implement(p, mut w, part, generics, of, target, fns),
+                i_test(_, _) => { },
+            }
+        }
+    }
+}
+
+fn any_added(s: move world.sig) -> world.sig needs { alloc } {
+    var made = move s
+    var generics = vec.with_room[world.generic](len(made.generics))
+    for g in made.generics {
+        var bounds = copy g.bounds
+        push(mut bounds, "any")
+        push(mut generics, world.generic(name: copy g.name, bounds: move bounds))
+    }
+    _ = replace(mut made.generics, move generics)
+    move made
+}
+
+fn declare_fn(p: program, w: mut world, part: i64, head: tree.head, made: move world.sig) needs { alloc } {
+    let added = impls.add_sig(mut w, move made)
+    insert(mut w.fns, world.key(program.module_of(p, part), program.text(p, part, head.name)), added)
+}
+
+// What may not be the name of an item.
+fn named(
+    p: program,
+    w: mut world,
+    part: i64,
+    item: tree.item,
+    name: tree.name,
+    seen: mut map[string, bool],
+    variants: map[string, variant_at],
+) needs { alloc } {
+    let written = program.text(p, part, name)
+    let mine = program.joined(program.module_of(p, part), written)
+    let value = not is_type_item(item)
+    let made = is_made_by_language(written) and makes(w, mine)
+    if made or value and is_number_name(written) { say(mut w, "E0102", part, name.at) }
+    let beside_variants = match item.kind {
+        i_const(_, _, _) | i_fn(_) | i_extern(_, _) => true,
+        i_type(_) | i_interface(_, _) | i_impl(_, _, _, _) | i_test(_, _) => false,
+    }
+    if beside_variants {
+        with variant = lookup(variants, mine) {
+            let later = if variant.at.start < name.at.start { variant_at(part: part, at: name.at) } else { variant }
+            say(mut w, "E0102", later.part, later.at)
+        } else { }
+    }
+    if contains(seen, mine) { say(mut w, "E0102", part, name.at) }
+    insert(mut seen, copy mine, true)
+    let theirs = world.led(p, w, written, part)
+    if theirs is some(full) {
+        var public = false
+        with found = lookup(w.items, full) { public = found.public } else { }
+        if public { say(mut w, "E0102", part, name.at) }
+    }
+}

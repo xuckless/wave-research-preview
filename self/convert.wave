@@ -1,0 +1,208 @@
+// Types and effects as they are written, turned into `kinds`, with what is refused of them there.
+import facts
+import kinds
+import names
+import program
+import span
+import tables
+import tree
+import world
+
+// What a type is read in: its part, and the type parameters around it.
+pub type reading = struct { pub part: i64, pub generics: vec[world.generic] }
+
+pub fn ty(p: program, w: mut world, r: reading, t: tree.type_id) -> kinds.ty_id needs { alloc } {
+    let read = argument(p, mut w, r, t)
+    of_values(mut w, r, program.tree_of(p, r.part).types[t].at, read)
+}
+
+// `read`, unless it is a number.
+fn of_values(w: mut world, r: reading, at: span, read: kinds.ty_id) -> kinds.ty_id needs { alloc } {
+    if not facts.is_size(w, read, r.generics) { return read }
+    say(mut w, "E0103", r.part, at)
+    kinds.never(mut w.kinds)
+}
+
+// A type or a number, as both stand in brackets.
+pub fn argument(p: program, w: mut world, r: reading, t: tree.type_id) -> kinds.ty_id needs { alloc } {
+    let written = program.tree_of(p, r.part).types[t]
+    match written.kind {
+        t_int(n) => kinds.intern(mut w.kinds, y_int(n)),
+        t_fn(f) => {
+            let made = function(p, mut w, r, written.at, f)
+            closed(mut w, made)
+        },
+        t_path(parts, args) => {
+            var name = ""
+            for i, s in parts {
+                if i > 0 { append(mut name, ".") }
+                append(mut name, names.shown(program.tree_of(p, r.part).names, s))
+            }
+            path(p, mut w, r, name, args, written.at)
+        },
+    }
+}
+
+// What says no `needs` needs nothing.
+fn closed(w: mut world, t: kinds.ty_id) -> kinds.ty_id needs { alloc } {
+    if copy w.kinds.types[t] is y_fn(f) {
+        if f.open {
+            return kinds.intern(mut w.kinds, y_fn(kinds.fn_ty(pointer: f.pointer, mode: f.mode, params: copy f.params, ret: f.ret, failing: copy f.failing, open: false, needed: [])))
+        }
+    }
+    t
+}
+
+// A type in a declaration of a C function. Only there a view may be absent, which C gets as null.
+pub fn given_to_c(p: program, w: mut world, r: reading, t: tree.type_id) -> kinds.ty_id needs { alloc } {
+    let written = program.tree_of(p, r.part).types[t]
+    if written.kind is t_path(parts, args) {
+        if len(parts) == 1 and len(args) == 1 and names.shown(program.tree_of(p, r.part).names, parts[0]) == "option" {
+            if is_view_of_c(p, r.part, args[0]) {
+                let inner = argument(p, mut w, r, args[0])
+                return kinds.named(mut w.kinds, "option", [inner])
+            }
+        }
+    }
+    let read = argument(p, mut w, r, t)
+    of_values(mut w, r, written.at, read)
+}
+
+fn is_view_of_c(p: program, part: i64, t: tree.type_id) -> bool {
+    if program.tree_of(p, part).types[t].kind is t_path(parts, _) {
+        if len(parts) != 1 { return false }
+        let name = names.shown(program.tree_of(p, part).names, parts[0])
+        return name == "cstr" or name == "slice"
+    }
+    false
+}
+
+// A path with what stands in its brackets.
+pub fn path(p: program, w: mut world, r: reading, written: str, args: slice[tree.type_id], at: span) -> kinds.ty_id needs { alloc } {
+    let tree_of = program.tree_of(p, r.part)
+    if written == "dyn" and len(args) == 1 {
+        if tree_of.types[args[0]].kind is t_path(parts, inner) {
+            var of = ""
+            for i, s in parts {
+                if i > 0 { append(mut of, ".") }
+                append(mut of, names.shown(tree_of.names, s))
+            }
+            let inside_at = tree_of.types[args[0]].at
+            for x in tables.derived { if x == of { say(mut w, "E0125", r.part, inside_at) } }
+            var found = copy of
+            if len(inner) == 0 {
+                let looked = world.interface_at(p, mut w, of, r.part, inside_at)
+                if looked is some(full) { found = copy full }
+            } else {
+                unnamed(mut w, of, r.part, inside_at)
+            }
+            let named = kinds.plain(mut w.kinds, found)
+            return kinds.named(mut w.kinds, "dyn", [named])
+        }
+    }
+    if written == "cptr" and len(args) == 1 {
+        let to = argument(p, mut w, r, args[0])
+        return kinds.named(mut w.kinds, "cptr", [to])
+    }
+    var given = vec.with_room[kinds.ty_id](len(args))
+    for a in args { push(mut given, argument(p, mut w, r, a)) }
+    if len(given) == 0 {
+        for g in r.generics { if g.name == written { return kinds.param(mut w.kinds, written) } }
+    }
+    named_type(p, mut w, r, written, move given, args, at)
+}
+
+fn named_type(p: program, w: mut world, r: reading, written: str, given: move vec[kinds.ty_id], args: slice[tree.type_id], at: span) -> kinds.ty_id needs { alloc } {
+    let looked = world.whole(p, w, written, r.part)
+    var name = ""
+    if looked is some(full) { name = copy full }
+    _ = world.private(p, mut w, name, r.part, span(line: at.line, col: at.col, start: at.start, end: at.start + len(written)))
+    var arity = -1
+    with row = lookup(w.builtin, name) { arity = tables.builtins[row].arity } else {
+        with info = lookup(w.types, name) { arity = len(info.generics) } else { }
+    }
+    if arity < 0 {
+        unnamed(mut w, written, r.part, at)
+        return kinds.never(mut w.kinds)
+    }
+    if arity != len(given) {
+        say(mut w, "E0103", r.part, at)
+        return kinds.never(mut w.kinds)
+    }
+    for i, a in given {
+        let size = facts.takes_size(w, name, i)
+        if w.kinds.types[a] is y_never { continue }
+        if facts.is_size(w, a, r.generics) != size {
+            say(mut w, "E0103", r.part, program.tree_of(p, r.part).types[args[i]].at)
+            return kinds.never(mut w.kinds)
+        }
+    }
+    for a in given {
+        if facts.class(w, a) == k_view and name != "items" and name != "slice.two" and name != "map.view" { say(mut w, "E0201", r.part, at) }
+    }
+    if name == "atomic" and len(given) > 0 and not facts.meets(mut w, given[0], "atomic.value", r.generics) { say(mut w, "E0113", r.part, at) }
+    if name == "mutex" and len(given) > 0 and not facts.meets(mut w, given[0], "mutex.value", r.generics) { say(mut w, "E0717", r.part, at) }
+    kinds.named(mut w.kinds, name, move given)
+}
+
+// A function type as it is written. Without `needs` it is open here, see `closed`.
+pub fn function(p: program, w: mut world, r: reading, at: span, f: tree.fn_type) -> kinds.ty_id needs { alloc } {
+    var params = vec.with_room[kinds.moded](len(f.params))
+    for x in f.params {
+        let read = ty(p, mut w, r, x.ty)
+        push(mut params, kinds.moded(mode: x.mode, ty: kinds.passed(mut w.kinds, read, x.mode)))
+    }
+    var ret = kinds.plain(mut w.kinds, "unit")
+    if f.ret is some(given) { ret = ty(p, mut w, r, given) }
+    if facts.class(w, ret) == k_view { say(mut w, "E0201", r.part, at) }
+    var failing = vec.with_room[kinds.ty_id](len(f.failing))
+    for e in f.failing {
+        let named = program.dotted(p, r.part, e)
+        push(mut failing, path_as_type(p, mut w, r, named, e.at))
+    }
+    var needed = vec.new[string]()
+    var open = true
+    if f.needed is some(listed) {
+        open = false
+        for e in listed {
+            let found = effect(p, mut w, r.part, e, false)
+            if found is some(name) { push(mut needed, copy name) }
+        }
+    }
+    kinds.intern(mut w.kinds, y_fn(kinds.fn_ty(pointer: f.pointer, mode: f.mode, params: move params, ret: ret, failing: move failing, open: open, needed: move needed)))
+}
+
+// What a path without brackets says, as a type: an error in `fails`.
+pub fn path_as_type(p: program, w: mut world, r: reading, written: str, at: span) -> kinds.ty_id needs { alloc } {
+    let nothing: vec[tree.type_id] = []
+    let read = path(p, mut w, r, written, nothing, at)
+    of_values(mut w, r, at, read)
+}
+
+// Whether there is an effect with this name. `io` stands for whatever of it there is.
+pub fn has(name: str) -> bool needs { alloc } {
+    for e in tables.effects { if covers(name, e) { return true } }
+    false
+}
+
+// `io.fs` covers `io.fs.read`, and `await f` allows all that `f` does.
+pub fn covers(have: str, need: str) -> bool needs { alloc } {
+    let of = if starts_with(need, "await ") { have } else { waited(have) }
+    starts_with(need, of) and (len(need) == len(of) or need[len(of)] == '.')
+}
+
+// The function or method behind an effect.
+pub fn waited(name: str) -> str from name { if starts_with(name, "await ") { name[6..] } else { name } }
+
+// An effect, or the name of something whose effects are meant, which is `given`.
+pub fn effect(p: program, w: mut world, part: i64, e: tree.effect, given: bool) -> option[string] needs { alloc } {
+    let name = program.dotted(p, part, e.path)
+    if given { return some(if e.wait { "await {name}" } else { move name }) }
+    if e.wait {
+        say(mut w, "E0501", part, e.path.at)
+        return none
+    }
+    if has(name) { return some(move name) }
+    say(mut w, "E0501", part, e.path.at)
+    none
+}
