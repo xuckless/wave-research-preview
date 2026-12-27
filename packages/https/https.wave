@@ -102,6 +102,43 @@ pub fn serve[s: isolate.value](
     } catch e { fail move e }
 }
 
+// `http.serve_asking` for a client that speaks TLS.
+pub fn serve_asking[s: isolate.value, q: isolate.value, a: isolate.value](
+    l: move net.listener, most: http.server_limits, chain: slice[u8], key: slice[u8], settings: s,
+    answer: fnptr(http.message, s, fn(q) -> a needs { suspend, alloc }) -> http.reply needs { suspend, io, par, alloc },
+    outside: fn(q) -> a needs { suspend, io, par, lock, alloc },
+) fails net_err | tls.setup_err needs { suspend, await answer, await outside, par, io.net.listen, io.clock, io.proc, io.rand, alloc }
+    requires most.sessions > 0 and most.cores > 0
+{
+    match catch checked(chain, key) {
+        ok(_) => { },
+        err(e) => {
+            await net.close(move l)
+            fail e
+        },
+    }
+    let http.front(door, house) = http.new_house(most)
+    await nursery both {
+        spawn(both, fn[move l, move door] { try await http.keep_door(move l, move door, house) })
+        await par for nth in 0..most.cores {
+            var id = try tls.new_identity(chain, key, protocols)
+            defer tls.close_identity(move id)
+            await http.core(house, nth, most, fn(c: move net.conn) {
+                match catch tls.server(id) {
+                    ok(made) => {
+                        var t = move made
+                        defer tls.close_session(move t)
+                        var open = http.linked(move c)
+                        defer await http.unlink(move open)
+                        _ = await http.converse_asking(mut open, most, settings, answer, fn[mut t](op: move http.wire_op) { through(mut t, move op) }, outside)
+                    },
+                    err(_) => await net.close(move c),
+                }
+            })
+        }
+    } catch e { fail move e }
+}
+
 // `websocket.serve` with TLS in between: `wss`.
 pub fn serve_sockets[s: isolate.value](
     l: move net.listener, most: http.server_limits, chain: slice[u8], key: slice[u8], sockets: websocket.limits, settings: s,

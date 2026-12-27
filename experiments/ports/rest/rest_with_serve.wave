@@ -1,0 +1,575 @@
+// A port of chi's REST example (github.com/go-chi/chi, _examples/rest/main.go). MIT, see LICENSE.chi. The same as `rest.wave`,
+// with `http.serve_asking` in the place of a server of its own.
+//
+//     rest [ADDRESS]        ADDRESS is host:port, 127.0.0.1:3333 if it is left out
+import clock
+import dates
+import http
+import isolate
+import json
+import net
+import rand
+import term
+import text
+
+const MOST_CONNECTIONS: i64 = 64
+
+// ---- the data ----
+
+type article = struct { id: string, user_id: i64, title: string, slug: string }
+
+type shelf = struct { articles: vec[article] }
+
+fn user_name(id: i64) -> option[string] needs { alloc } {
+    match id {
+        100 => some("Peter"),
+        200 => some("Julia"),
+        _ => none,
+    }
+}
+
+fn new_article(id: str, user_id: i64, title: str, slug: str) -> article needs { alloc } {
+    article(id: "{id}", user_id: user_id, title: "{title}", slug: "{slug}")
+}
+
+fn fixtures() -> shelf needs { alloc } {
+    shelf(articles: [
+        new_article("1", 100, "Hi", "hi"),
+        new_article("2", 200, "sup", "sup"),
+        new_article("3", 300, "alo", "alo"),
+        new_article("4", 400, "bonjour", "bonjour"),
+        new_article("5", 500, "whats up", "whats-up"),
+    ])
+}
+
+// Where the article is in the list.
+fn find_id(s: shelf, id: str) -> option[i64] {
+    for i in 0..len(s.articles) { if s.articles[i].id == id { return some(i) } }
+    none
+}
+
+fn find_slug(s: shelf, slug: str) -> option[i64] {
+    for i in 0..len(s.articles) { if s.articles[i].slug == slug { return some(i) } }
+    none
+}
+
+// ---- JSON out ----
+
+fn member(name: str, value: move json) -> json.member needs { alloc } {
+    json.member(name: "{name}", value: move value)
+}
+
+fn str_value(s: str) -> json needs { alloc } { text("{s}") }
+
+// The article as a response shows it: with its author, where one is known, and `elapsed`.
+fn article_value(a: article) -> json needs { alloc } {
+    var members: vec[json.member] = [
+        member("id", str_value(a.id)),
+        member("user_id", json.from_i64(a.user_id)),
+        member("title", str_value(a.title)),
+        member("slug", str_value(a.slug)),
+    ]
+    match user_name(a.user_id) {
+        some(name) => {
+            push(mut members, member("user", object([
+                member("id", json.from_i64(a.user_id)),
+                member("name", str_value(name)),
+                member("role", str_value("collaborator")),
+            ])))
+        },
+        none => { },
+    }
+    push(mut members, member("elapsed", json.from_i64(10)))
+    object(move members)
+}
+
+// Go's encoder writes these three as escapes, so that JSON can stand in a page. In JSON they are only ever inside texts.
+fn encoded(v: json) -> string needs { alloc } {
+    let plain = json.written_value(v, compact) catch _ { "null" }
+    let a = replace_all(plain, "&", r#"\u0026"#)
+    let b = replace_all(a, "<", r#"\u003c"#)
+    let c = replace_all(b, ">", r#"\u003e"#)
+    "{c}\n"
+}
+
+// ---- replies ----
+
+fn reply_of(status: i64, content_type: str, body: str) -> http.reply needs { alloc } {
+    http.reply(status: status, fields: [http.field(name: "Content-Type", value: "{content_type}")], body: copy bytes(body))
+}
+
+fn json_reply(status: i64, v: move json) -> http.reply needs { alloc } {
+    reply_of(status, "application/json", encoded(v))
+}
+
+fn plain_reply(status: i64, body: str) -> http.reply needs { alloc } {
+    reply_of(status, "text/plain; charset=utf-8", body)
+}
+
+// What Go's `http.Error` writes.
+fn error_text(status: i64, body: str) -> http.reply needs { alloc } {
+    var r = plain_reply(status, "{body}\n")
+    push(mut r.fields, http.field(name: "X-Content-Type-Options", value: "nosniff"))
+    r
+}
+
+fn no_page() -> http.reply needs { alloc } { error_text(404, "404 page not found") }
+
+fn not_allowed(allow: str) -> http.reply needs { alloc } {
+    http.reply(status: 405, fields: [http.field(name: "Allow", value: "{allow}")], body: [])
+}
+
+fn not_found() -> http.reply needs { alloc } {
+    json_reply(404, object([member("status", str_value("Resource not found."))]))
+}
+
+fn invalid_request(why: str) -> http.reply needs { alloc } {
+    json_reply(400, object([member("status", str_value("Invalid request.")), member("error", str_value(why))]))
+}
+
+fn article_reply(status: i64, a: article) -> http.reply needs { alloc } { json_reply(status, article_value(a)) }
+
+fn list_reply(s: shelf) -> http.reply needs { alloc } {
+    var items = vec.new[json]()
+    for a in s.articles { push(mut items, article_value(a)) }
+    json_reply(200, list(move items))
+}
+
+// ---- JSON in ----
+
+// The fields of an article that a request has. `has_one` is whether it had one at all.
+type change = struct { has_one: bool, user_id: option[i64], title: option[string], slug: option[string] }
+
+type refused = enum { because(string) }
+
+fn kind_name(k: json.kind) -> string needs { alloc } {
+    match k {
+        null => "null",
+        truth => "bool",
+        number => "number",
+        text => "string",
+        list => "array",
+        object => "object",
+    }
+}
+
+fn wrong_type(d: json.doc, p: json.place, field: str, wanted: str) -> refused needs { alloc } {
+    because("json: cannot unmarshal {kind_name(json.kind_of(d, p))} into Go struct field ArticleRequest.{field} of type {wanted}")
+}
+
+// A text, or nothing for `null`, which leaves what was there.
+fn text_field(d: json.doc, p: json.place, field: str) -> option[string] fails refused needs { alloc } {
+    match json.kind_of(d, p) {
+        null => none,
+        text => {
+            let s = json.text_in(d, p, "") catch _ { fail wrong_type(d, p, field, "string") }
+            some("{s}")
+        },
+        truth | number | list | object => fail wrong_type(d, p, field, "string"),
+    }
+}
+
+fn number_field(d: json.doc, p: json.place, field: str) -> option[i64] fails refused needs { alloc } {
+    match json.kind_of(d, p) {
+        null => none,
+        number => some(json.i64_in(d, p, "") catch _ { fail wrong_type(d, p, field, "int64") }),
+        truth | text | list | object => fail wrong_type(d, p, field, "int64"),
+    }
+}
+
+// `user` is read and then not used, but what is wrong in it is refused as in the original.
+fn check_user(d: json.doc, p: json.place) fails refused needs { alloc } {
+    match json.kind_of(d, p) {
+        null => { },
+        object => {
+            for m in json.members(d, p) {
+                let name = json.text_in(d, m.name, "") catch _ { "" }
+                if text.same_letters(name, "id") {
+                    _ = try number_field(d, m.value, "user.id")
+                } else if text.same_letters(name, "name") {
+                    _ = try text_field(d, m.value, "user.name")
+                } else if text.same_letters(name, "role") {
+                    _ = try text_field(d, m.value, "user.role")
+                }
+            }
+        },
+        truth | number | text | list => fail wrong_type(d, p, "user", "main.UserPayload"),
+    }
+}
+
+// The first value of the body, as Go's decoder reads it: what follows is not looked at, and of two equal names the last one
+// counts. Names match in letters of any size, and unknown ones are passed over.
+fn read_change(body: move string) -> change fails refused needs { alloc } {
+    if len(trim(body)) == 0 { fail because("EOF") }
+    var r = json.reader_of(move body)
+    r.doubled = last_kept
+    r.several = true
+    let found = json.next_value(mut r) catch e { fail because(json_words(e)) }
+    let d = match move found {
+        some(d) => d,
+        none => fail because("unexpected EOF"),
+    }
+    let top = json.top(d)
+    var c = change(has_one: false, user_id: none, title: none, slug: none)
+    match json.kind_of(d, top) {
+        null => { },
+        object => {
+            for m in json.members(d, top) {
+                let name = json.text_in(d, m.name, "") catch _ { "" }
+                if text.same_letters(name, "title") {
+                    c.has_one = true
+                    c.title = try text_field(d, m.value, "title")
+                } else if text.same_letters(name, "slug") {
+                    c.has_one = true
+                    c.slug = try text_field(d, m.value, "slug")
+                } else if text.same_letters(name, "user_id") {
+                    c.has_one = true
+                    c.user_id = try number_field(d, m.value, "user_id")
+                } else if text.same_letters(name, "id") {
+                    // The `id` of a request is taken and thrown away.
+                    _ = try text_field(d, m.value, "id")
+                } else if text.same_letters(name, "user") {
+                    try check_user(d, m.value)
+                }
+            }
+        },
+        truth | number | text | list => fail because("json: cannot unmarshal {kind_name(json.kind_of(d, top))} into Go value of type main.ArticleRequest"),
+    }
+    c
+}
+
+fn json_words(e: json_err) -> string needs { alloc } {
+    match e {
+        misread(at, what) => "{what} at line {at.line}, column {at.column}",
+        misshapen(way, what) => "{what} at {way}",
+        too_deep(n) => "nested deeper than {n}",
+    }
+}
+
+fn apply(a: mut article, c: move change) needs { alloc } {
+    let change(has_one, user_id, title, slug) = move c
+    match user_id { some(n) => { a.user_id = n }, none => { } }
+    match move title { some(t) => { a.title = move t }, none => { } }
+    match move slug { some(t) => { a.slug = move t }, none => { } }
+    // Go lowers all letters. The library has this for `a` to `z` only.
+    a.title = ascii_lower(a.title)
+}
+
+// ---- the routes ----
+
+fn create(s: mut shelf, body: move string, new_id: i64) -> http.reply needs { alloc } {
+    let c = read_change(move body) catch why { return refusal(why) }
+    if not c.has_one { return invalid_request("missing required Article fields.") }
+    var a = new_article("{new_id}", 0, "", "")
+    apply(mut a, move c)
+    let r = article_reply(201, a)
+    push(mut s.articles, move a)
+    r
+}
+
+fn refusal(why: refused) -> http.reply needs { alloc } {
+    match why { because(words) => invalid_request(words) }
+}
+
+// What is done with the article at `i`.
+fn on_article(s: mut shelf, i: i64, method: str, body: move string) -> http.reply needs { alloc } {
+    match method {
+        "GET" => article_reply(200, s.articles[i]),
+        "PUT" => {
+            let c = read_change(move body) catch why { return refusal(why) }
+            apply(mut s.articles[i], move c)
+            article_reply(200, s.articles[i])
+        },
+        "DELETE" => {
+            let gone = remove_at(mut s.articles, i)
+            article_reply(200, gone)
+        },
+        _ => not_allowed("GET, PUT, DELETE"),
+    }
+}
+
+// Whether `[a-z-]+` matches all of it.
+fn is_slug(s: str) -> bool {
+    if len(s) == 0 { return false }
+    for b in bytes(s) { if not (b == '-' or ('a' <= b and b <= 'z')) { return false } }
+    true
+}
+
+// What stands behind `/articles/`.
+fn one_article(s: mut shelf, method: str, rest: str, body: move string) -> http.reply needs { alloc } {
+    let slash = find(rest, "/")
+    let name = match slash {
+        some(i) => rest[0..i],
+        none => rest,
+    }
+    let deeper = match slash {
+        some(i) => i + 1 < len(rest),
+        none => false,
+    }
+    if len(name) == 0 { return no_page() }
+    // Two routes of their own, for `GET` alone and without a slash behind them. Other methods go on to the ID.
+    if method == "GET" and not is_some(slash) {
+        if name == "search" { return list_reply(s) }
+        if is_slug(name) {
+            return match find_slug(s, name) {
+                some(i) => article_reply(200, s.articles[i]),
+                none => not_found(),
+            }
+        }
+    }
+    // The article is looked up before anything else is asked about the request.
+    match find_id(s, name) {
+        none => not_found(),
+        some(i) => if deeper { no_page() } else { on_article(mut s, i, method, move body) },
+    }
+}
+
+// The path without the extension of its last part, so that `/articles/1.json` is `/articles/1`.
+fn without_format(path: str) -> str from path {
+    let slash = match text.find_last(path, "/") {
+        some(i) => i,
+        none => 0,
+    }
+    match text.find_last(path[slash..len(path)], ".") {
+        some(i) => if i > 0 { path[0..slash + i] } else { path },
+        none => path,
+    }
+}
+
+fn is_under(path: str, root: str) -> bool {
+    starts_with(path, root) and (len(path) == len(root) or bytes(path)[len(root)] == '/')
+}
+
+// All that the service answers, but for `/panic`. It waits for nothing, so it runs while the store is locked.
+fn route(s: mut shelf, method: str, full_path: str, body: move string, new_id: i64) -> http.reply needs { alloc } {
+    let path = without_format(full_path)
+    // Nobody is ever marked as an administrator, so all that is under `/admin` is forbidden, as in the original.
+    if is_under(path, "/admin") { return error_text(403, "Forbidden") }
+    if path == "/articles" or path == "/articles/" {
+        return match method {
+            "GET" => list_reply(s),
+            "POST" => create(mut s, move body, new_id),
+            _ => not_allowed("GET, POST"),
+        }
+    }
+    if starts_with(path, "/articles/") { return one_article(mut s, method, path[10..len(path)], move body) }
+    let fixed = match path {
+        "/" => "root.",
+        "/ping" => "pong",
+        _ => return no_page(),
+    }
+    if method != "GET" { return not_allowed("GET") }
+    plain_reply(200, fixed)
+}
+
+// ---- the server ----
+
+fn boom() -> i64 needs { alloc } {
+    let empty: vec[i64] = [0]
+    var i = 0
+    while i < 2 { i += 1 }
+    empty[i]
+}
+
+// What `middleware.Recoverer` does for a panic: the trap stays in an isolate, and the client hears 500.
+fn panic_route() -> http.reply needs { alloc, io.clock } {
+    let n = isolate.run(mb(1), ms(500), boom) catch _ { return plain_reply(500, "") }
+    plain_reply(200, "{n}")
+}
+
+// What `answer` asks of who has the store: the whole of a request, and the ID that a new article would get.
+type request = struct { method: string, path: string, body: string, new_id: i64 }
+
+fn answer(m: http.message, _none: i64, ask: fn(request) -> http.reply needs { suspend, alloc }) -> http.reply
+    needs { suspend, io.rand, io.clock, io.term, alloc }
+{
+    let began = clock.now()
+    let method = http.method(m.head)
+    var reply = if method == "GET" and without_format(http.path(m.head)) == "/panic" {
+        panic_route()
+    } else {
+        // What is no UTF-8 is no JSON either, and ends as an empty body would.
+        let body = unwrap_or(string.from_bytes(copy m.body), "")
+        // As in the original, an ID is 10 to 109 and may be one that there is already.
+        await ask(request(method: "{method}", path: "{http.path(m.head)}", body: move body, new_id: rand.secret_range(10, 110)))
+    }
+    // As Go's server does. A clock beyond the year 9999 writes none.
+    match catch dates.http_date(clock.wall()) {
+        ok(now) => { push(mut reply.fields, http.field(name: "Date", value: move now)) },
+        err(_) => { },
+    }
+    term.print("\"{method} {http.target(m.head)}\" - {reply.status} {len(reply.body)}B in {(clock.now() - began) / 1000}us")
+    reply
+}
+
+// Serves until the program is asked to end, at most `most` connections at a time: the next one waits.
+fn serve(l: move net.listener, db: mutex[shelf], most: i64) fails net_err
+    needs { suspend, par, lock, io.net.listen, io.rand, io.clock, io.proc, io.term, alloc }
+{
+    var limits = http.server_defaults()
+    limits.sessions = most
+    try await http.serve_asking(move l, limits, 0, answer, fn(q: request) {
+        var reply = no_page()
+        with mut s = lock(db) { reply = route(mut s, q.method, q.path, copy q.body, q.new_id) }
+        reply
+    })
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, par, lock, io.net.listen, io.rand, io.clock, io.proc, io.term, alloc } {
+    if len(args) > 2 {
+        term.print_error("usage: {args[0]} [ADDRESS]")
+        return 2
+    }
+    var address = "127.0.0.1:3333"
+    if len(args) == 2 { address = copy args[1] }
+    var l = await net.listen(address) catch why {
+        term.print_error("cannot listen on {address}: {why}")
+        return 1
+    }
+    term.print("listening on port {net.port(l)}")
+    let db = mutex.new(fixtures())
+    await serve(move l, db, MOST_CONNECTIONS) catch why {
+        term.print_error("serve: {why}")
+        return 1
+    }
+    0
+}
+
+// ---- tests ----
+
+fn said(r: http.reply) -> string needs { alloc } {
+    // Without the line end, which raw texts cannot write.
+    "{r.status} {trim(unwrap_or(string.from_bytes(r.body), "?"))}"
+}
+
+fn ask(s: mut shelf, method: str, path: str, body: str) -> string needs { alloc } {
+    said(route(mut s, method, path, "{body}", 97))
+}
+
+test "the fixed pages" {
+    var s = fixtures()
+    assert ask(mut s, "GET", "/", "") == "200 root."
+    assert ask(mut s, "GET", "/ping", "") == "200 pong"
+    assert ask(mut s, "GET", "/ping.txt", "") == "200 pong"
+    assert ask(mut s, "GET", "/nothing", "") == "404 404 page not found"
+    assert ask(mut s, "GET", "/ping/", "") == "404 404 page not found"
+    assert ask(mut s, "POST", "/ping", "") == "405 "
+}
+
+test "one article, by ID and by slug" {
+    var s = fixtures()
+    let first = r#"200 {"id":"1","user_id":100,"title":"Hi","slug":"hi","user":{"id":100,"name":"Peter","role":"collaborator"},"elapsed":10}"#
+    assert ask(mut s, "GET", "/articles/1", "") == first
+    assert ask(mut s, "GET", "/articles/1/", "") == first
+    assert ask(mut s, "GET", "/articles/1.json", "") == first
+    assert ask(mut s, "GET", "/articles/hi", "") == first
+    // An author that nobody knows is left out.
+    assert ask(mut s, "GET", "/articles/whats-up", "") == r#"200 {"id":"5","user_id":500,"title":"whats up","slug":"whats-up","elapsed":10}"#
+    let gone = r#"404 {"status":"Resource not found."}"#
+    assert ask(mut s, "GET", "/articles/99", "") == gone
+    assert ask(mut s, "GET", "/articles/no-such", "") == gone
+    // A slug is read by `GET` alone, and not with a slash behind it.
+    assert ask(mut s, "GET", "/articles/hi/", "") == gone
+    assert ask(mut s, "DELETE", "/articles/hi", "") == gone
+    assert ask(mut s, "GET", "/articles/1/more", "") == "404 404 page not found"
+    assert ask(mut s, "POST", "/articles/1", "") == "405 "
+    assert ask(mut s, "POST", "/articles/99", "") == gone
+}
+
+test "the list and the search" {
+    var s = fixtures()
+    let whole = ask(mut s, "GET", "/articles", "")
+    assert starts_with(whole, r#"200 [{"id":"1","#) and contains(whole, r#"{"id":"5","#)
+    assert ask(mut s, "GET", "/articles/", "") == whole
+    assert ask(mut s, "GET", "/articles/search", "") == whole
+    assert ask(mut s, "PUT", "/articles", "") == "405 "
+}
+
+test "create, change and delete" {
+    var s = fixtures()
+    assert ask(mut s, "POST", "/articles", r#"{"id":"will-be-omitted","title":"AwesomeNess"} trailing"#) == r#"201 {"id":"97","user_id":0,"title":"awesomeness","slug":"","elapsed":10}"#
+    assert ask(mut s, "PUT", "/articles/97", r#"{"TITLE":"x","title":"<B>&","user_id":200}"#) == r#"200 {"id":"97","user_id":200,"title":"\u003cb\u003e\u0026","slug":"","user":{"id":200,"name":"Julia","role":"collaborator"},"elapsed":10}"#
+    assert starts_with(ask(mut s, "DELETE", "/articles/97", ""), "200 ")
+    assert len(s.articles) == 5
+    assert starts_with(ask(mut s, "GET", "/articles/97", ""), "404 ")
+}
+
+test "what is refused" {
+    var s = fixtures()
+    let missing = r#"400 {"status":"Invalid request.","error":"missing required Article fields."}"#
+    assert ask(mut s, "POST", "/articles", r#"{}"#) == missing
+    assert ask(mut s, "POST", "/articles", r#"{"id":"3"}"#) == missing
+    assert ask(mut s, "POST", "/articles", "null") == missing
+    assert ask(mut s, "POST", "/articles", "") == r#"400 {"status":"Invalid request.","error":"EOF"}"#
+    assert contains(ask(mut s, "POST", "/articles", r#"{"title":5}"#), "cannot unmarshal number into Go struct field ArticleRequest.title of type string")
+    assert contains(ask(mut s, "POST", "/articles", r#"{"user_id":1.5,"title":"a"}"#), "of type int64")
+    assert contains(ask(mut s, "POST", "/articles", r#"{"user":3,"title":"a"}"#), "of type main.UserPayload")
+    assert contains(ask(mut s, "POST", "/articles", "[1]"), "cannot unmarshal array")
+    assert starts_with(ask(mut s, "PUT", "/articles/1", r#"{"title":"#), "400 ")
+    assert len(s.articles) == 5 and s.articles[0].title == "Hi"
+}
+
+test "admin is forbidden" {
+    var s = fixtures()
+    for path in ["/admin", "/admin/", "/admin/accounts", "/admin/users/7", "/admin/nothing"] {
+        assert ask(mut s, "GET", path, "") == "403 Forbidden"
+    }
+    assert ask(mut s, "GET", "/administrator", "") == "404 404 page not found"
+}
+
+// What a client hears for `sent`, with the server and the client on the network that a test has.
+fn talk(sent: str, got: mut string) fails net_err | timed_out needs { suspend, par, lock, io, alloc } {
+    var l = try await net.listen("127.0.0.1:0")
+    let address = "127.0.0.1:{net.port(l)}"
+    let db = mutex.new(fixtures())
+    try await nursery n within sec(5) {
+        spawn(n, fn[move l] { try await serve(move l, db, MOST_CONNECTIONS) })
+        var c = try await net.connect(address)
+        defer await net.close(move c)
+        try await net.write(mut c, bytes(sent))
+        try await net.finish(mut c)
+        got = try await net.read_all(mut c, 100_000)
+    }
+}
+
+test "over the wire" {
+    var got = ""
+    // The server never ends by itself, so the time of the nursery ends it.
+    await talk("GET /ping HTTP/1.1\r\nHost: x\r\n\r\nGET /panic HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", mut got) catch _ { }
+    assert starts_with(got, "HTTP/1.1 200 OK\r\n")
+    assert contains(got, "pong")
+    assert contains(got, "HTTP/1.1 500 Internal Server Error\r\n")
+}
+
+// Takes a connection and says nothing on it for two seconds.
+fn hold(address: str) fails net_err needs { suspend, io, alloc } {
+    var c = try await net.connect(address)
+    defer await net.close(move c)
+    await clock.sleep(sec(2))
+}
+
+// With room for one, a second connection is answered only when the first has gone.
+fn one_at_a_time(early: mut string, late: mut string) fails net_err | timed_out needs { suspend, par, lock, io, alloc } {
+    var l = try await net.listen("127.0.0.1:0")
+    let address = "127.0.0.1:{net.port(l)}"
+    let db = mutex.new(fixtures())
+    try await nursery n within sec(30) {
+        spawn(n, fn[move l] { try await serve(move l, db, 1) })
+        spawn(n, fn[] { try await hold(address) })
+        // A new task runs when this one waits, so the other connection would else be made first.
+        await clock.sleep(ms(10))
+        var other = try await net.connect(address)
+        defer await net.close(move other)
+        try await net.write(mut other, bytes("GET /ping HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"))
+        await nursery t within sec(1) { early = try await net.read_all(mut other, 1_000) } catch _ { }
+        late = try await net.read_all(mut other, 1_000)
+    }
+}
+
+test "the limit of connections" {
+    var early = ""
+    var late = ""
+    await one_at_a_time(mut early, mut late) catch _ { }
+    assert early == ""
+    assert contains(late, "pong")
+}

@@ -1041,6 +1041,29 @@ pub fn serve[s: isolate.value](
     } catch e { fail move e }
 }
 
+// `serve`, where `answer` can ask outside: it is given a function, and each call of that one runs `outside` on the side of the
+// caller and gives a copy of its answer. What changes between requests stays out there, in what `outside` has captured, behind a
+// `mutex` where there are several cores or more than one block of it. See `isolate.outside` for what holds while it runs.
+pub fn serve_asking[s: isolate.value, q: isolate.value, a: isolate.value](
+    l: move net.listener, most: server_limits, settings: s,
+    answer: fnptr(message, s, fn(q) -> a needs { suspend, alloc }) -> reply needs { suspend, io, par, alloc },
+    outside: fn(q) -> a needs { suspend, io, par, lock, alloc },
+) fails net_err needs { suspend, await answer, await outside, par, io.net.listen, io.clock, io.proc, alloc }
+    requires most.sessions > 0 and most.cores > 0
+{
+    let front(door, house) = new_house(most)
+    await nursery both {
+        spawn(both, fn[move l, move door] { try await keep_door(move l, move door, house) })
+        await par for nth in 0..most.cores {
+            await core(house, nth, most, fn(c: move net.conn) {
+                var open = linked(move c)
+                defer await unlink(move open)
+                _ = await converse_asking(mut open, most, settings, answer, plain, outside)
+            })
+        }
+    } catch e { fail move e }
+}
+
 // The parts of `serve`, for one that does something else with a connection, as `https` and `websocket` do. A `par for` cannot
 // be given what gets to C, so its few lines around these stand there once more.
 
@@ -1181,20 +1204,45 @@ pub fn converse[s: isolate.value](
     changes l, wire
 {
     var t = serving(quiet: most.head, wait: none, since: clock.now(), owed: whole_answer)
-    match catch await isolate.run(most.memory, most.work, session, isolate.outside(fn[mut l, mut wire, mut t](w: word) {
+    let rest = await isolate.run(most.memory, most.work, session, isolate.outside(fn[mut l, mut wire, mut t](w: word) {
         await turn(mut l, mut wire, mut t, most, w)
-    }), most.message, settings, answer) {
-        ok(rest) => match move rest { some(behind) => { return some(move behind) }, none => { } },
-        // The isolate is gone, with what it had. The connection is not.
-        err(_) => match t.owed {
-            whole_answer => await refuse(mut l, mut wire, most, 500, for_refused()),
-            bare_answer => await refuse(mut l, mut wire, most, 500, asked(shows_body: false, minor: 1, stays: false, upgrades: false)),
-            // A part may be on its way, and nothing more may follow it.
-            nothing_more => { l.state = done },
-        },
+    }), most.message, settings, answer) catch _ {
+        await cut_off(mut l, mut wire, most, t.owed)
+        none
     }
-    await farewell(mut l, mut wire, most.goodbye)
-    none
+    if not is_some(rest) { await farewell(mut l, mut wire, most.goodbye) }
+    move rest
+}
+
+// `converse` for `serve_asking`.
+pub fn converse_asking[s: isolate.value, q: isolate.value, a: isolate.value](
+    l: mut link, most: server_limits, settings: s,
+    answer: fnptr(message, s, fn(q) -> a needs { suspend, alloc }) -> reply needs { suspend, io, par, alloc },
+    wire: mut fn(move wire_op) -> passed, outside: fn(q) -> a needs { suspend, io, par, lock, alloc },
+) -> option[vec[u8]] needs { suspend, await answer, await outside, wire, io.clock, alloc }
+    changes l, wire
+{
+    var t = serving(quiet: most.head, wait: none, since: clock.now(), owed: whole_answer)
+    let rest = await isolate.run(most.memory, most.work, asking_session, isolate.outside(fn[mut l, mut wire, mut t](w: word) {
+        await turn(mut l, mut wire, mut t, most, w)
+    }), isolate.outside(fn(w: q) { await outside(w) }), most.message, settings, answer) catch _ {
+        await cut_off(mut l, mut wire, most, t.owed)
+        none
+    }
+    if not is_some(rest) { await farewell(mut l, mut wire, most.goodbye) }
+    move rest
+}
+
+// The isolate is gone, with what it had. The connection is not.
+fn cut_off(l: mut link, wire: mut fn(move wire_op) -> passed, most: server_limits, owed: owed) needs { suspend, wire, io.clock, alloc }
+    changes l, wire
+{
+    match owed {
+        whole_answer => await refuse(mut l, mut wire, most, 500, for_refused()),
+        bare_answer => await refuse(mut l, mut wire, most, 500, asked(shows_body: false, minor: 1, stays: false, upgrades: false)),
+        // A part may be on its way, and nothing more may follow it.
+        nothing_more => { l.state = done },
+    }
 }
 
 // The work of one session: it reads the requests and answers each. What it writes goes along with what it asks for next. Where
@@ -1206,49 +1254,95 @@ fn session[s: isolate.value](
     var r = new_reader(requests, most)
     var out: vec[u8] = []
     while true {
-        let m = match catch await read_request(mut ask, mut r, mut out) {
-            ok(m) => move m,
-            err(rejected(status)) => {
-                _ = await ask(word(out: move out, then: refused(status)))
-                return none
-            },
-            err(gone) => { return none },
-        }
-        let a = asked_in_head(m.head, stays(r))
-        if not a.shows_body {
-            if not is_some(await ask(word(out: [], then: headless))) { return none }
-        }
-        let made = await box answer(m, settings)
-        let switches = made.status == 101 and a.upgrades
-        // A long body is handed over as it is, behind its head, so no second copy of it is made.
-        let long = len(made.body) > part_size and a.shows_body and made.status >= 200 and made.status != 204 and made.status != 304
-        match catch written_reply(made, a, long) {
-            ok(written) => { out = move written },
-            // A reply that cannot be written is a mistake of `answer`.
-            err(_) => {
-                _ = await ask(word(out: [], then: refused(500)))
-                return none
-            },
-        }
-        if long {
-            if not is_some(await ask(word(out: move out, then: piece))) { return none }
-            let reply(_, _, body) = move made
-            out = move body
-        }
-        if switches {
-            if not is_some(await ask(word(out: move out, then: last))) { return none }
-            return some(copy rest(r))
-        }
-        // It said that this was its last request, so nothing unread can be left.
-        if not stays(r) {
-            _ = await ask(word(out: move out, then: last))
-            return none
-        }
-        // The next request is here already. The answer to this one does not wait for the reading of that.
-        if not is_idle(r) {
-            if not is_some(await ask(word(out: replace(mut out, []), then: answered))) { return none }
+        let got = match await begun(mut ask, mut r, mut out) { some(got) => move got, none => { break } }
+        let made = await box answer(got.message, settings)
+        match await replied(mut ask, mut r, mut out, move made, got.asked) {
+            goes_on => { },
+            closes => { break },
+            switches(behind) => { return some(move behind) },
         }
     }
+    none
+}
+
+// `session` for `serve_asking`.
+fn asking_session[s: isolate.value, q: isolate.value, a: isolate.value](
+    ask: mut fn(word) -> option[vec[u8]] needs { suspend, alloc }, outside: fn(q) -> a needs { suspend, alloc }, most: limits, settings: s,
+    answer: fnptr(message, s, fn(q) -> a needs { suspend, alloc }) -> reply needs { suspend, io, par, alloc },
+) -> option[vec[u8]] needs { suspend, await answer, await outside, alloc } {
+    var r = new_reader(requests, most)
+    var out: vec[u8] = []
+    while true {
+        let got = match await begun(mut ask, mut r, mut out) { some(got) => move got, none => { break } }
+        let made = await box answer(got.message, settings, outside)
+        match await replied(mut ask, mut r, mut out, move made, got.asked) {
+            goes_on => { },
+            closes => { break },
+            switches(behind) => { return some(move behind) },
+        }
+    }
+    none
+}
+
+// A request that is to be answered, and what its reply has to know of it.
+type due = struct { message: message, asked: asked }
+
+// The next request, or none where the session is over.
+fn begun(ask: mut fn(word) -> option[vec[u8]] needs { suspend, alloc }, r: mut reader, out: mut vec[u8]) -> option[due]
+    needs { suspend, alloc }
+{
+    let m = match catch await read_request(mut ask, mut r, mut out) {
+        ok(m) => move m,
+        err(rejected(status)) => {
+            _ = await ask(word(out: replace(mut out, []), then: refused(status)))
+            return none
+        },
+        err(gone) => { return none },
+    }
+    let a = asked_in_head(m.head, stays(r))
+    if not a.shows_body {
+        if not is_some(await ask(word(out: [], then: headless))) { return none }
+    }
+    some(due(message: move m, asked: a))
+}
+
+// What follows a reply: the next request, the end of the session, or another protocol, with what came behind the request.
+type follows = enum { goes_on, closes, switches(vec[u8]) }
+
+// Writes `made`, or leaves it in `out` to go with the next question.
+fn replied(ask: mut fn(word) -> option[vec[u8]] needs { suspend, alloc }, r: mut reader, out: mut vec[u8], made: move reply, a: asked) -> follows
+    needs { suspend, alloc }
+{
+    let switching = made.status == 101 and a.upgrades
+    // A long body is handed over as it is, behind its head, so no second copy of it is made.
+    let long = len(made.body) > part_size and a.shows_body and made.status >= 200 and made.status != 204 and made.status != 304
+    match catch written_reply(made, a, long) {
+        ok(written) => { out = move written },
+        // A reply that cannot be written is a mistake of `answer`.
+        err(_) => {
+            _ = await ask(word(out: [], then: refused(500)))
+            return closes
+        },
+    }
+    if long {
+        if not is_some(await ask(word(out: replace(mut out, []), then: piece))) { return closes }
+        let reply(_, _, body) = move made
+        out = move body
+    }
+    if switching {
+        if not is_some(await ask(word(out: replace(mut out, []), then: last))) { return closes }
+        return switches(copy rest(r))
+    }
+    // It said that this was its last request, so nothing unread can be left.
+    if not stays(r) {
+        _ = await ask(word(out: replace(mut out, []), then: last))
+        return closes
+    }
+    // The next request is here already. The answer to this one does not wait for the reading of that.
+    if not is_idle(r) {
+        if not is_some(await ask(word(out: replace(mut out, []), then: answered))) { return closes }
+    }
+    goes_on
 }
 
 // The next request. What is in `out` goes with the first question, if one is needed.

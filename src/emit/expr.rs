@@ -1281,7 +1281,7 @@ impl<'a> Emit<'a> {
             Some(name) => {
                 let room = self.room("lent", &format!("{name}_room"));
                 self.part_of_home(name);
-                self.line(format!("{room}.box.place = FREE;"));
+                self.line(format!("wave_box_lend(&{room}.box, t);"));
                 format!(", &{room}.box")
             }
         };

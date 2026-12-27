@@ -1262,6 +1262,11 @@ typedef struct { step (*run)(task *, void *); size_t size; } wave_code;
 struct wave_box {
   const wave_code *code;
   wave_box *up;
+#ifdef WAVE_ACROSS
+  /// The thread whose task made the closure. Only its tasks take the room: the items of an `await par for` may call one
+  /// closure on several threads at once.
+  wave_tasks *owner;
+#endif
   /// Whoever makes a closure lends room for one call of it. HEAP: that one was taken.
   enum { HEAP, FREE, TAKEN } place;
   /// Whether a signature told whoever made this call that its frame may come from the heap.
@@ -1271,14 +1276,28 @@ struct wave_box {
 /// A frame may be 8 bytes long, and what stands before it wants to lie on a multiple of 16.
 static size_t wave_box_bytes(const wave_code *code) { return sizeof(wave_box) + ((code->size + 15) & ~(size_t)15); }
 
+static INLINE inline void wave_box_lend(wave_box *b, task *t) {
+  b->place = FREE;
+#ifdef WAVE_ACROSS
+  b->owner = t->x;
+#else
+  (void)t;
+#endif
+}
 /// A frame for `code`, which goes on as soon as the caller has filled it in and answered CALLS.
 static void *wave_box_open(task *t, const wave_code *code, wave_box *lent, bool told) {
+#ifdef WAVE_ACROSS
+  // Who does not own it must not even look at what the owner changes.
+  bool here = lent && lent->owner == t->x && lent->place == FREE;
+#else
   bool here = lent && lent->place == FREE;
+#endif
 #ifdef WAVE_CHECKED
   if (!here && !told) wave_trap(0, "a mistake in `wave`: this call waits in a frame from the heap, and no signature says `alloc`");
 #endif
   wave_box *b = here ? lent : wave_alloc(1, wave_box_bytes(code));
-  *b = (wave_box){.code = code, .up = t->box, .place = here ? TAKEN : HEAP, .told = told};
+  // Field by field: a lent one keeps its owner, which other threads are reading.
+  b->code = code, b->up = t->box, b->place = here ? TAKEN : HEAP, b->told = told;
   return (t->box = b) + 1;
 }
 /// The call has ended, and the caller has its result.

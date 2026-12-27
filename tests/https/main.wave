@@ -1,6 +1,7 @@
 // The package `https` over real connections, against Go. `https.py` asks it.
 //
 //     talks server CHAIN KEY HEAD_MS SESSIONS CORES     serves until it is asked to end
+//     talks counting CHAIN KEY HEAD_MS SESSIONS CORES   the same, and says how often it was asked, which it counts outside
 //     talks client ROOTS MILLISECONDS METHOD URL BODY   asks once, and says what came of it
 import clock
 import fs
@@ -37,6 +38,10 @@ fn answer(m: http.message, s: settings) -> http.reply needs { suspend, io.clock,
     }
 }
 
+fn counts(_m: http.message, _s: settings, ask: fn(i64) -> i64 needs { suspend, alloc }) -> http.reply needs { suspend, alloc } {
+    http.text(200, "{await ask(1)}")
+}
+
 fn read(path: str) -> vec[u8] fails fs_err needs { suspend, io.fs.read, alloc } {
     var f = try await fs.open(path)
     defer await fs.close(move f)
@@ -45,7 +50,7 @@ fn read(path: str) -> vec[u8] fails fs_err needs { suspend, io.fs.read, alloc } 
 
 fn number(text: str) -> i64 { unwrap_or(parse_i64(text), 0) }
 
-fn is_server(args: slice[string]) fails fs_err | net_err | tls.setup_err needs { suspend, par, io.fs.read, io.net.listen, io.clock, io.proc, io.rand, io.term, alloc } {
+fn is_server(args: slice[string]) fails fs_err | net_err | tls.setup_err needs { suspend, par, lock, io.fs.read, io.net.listen, io.clock, io.proc, io.rand, io.term, alloc } {
     let chain = try await read(args[2])
     let key = try await read(args[3])
     var most = http.server_defaults()
@@ -60,7 +65,17 @@ fn is_server(args: slice[string]) fails fs_err | net_err | tls.setup_err needs {
     most.work = sec(5)
     var l = try await net.listen("127.0.0.1:0")
     term.print("port {net.port(l)}")
-    try await https.serve(move l, most, chain, key, settings(greeting: "hello"), answer)
+    let total = mutex.new(0)
+    if args[1] == "counting" {
+        try await https.serve_asking(move l, most, chain, key, settings(greeting: "hello"), counts, fn(n: i64) {
+            with mut t = lock(total) {
+                t += n
+                t
+            }
+        })
+    } else {
+        try await https.serve(move l, most, chain, key, settings(greeting: "hello"), answer)
+    }
     term.print("ended")
 }
 
@@ -79,9 +94,9 @@ fn is_client(args: slice[string]) fails fs_err | tls.setup_err needs { suspend, 
     }
 }
 
-pub fn main(args: vec[string]) needs { suspend, par, io.fs.read, io.env, io.net, io.clock, io.proc, io.rand, io.term, alloc } {
+pub fn main(args: vec[string]) needs { suspend, par, lock, io.fs.read, io.env, io.net, io.clock, io.proc, io.rand, io.term, alloc } {
     match copy args[1] {
-        "server" => await is_server(args) catch e { term.print("no server: {e}") },
+        "server" | "counting" => await is_server(args) catch e { term.print("no server: {e}") },
         "client" => await is_client(args) catch e { term.print("no client: {e}") },
         _ => term.print("server or client"),
     }

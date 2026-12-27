@@ -68,7 +68,7 @@ impl Cx<'_> {
         if let Some((next, over, name)) = shared {
             self.need("suspend", at, "`await par for`");
             self.need("alloc", at, "`await par for`, which has a frame for each task that takes part,");
-            let run = Self::hands((next, &over, name), &seq, params, (first, self.locals.len()), body, (fails, needs), at);
+            let run = self.hands((next, &over, name), &seq, params, (first, self.locals.len()), body, (fails, needs), at);
             return StKind::AwaitPar { seq, over, next, run };
         }
         let mode = |i: &usize| if self.locals[*i].origin == (Origin::Ref { mutable: true }) { Mode::Mut } else { Mode::Read };
@@ -99,7 +99,7 @@ impl Cx<'_> {
     }
 
     /// The nursery that runs an `await par for`.
-    fn hands((next, over, name): (usize, &[usize], usize), seq: &Ex, binds: Vec<usize>, locals: (usize, usize), body: hir::Block, (fails, needs): (Vec<Ty>, Vec<String>), at: Span) -> Ex {
+    fn hands(&mut self, (next, over, name): (usize, &[usize], usize), seq: &Ex, binds: Vec<usize>, locals: (usize, usize), body: hir::Block, (fails, needs): (Vec<Ty>, Vec<String>), at: Span) -> Ex {
         let end = body.end;
         let ex = |ty: &Ty, kind| Ex { at: seq.at, ty: ty.clone(), kind };
         let block = |kind| hir::Block { at, stmts: vec![St { at, kind }], end, value: None, ty: unit() };
@@ -111,6 +111,8 @@ impl Cx<'_> {
         let ty = FnTy { pointer: false, mode: Mode::Move, params: vec![], ret: unit(), fails: fails.clone(), needs: Some(needs) };
         let looped = block(StKind::For { binds, seq, body, turns });
         let task = Ex { at, ty: Ty::Fn(Arc::new(ty)), kind: ExKind::Closure { captures: changes, params: vec![], locals, body: looped } };
+        // Items run at the same time, so a function that waits is called again while another call of it does.
+        self.room_for_each([&task]);
         let spawn = Ex { at, ty: unit(), kind: ExKind::Spawn { nursery: name, task: Box::new(task), wait: Wait::No, times: hir::HANDS } };
         let certain = fails.is_empty();
         let run = Ex { at, ty: unit(), kind: ExKind::Nursery { name, within: None, body: block(StKind::Do(spawn)), fails } };
