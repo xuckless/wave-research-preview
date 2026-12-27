@@ -669,10 +669,20 @@ static int64_t total_i64(int64_t t, const int64_t *v, int64_t n, wave_at at) {
 #define last_arm(...) ((void)0)
 #endif
 
+// ---- what is taken to be apart
+
+/// What `restrict` says of a parameter that may be changed: nothing else that the function is given reaches it. No two
+/// arguments reach one place (`E0312` in src/check.rs, and `split` and `pair` give places that do not meet). A tested build looks.
+static inline void wave_apart(const void *a, int64_t n, const void *b, int64_t m) {
+#ifdef WAVE_CHECKED
+  if (n > 0 && m > 0 && (uintptr_t)a < (uintptr_t)b + (uintptr_t)m && (uintptr_t)b < (uintptr_t)a + (uintptr_t)n) wave_trap(0, "a mistake in `wave`: two parameters were taken to be apart");
+#endif
+}
+
 // ---- indexes
 
 static inline void index_in(int64_t i, int64_t len, wave_at at) { if (UNLIKELY((uint64_t)i >= (uint64_t)len)) trap_index("index ", i, "a length", len, at); }
-/// For an index that `naturals` in emit.rs has shown to be zero or more: after `i < len`, Clang then drops the check. A
+/// For an index that `naturals` in emit.rs has shown to be zero or more, since all that writes it gives such a number: after `i < len`, Clang then drops the check. A
 /// tested build looks.
 static inline void index_natural(int64_t i, int64_t len, wave_at at) {
 #ifdef WAVE_CHECKED
@@ -705,6 +715,7 @@ static INLINE inline int64_t wave_len(int64_t len, size_t size) {
   __builtin_assume(len <= WAVE_MOST(size));
   return len;
 }
+/// True since every text is made with a length counted up from zero, and what C gives is looked at where it comes in.
 /// The length of a text, where the bound that helps Clang is the lower one. For lists that one makes some loops slower.
 static INLINE inline int64_t wave_text_len(int64_t len) {
 #ifdef WAVE_CHECKED

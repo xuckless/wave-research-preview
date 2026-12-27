@@ -1133,11 +1133,19 @@ impl<'a> Emit<'a> {
     fn receive(&mut self, params: &[(Mode, Ty)], locals: &[usize]) -> String {
         let (mut list, mut first) = (String::new(), String::new());
         let waits = self.bodies.last().unwrap().frame.is_some();
+        // What each parameter reaches: where, how many bytes, and whether that is said to be `restrict`.
+        let mut reached: Vec<(String, String, bool)> = vec![];
         for (n, ((mode, ty), i)) in params.iter().zip(locals).enumerate() {
             // Whoever starts a function that waits puts them into its frame.
             let var = if waits { format!("frame->p{n}") } else { format!("{}_{i}", self.locals[*i].name) };
             if !waits {
                 let types = self.param_types(*mode, ty);
+                let only = types[0].ends_with("*restrict");
+                if types.len() == 1 && (only || types[0].ends_with('*')) {
+                    reached.push((var.clone(), format!("sizeof *{var}"), only));
+                } else if ["slice", "str", "string", "vec"].iter().any(|n| matches!(ty, Ty::Named(name, _) if name == n)) {
+                    reached.push((format!("{var}.data"), format!("{var}.len * (int64_t)sizeof *{var}.data"), types.len() == 2));
+                }
                 if let [data, len] = &types[..] {
                     list.push_str(&format!(", {data} {var}_data, {len} {var}_len"));
                     first.push_str(&format!("{} {var} = {{{var}_data, {var}_len}};\n", self.c(ty)));
@@ -1152,6 +1160,13 @@ impl<'a> Emit<'a> {
             }
         }
         self.line(first);
+        for (a, (at, bytes, only)) in reached.iter().enumerate() {
+            for (b, (other, more, also)) in reached.iter().enumerate() {
+                if *only && a != b && (!also || a < b) {
+                    self.line(format!("wave_apart({at}, {bytes}, {other}, {more});"));
+                }
+            }
+        }
         list
     }
 
