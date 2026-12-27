@@ -1,0 +1,197 @@
+// `http.serve_asking`: what changes between requests stays outside of the isolates, and `answer` asks for it. Each case here is one
+// way in which that can go wrong: a trap, too much memory, a long question, one without an end, and many at once.
+import atomic
+import channel
+import clock
+import http
+import net
+import proc
+import utf8
+
+type question = enum { plus(i64), text(string), large(i64), sleep, meet, hang }
+
+fn answer(m: http.message, name: string, ask: fn(question) -> string needs { suspend, alloc }) -> http.reply needs { suspend, alloc } {
+    let said = match http.path(m.head) {
+        "/add" => await ask(plus(1)),
+        "/twice" => "{await ask(plus(1))} {await ask(plus(1))}",
+        // A mistake with the answer in hand.
+        "/trap" => {
+            let total = await ask(plus(100))
+            assert len(total) == 0
+            total
+        },
+        "/large" => "{len(await ask(large(20_000_000)))}",
+        "/asks_large" => await ask(text(repeat("q", 3 << 20))),
+        "/echo" => await ask(text(utf8.repaired(m.body))),
+        "/sleep" => await ask(sleep),
+        "/meet" => await ask(meet),
+        _ => await ask(hang),
+    }
+    http.text(200, "{name} {said}")
+}
+
+// Serves until the program is asked to end. What is left of a question that was called off goes to `log`.
+fn serves(l: move net.listener, most: http.server_limits, log: channel.sender[string]) fails net_err
+    needs { suspend, par, lock, io.net.listen, io.clock, io.proc, alloc }
+{
+    let total = mutex.new(0)
+    let arrived = atomic.new(0)
+    let channel(go, gate) = channel.new[i64](2)
+    let channel(never, nobody) = channel.new[i64](1)
+    try await http.serve_asking(move l, most, "a", answer, fn(q: question) {
+        match q {
+            plus(n) => with mut t = lock(total) {
+                t += n
+                "{t}"
+            },
+            text(s) => copy s,
+            large(n) => repeat("x", n),
+            sleep => {
+                await clock.sleep(sec(3))
+                "slept"
+            },
+            // The third one lets the two before it go, so none of them is answered before all have asked.
+            meet => {
+                if add(arrived, 1) == 2 {
+                    for i in 0..2 { _ = offer(go, i) }
+                } else {
+                    _ = await recv(gate)
+                }
+                "met"
+            },
+            hang => {
+                defer _ = offer(log, "left the question")
+                _ = await recv(nobody)
+                "came back"
+            },
+        }
+    })
+}
+
+fn hears(path: str, body: str) -> string needs { suspend, io.net.connect, io.clock, alloc } {
+    match catch await http.ask("POST", "http://127.0.0.1{path}", [], bytes(body), http.client_defaults()) {
+        ok(m) => "{m.head.status} {utf8.repaired(m.body)}",
+        err(e) => "{e}",
+    }
+}
+
+// What a client hears to each path, one after the other.
+fn one_by_one(most: http.server_limits, paths: slice[string]) -> string fails net_err needs { suspend, par, lock, io.net, io.clock, io.proc, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    let channel(log, logged) = channel.new[string](1)
+    var out = ""
+    await nursery n within sec(100) {
+        spawn(n, fn[move l, move log] { try await serves(move l, most, log) })
+        for p in paths { append(mut out, "{await hears(p, "hi")};") }
+        fail disconnected
+    } catch _ { }
+    out
+}
+
+test "a trap in an answer ends one connection, and what stayed outside is as it was" {
+    var most = http.server_defaults()
+    // A test counts the values of the interpreter, which are larger, and allows that much more. So the answer is far above.
+    most.memory = 1 << 18
+    let broke = "500 500 Internal Server Error\n;"
+    let got = catch await one_by_one(most, ["/add", "/trap", "/twice", "/large", "/asks_large", "/echo", "/add"])
+    assert got == ok("200 a 1;{broke}200 a 102 103;{broke}{broke}200 a hi;200 a 104;")
+}
+
+test "the time of the work stands still while it asks" {
+    var most = http.server_defaults()
+    most.work = ms(100)
+    assert (catch await one_by_one(most, ["/sleep", "/add"])) == ok("200 a slept;200 a 1;")
+}
+
+// How many questions were answered before the last one.
+fn all_at_once(cores: i64, clients: i64) -> string fails net_err needs { suspend, par, lock, io.net, io.clock, io.proc, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    let channel(log, logged) = channel.new[string](1)
+    var most = http.server_defaults()
+    most.cores = cores
+    var out = ""
+    await nursery n within sec(100) {
+        spawn(n, fn[move l, move log] { try await serves(move l, most, log) })
+        await nursery many {
+            for _ in 0..clients { spawn(many, fn { assert starts_with(await hears("/twice", ""), "200 a ") }) }
+        }
+        out = await hears("/add", "")
+        fail disconnected
+    } catch _ { }
+    out
+}
+
+test "many sessions ask at once, on one core and on four" {
+    for cores in [1, 4] { assert (catch await all_at_once(cores, 40)) == ok("200 a 81") }
+}
+
+fn three_meet() -> string fails net_err needs { suspend, par, lock, io.net, io.clock, io.proc, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    let channel(log, logged) = channel.new[string](1)
+    let met = atomic.new(0)
+    await nursery n within sec(100) {
+        spawn(n, fn[move l, move log] { try await serves(move l, http.server_defaults(), log) })
+        await nursery three {
+            for _ in 0..3 { spawn(three, fn { if await hears("/meet", "") == "200 a met" { _ = add(met, 1) } }) }
+        }
+        fail disconnected
+    } catch _ { }
+    "{load(met)}"
+}
+
+test "questions of several sessions wait at once" {
+    assert (catch await three_meet()) == ok("3")
+}
+
+// A client that says what it wants and leaves while the question is under way.
+fn leaves() -> string fails net_err needs { suspend, par, lock, io.net, io.clock, io.proc, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    let channel(log, logged) = channel.new[string](1)
+    var most = http.server_defaults()
+    most.sessions = 1
+    var out = ""
+    await nursery n within sec(100) {
+        spawn(n, fn[move l, move log] { try await serves(move l, most, log) })
+        var c = try await net.connect("127.0.0.1:80")
+        errdefer await net.close(move c)
+        try await net.write(mut c, bytes("GET /sleep HTTP/1.1\r\nHost: a\r\n\r\n"))
+        await clock.sleep(sec(1))
+        await net.close(move c)
+        out = await hears("/add", "")
+        fail disconnected
+    } catch _ { }
+    out
+}
+
+test "a client that leaves in the middle of a question gives up its place" {
+    assert (catch await leaves()) == ok("200 a 1")
+}
+
+test "a question without an end is called off when the server ends, and its defer runs" {
+    let l = try await net.listen("127.0.0.1:80")
+    let channel(log, logged) = channel.new[string](1)
+    proc.pretend_asked(sec(1), stop)
+    let start = clock.now()
+    var got = ""
+    await nursery n within sec(100) {
+        spawn(n, fn[mut got] { got = await hears("/hang", "") })
+        try await serves(move l, http.server_defaults(), log)
+    } catch _ { }
+    assert got == "disconnected"
+    assert (clock.now() - start) / 1_000_000_000 == 6
+    assert (await recv(logged)) == some("left the question")
+}
+
+// `answer` needs no server in a test: it is given a function that answers here.
+fn request(sent: str) -> http.message fails http_err needs { alloc } {
+    var r = http.new_reader(requests, http.defaults())
+    http.give(mut r, bytes(sent))
+    _ = try http.next(mut r)
+    http.message(head: http.take_head(mut r), body: [])
+}
+
+test "what answers, with no server around it" {
+    let m = try request("GET /add HTTP/1.1\r\nHost: a\r\n\r\n")
+    let made = await answer(m, "a", fn(q: question) { match q { plus(n) => "{n}", _ => "" } })
+    assert made.status == 200 and utf8.repaired(made.body) == "a 1"
+}
