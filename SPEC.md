@@ -3210,6 +3210,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | A value in `data-hx-on:click`, `data-hx-vals`, `data-hx-get` or `data-sse-connect` of an HTML template, which htmx reads like the name without `data-` | The value was run as code, or chose from where htmx loads | The template is refused |
 | A list of views, `[s[0..]]`, and `catch` of a call that gives a view | What it viewed could be changed or freed meanwhile, and the program used freed memory | They hold it, as the view does: `E0312` |
 | `defer x[0] = 2`, or the rest of an `access fn`, after an array `x` was the value of a block or given to `return` | Interpreted the value that left was the changed one, so a constant differed from what the program computed | The copy is made first, as compiled programs do |
+| A loop over `u64` numbers from below 2^63 to above it, with a number that grows by one in each turn | What the C told Clang of that number was false there, so the loop went on past its end, for ever or into a crash | It is told in numbers that hold every width |
 
 ### What each version holds
 
