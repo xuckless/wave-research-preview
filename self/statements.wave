@@ -1,0 +1,134 @@
+// Blocks and statements. They hold expressions, which hold blocks again, so the files import each other in a circle.
+import cursor
+import diag
+import expressions
+import names
+import signature
+import span
+import tree
+
+type assign = struct { text: string, op: option[tree.bin_op] }
+
+const assigns: array[assign, 14] = [
+    assign(text: "=", op: none), assign(text: "+=", op: some(op_add)), assign(text: "-=", op: some(op_sub)),
+    assign(text: "*=", op: some(op_mul)), assign(text: "/=", op: some(op_div)), assign(text: "%=", op: some(op_rem)),
+    assign(text: "+%=", op: some(op_add_wrap)), assign(text: "-%=", op: some(op_sub_wrap)),
+    assign(text: "*%=", op: some(op_mul_wrap)), assign(text: "|=", op: some(op_bit_or)),
+    assign(text: "&=", op: some(op_bit_and)), assign(text: "^=", op: some(op_bit_xor)),
+    assign(text: "<<=", op: some(op_shl)), assign(text: ">>=", op: some(op_shr)),
+]
+
+// Which assignment stands here.
+pub fn assign_at(p: cursor.parser) -> option[i64] {
+    for i in 0..len(assigns) { if is(p, assigns[i].text) { return some(i) } }
+    none
+}
+
+pub fn block(p: mut cursor.parser) -> tree.block_id fails diag needs { alloc } {
+    let from = try eat(mut p, "\{")
+    newlines(mut p)
+    var stmts = vec.new[tree.stmt_id]()
+    while not is(p, "}") {
+        push(mut stmts, try stmt(mut p))
+        if not is(p, "}") and kind_at(p, 0) != t_newline { fail expected(p, "the end of the statement") }
+        newlines(mut p)
+    }
+    let end = try eat(mut p, "}")
+    add(mut p.tree.blocks, tree.block(at: since(p, from), end: end, stmts: move stmts))
+}
+
+pub fn add_stmt(p: mut cursor.parser, from: span, kind: move tree.stmt_kind) -> tree.stmt_id needs { alloc } {
+    add(mut p.tree.stmts, tree.stmt(at: since(p, from), kind: move kind))
+}
+
+pub fn stmt(p: mut cursor.parser) -> tree.stmt_id fails diag needs { alloc } {
+    let from = at(p)
+    let before = try enter(mut p, 1)
+    let kind = try stmt_kind(mut p)
+    leave(mut p, before, 1)
+    add_stmt(mut p, from, move kind)
+}
+
+fn stmt_kind(p: mut cursor.parser) -> tree.stmt_kind fails diag needs { alloc } {
+    let from = at(p)
+    if is(p, "let") or is(p, "var") { return try binding(mut p) }
+    if is(p, "defer") or is(p, "errdefer") {
+        let on_error = is(p, "errdefer")
+        p.i += 1
+        return s_defer(on_error, try stmt(mut p))
+    }
+    if opt(mut p, "return") {
+        if is(p, "}") or is(p, ",") or kind_at(p, 0) == t_newline { return s_return(none) }
+        return s_return(some(try expressions.expr(mut p)))
+    }
+    if opt(mut p, "break") { return s_break }
+    if opt(mut p, "continue") { return s_continue }
+    if opt(mut p, "yield") {
+        let mutable = opt(mut p, "mut")
+        return s_yield(mutable, try expressions.expr(mut p))
+    }
+    if opt(mut p, "assert") { return s_assert(try expressions.expr(mut p)) }
+    if opt(mut p, "fail") { return s_fail(try expressions.expr(mut p)) }
+    if opt(mut p, "mut") { return s_mut_ref(try expressions.expr(mut p)) }
+    if is(p, "await") and ahead_is(p, 1, "for") { fail diag.syntax(from, "`await for x in …` is written `for await x in …`") }
+    // `await` in front of anything else is an expression.
+    let waits = ahead_is(p, 1, "par") and opt(mut p, "await")
+    let spread = opt(mut p, "par")
+    if waits or spread or is(p, "for") {
+        var across = if waits { tree.across.a_await_par } else if spread { tree.across.a_par } else { tree.across.a_turn }
+        _ = try eat(mut p, "for")
+        var binds = vec.new[tree.bind]()
+        if across == a_turn and opt(mut p, "await") {
+            across = a_await
+            push(mut binds, tree.bind(mutable: false, name: try name(mut p)))
+        } else {
+            binds = try chain(mut p, ",", bind)
+        }
+        _ = try eat(mut p, "in")
+        let seq = try expressions.expr(mut p)
+        return s_for(across, move binds, seq, try block(mut p))
+    }
+    if opt(mut p, "while") {
+        let cond = try expressions.expr(mut p)
+        return s_while(cond, try block(mut p))
+    }
+    if (name_is(p, 0, "raise") or name_is(p, 0, "throw")) and kind_at(p, 1) == t_name {
+        fail diag.syntax(from, "`{text_at(p, p.i)} e` is written `fail e`")
+    }
+    let place = try expressions.expr(mut p)
+    if assign_at(p) is some(i) {
+        p.i += 1
+        let value = try expressions.expr(mut p)
+        return s_assign(copy assigns[i].op, place, value)
+    }
+    s_expr(place)
+}
+
+fn binding(p: mut cursor.parser) -> tree.stmt_kind fails diag needs { alloc } {
+    let from = at(p)
+    var mutable = is(p, "var")
+    p.i += 1
+    if is(p, "(") { fail diag.syntax(at(p), "there are no tuples; values that belong together are a `struct`") }
+    if is(p, "mut") {
+        mutable = true
+        push(mut p.slips, diag.syntax(since(p, from), "`let mut x` is written `var x`"))
+        p.i += 1
+    }
+    let named = try path(mut p)
+    let whole = tree.path_text(p.tree, named)
+    let called = tree.name(at: named.at, sym: names.intern(mut p.tree.names, whole))
+    if len(named.parts) > 1 and not is(p, "(") { fail expected(p, "`(`, since only a type has its module in front") }
+    if opt(mut p, "(") {
+        let taken = try list(mut p, ")", signature.one_name)
+        _ = try eat(mut p, "=")
+        return s_destructure(mutable, called, move taken, try expressions.expr(mut p))
+    }
+    let ty = if opt(mut p, ":") { some(try signature.ty(mut p)) } else { none }
+    _ = try eat(mut p, "=")
+    s_let(mutable, called, ty, try expressions.expr(mut p))
+}
+
+pub fn bind(p: mut cursor.parser) -> tree.bind fails diag needs { alloc } {
+    let mutable = opt(mut p, "mut")
+    tree.bind(mutable: mutable, name: try name(mut p))
+}

@@ -5,7 +5,7 @@ one that people use, and the judge of this one.
 
 ## Layout
 
-Each file imports only files above it, since imports may not go in a circle.
+Each file imports only files above it, but for `statements`, `expressions` and `patterns`, which hold each other.
 
 | File | One concern |
 |---|---|
@@ -14,7 +14,7 @@ Each file imports only files above it, since imports may not go in a circle.
 | `wide.wave` | Whole numbers up to 2^127 - 1 |
 | `token.wave`, `unseen.wave`, `literal.wave`, `lex.wave` | Text to tokens |
 | `tree.wave` | The tree, in stores. Nothing in it speaks of C but the language name of `extern` |
-| `cursor.wave`, `signature.wave`, `body.wave`, `parse.wave` | Tokens to tree. `parse.outcome` is a tree or all mistakes |
+| `cursor.wave`, `signature.wave`, `statements.wave`, `expressions.wave`, `patterns.wave`, `parse.wave` | Tokens to tree. `parse.outcome` is a tree or all mistakes |
 | `pieces.wave`, `fmt.wave` | The one layout |
 | `dump.wave` | Tokens and tree in the form that `wave dump` prints too |
 | `self.wave` | The commands |
