@@ -3109,6 +3109,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | A pattern with a set of 4,000 characters, or 64 KB under `{0}` | 0.5 s and 55 MB until it was `too_large`, or free of any limit | 2.4 ms, and what is read counts |
 | Blocks of ten bits for `deflate` | The tables for the fixed codes were made anew for each: 1.9 s for 250 KB | They are kept, and it takes 2 ms |
 | JSON with a control sign beyond ASCII in a name, and a mistake behind it | The error had the sign as it was, for a terminal or a log | It is written as an escape |
+| A value in `data-hx-on:click`, `data-hx-vals`, `data-hx-get` or `data-sse-connect` of an HTML template, which htmx reads like the name without `data-` | The value was run as code, or chose from where htmx loads | The template is refused |
 
 ### What each version holds
 

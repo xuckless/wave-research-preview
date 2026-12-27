@@ -502,6 +502,9 @@ const SCHEMES: string = " http https mailto tel sms "
 // A `link` with one of these for its `rel` runs nothing, so its address may come from a value.
 const QUIET: string = " alternate author canonical help icon license next prev search "
 
+// htmx reads each of its names behind `data-` too: all that begin with `hx-`, and these of its extensions.
+const BEHIND_DATA: string = " data-sse-connect data-ws-connect "
+
 fn has_word(list: str, word: str) -> bool needs { alloc } { contains(list, " {word} ") }
 
 // What an attribute takes, by its name in small letters.
@@ -510,18 +513,20 @@ fn worth_of(element: i64, name: str, use: use) -> worth needs { alloc }
     example worth_of(-1, "data-price", nothing) == words and worth_of(-1, "data-imgsrc", nothing) == address and worth_of(-1, "data-on-click", nothing) == closed
     example worth_of(-1, "hx-get", nothing) == closed and worth_of(10, "content", known) == words and worth_of(10, "content", nothing) == closed
     example worth_of(11, "href", nothing) == loaded and worth_of(11, "href", known) == address
+    example worth_of(-1, "data-hx-on:click", nothing) == closed and worth_of(-1, "data-hx-vals", nothing) == closed and worth_of(-1, "data-sse-connect", nothing) == closed
 {
-    if starts_with(name, "aria-") { return words }
-    if starts_with(name, "data-") {
+    let own = if starts_with(name, "data-hx-") or has_word(BEHIND_DATA, name) { name[5..len(name)] } else { name }
+    if starts_with(own, "aria-") { return words }
+    if starts_with(own, "data-") {
         // Libraries run what is in the first.
-        if starts_with(name, "data-on") { return closed }
-        for s in ["url", "uri", "href", "src", "link", "action"] { if contains(name, s) { return address } }
+        if starts_with(own, "data-on") { return closed }
+        for s in ["url", "uri", "href", "src", "link", "action"] { if contains(own, s) { return address } }
         return words
     }
     let tag = if element >= 0 { copy ELEMENTS[element] } else { "" }
-    if tag == "meta" and name == "content" { return if use == known { words } else { closed } }
-    if tag == "link" and name == "href" and use == known { return address }
-    for r in RULES { if (r.elements == "*" or tag != "" and has_word(r.elements, tag)) and has_word(r.names, name) { return r.worth } }
+    if tag == "meta" and own == "content" { return if use == known { words } else { closed } }
+    if tag == "link" and own == "href" and use == known { return address }
+    for r in RULES { if (r.elements == "*" or tag != "" and has_word(r.elements, tag)) and has_word(r.names, own) { return r.worth } }
     closed
 }
 
