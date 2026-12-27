@@ -208,7 +208,7 @@ def at_random(rng):
 class Server:
     def __init__(self, command, folder, cores):
         self.errors = open(os.path.join(folder, "errors"), "w+")
-        self.process = subprocess.Popen([*command, "127.0.0.1:0", "Hello, World!", str(cores)], stdout=subprocess.PIPE, stderr=self.errors, text=True, preexec_fn=alarm.after(LONGEST))
+        self.process = subprocess.Popen([*command, "127.0.0.1:0", "Hello, World!", "--cores", str(cores)], stdout=subprocess.PIPE, stderr=self.errors, text=True, preexec_fn=alarm.after(LONGEST))
         self.port = int(self.process.stdout.readline().removeprefix("port "))
         self.gate, self.opened = threading.Lock(), 0
 
