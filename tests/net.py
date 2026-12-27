@@ -13,7 +13,7 @@ macOS takes no new ones for some seconds, whoever asks: other copies of this fil
 whoever connects here asks again when the system has given up.
 Only 127.0.0.1 is used and only ports that the system gives. `cargo build` comes first.
 """
-import contextlib, json, os, random, re, resource, shutil, signal, socket, sqlite3, stat, struct, subprocess, sys, tempfile, threading, time
+import contextlib, functools, json, os, pathlib, random, re, resource, shutil, signal, socket, sqlite3, stat, struct, subprocess, sys, tempfile, threading, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
@@ -609,12 +609,14 @@ def store(command):
         for t in clients:
             t.start()
         def after(n):
+            # However slow the writes are, only one that never comes ends the wait.
             with more:
-                assert more.wait_for(lambda: len(kept) >= n, PATIENCE), f"only {len(kept)} were written"
+                while (seen := len(kept)) < n:
+                    assert more.wait_for(lambda: len(kept) > seen, PATIENCE), f"nothing is written after {seen}"
         return clients, tried, kept, after
 
     def right(tried, kept):
-        with contextlib.closing(sqlite3.connect(database)) as db:
+        with contextlib.closing(sqlite3.connect(database, timeout=PATIENCE)) as db:
             assert db.execute("pragma integrity_check").fetchall() == [("ok",)]
             rows = db.execute("select title, user_id, slug from articles").fetchall()
         written = [r for r in rows if r[0] in tried]
@@ -650,13 +652,17 @@ def store(command):
             server, port = started([*one, *command])
             status, listed = ask(port, "GET", "/articles")
             assert status == 200 and answered <= {a["title"] for a in json.loads(listed)}
-            with contextlib.closing(sqlite3.connect(database, isolation_level=None)) as other:
-                # Another program holds the file, so the write waits. Who needs no database is answered meanwhile.
+            with contextlib.closing(sqlite3.connect(database, timeout=PATIENCE, isolation_level=None)) as other:
+                # Another program holds the file, so a write waits, and who needs no database is answered meanwhile: a write
+                # that held the thread would never let these be. That the write has reached the file by then is likely and
+                # not sure, so such a mistake may escape a run; a right program passes however it goes.
                 other.execute("begin immediate")
                 first = sent(port, "POST", "/articles", json.dumps({"title": "held"}))
                 for _ in range(20):
                     assert ask(port, "GET", "/panic")[0] == 500
-                # More than the queue holds, and some who leave while they wait.
+                # More than the queue holds, if they all arrive before the file is free. Some leave: their sessions ask all
+                # the same, and the reply has nowhere to go. A session cancelled while it waits for its answer is not
+                # exercised, since a client that leaves cancels none.
                 waiting = [sent(port, "POST", "/articles", json.dumps({"title": f"queued-{n}"})) for n in range(40)]
                 for n in range(8):
                     sent(port, "POST", "/articles", json.dumps({"title": f"left-{n}"})).close()
@@ -741,9 +747,23 @@ HAS_SQLITE = has_sqlite()
 LINKED = {"store": ["-lsqlite3"]}
 
 
+@functools.cache
+def patient_store():
+    """A copy of the SQLite port that waits longer for a locked file than any program here may run. The one in the tree
+    gives up after 10 s, and `store` holds the file for as long as its requests take, however long that is."""
+    folder, port = tempfile.TemporaryDirectory(prefix="wave_store_"), os.path.join(ROOT, "experiments", "ports", "rest", "sqlite")
+    for part in ("rest.wave", "wave.toml"):
+        shutil.copy(os.path.join(port, part), folder.name)
+    source = pathlib.Path(folder.name, "rest.wave")
+    short, text = "const BUSY_MS: i64 = 10000", source.read_text()
+    assert text.count(short) == 1, "the port waits for a locked file in another way"
+    source.write_text(text.replace(short, f"const BUSY_MS: i64 = {2000 * LONGEST}"))
+    return folder
+
+
 def program(name):
     if name == "store":
-        return os.path.join(ROOT, "experiments", "ports", "rest", "sqlite", "rest.wave")
+        return os.path.join(patient_store().name, "rest.wave")
     return os.path.join(ROOT, "tests", "tasks" if name in (*IN_MEMORY, "serve_asking") else "run" if name == "processes" else "net", name + ".wave")
 
 
