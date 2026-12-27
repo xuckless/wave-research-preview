@@ -10,7 +10,8 @@ rules, and as Wave. What is built of views there, a list or an `ok`, is in the c
 that refers to all of them.
 
 What the rules refuse the checker has to refuse, with a code that speaks of roots. Where only the checker refuses, a row in
-STRICTER has to say which rule of its own that is. Of what both accept, one in RUN is built with `--sanitize` and run, and so is
+STRICTER has to say which rule of its own that is: the program, said in the core with that rule, is then refused too, and the
+checker must not accept it in any form. Of what both accept, one in RUN is built with `--sanitize` and run, and so is
 the first that only the checker accepts. `--check` names another command that checks a file, as `wave check` does.
 
 `mistakes` is the test of this tool. Each row of MISTAKES is put into `src/flow.rs` of a copy below `target/`, and the copy
@@ -19,7 +20,7 @@ with it and without.
 
 It needs Lean 4.36.0, as `lean` or by its path in the variable LEAN. Without it nothing is tried, and it says so.
 """
-import collections, os, random, re, shlex, shutil, subprocess, sys, tempfile, time
+import collections, os, random, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 import core, verdict
@@ -29,8 +30,8 @@ WAVE = ROOT / "target" / "debug" / "wave"
 RUN = 5
 # What a checker says of roots. Any other code for a program that the rules refuse is a difference.
 CODES = {"E0205", "E0303", "E0304", "E0306", "E0312"}
-# What only the checker refuses, by its code and text.
-STRICTER = []
+# The rules of the checker beyond Roots.lean, each as a way to say a program in the core that the rules then refuse.
+STRICTER = {"what a call was lent stays lent while its later arguments are worked out": {"lending": True}}
 
 # The two mends that `SPEC.md` names under Holes closed, taken out again, and one mistake for each kind of rule.
 LISTS = "ExKind::Struct(parts) | ExKind::Variant(_, parts) | ExKind::Array(parts) if reference && (self.class(&e.ty) == Class::View || e.ty.absent_view().is_some()) =>"
@@ -46,6 +47,7 @@ MISTAKES = {
     "let: what a name refers to is not held": [("self.hold(&roots, e.at);\n                self.names[*i]", "self.names[*i]")],
     "block end: a variable may be left by what refers into it": [("self.outlives(p, at);\n                    }\n                    out.extend", "}\n                    out.extend")],
     "parts: the arm does not hold what was matched": [("self.hold(&held, value.at);\n                    }\n                    self.scopes", "}\n                    self.scopes")],
+    "call: what was lent is free while the later arguments are worked out": [("self.lending.push(Hold { place: p, mutable: false, at: e.at });", "let _ = p;")],
     "call: `from` is not held against the body": [("} else if !sig.from.iter().any(", "} else if false && !sig.from.iter().any(")],
 }
 TRACED = ("self.traced(e, &roots);", "")
@@ -101,7 +103,7 @@ class Program:
     def __init__(self, seed):
         self.r, self.count = random.Random(seed), 0
         self.fns, self.built = {}, {}
-        for i in range(self.r.choice((0, 0, 1, 2))):
+        for i in range(self.r.choice((0, 1, 1, 2))):
             self.function(f"f{i}")
         self.main = self.block([], self.r.randrange(3, 8), 3, None)
 
@@ -118,6 +120,9 @@ class Program:
         params = [(self.name(), r.choice(("str", "S", "P")), 0) for _ in range(r.randrange(1, 4))]
         params = [(n, t, int(t != "str" and r.random() < 0.5)) for n, t, _ in params]
         self.built |= {n: {n} for n, t, _ in params}
+        # What is lent in front of an operand that may change it is where the order of the operands shows.
+        if r.random() < 0.6:
+            params.sort(key=lambda p: p[1] == "str")
         ret = "str" if r.random() < 0.8 else None
         source = sorted(r.sample([n for n, _, _ in params], r.randrange(1, len(params) + 1))) if ret else []
         body = self.block([(n, t) for n, t, _ in params], r.randrange(0, 3), 2, ret)
@@ -147,7 +152,7 @@ class Program:
         pries = [(n, t, x) for n, t in vars if t not in ("S", "P") for x in sorted(self.built.get(n, ())) if x in texts + pairs]
         kind = self.pick([("pry", 6 if pries else 0), ("own", 4 if len(texts) + len(pairs) < 2 else 1), ("let", 8), ("write", 6 if texts or pairs else 0),
                           ("read", 5 if vars else 0), ("parts", 2 if pairs and depth else 0), ("with", 1 if texts and depth else 0),
-                          ("closure", 2 if vars else 0), ("do", 2), ("if", 1 if depth else 0), ("block", 1 if depth else 0)])
+                          ("closure", 2 if vars else 0), ("do", 2 + 2 * len(self.fns)), ("if", 1 if depth else 0), ("block", 1 if depth else 0)])
         x = self.name()
         if kind == "pry":
             n, t, changed = r.choice(pries)
@@ -159,10 +164,12 @@ class Program:
             return [["own", x, t]]
         if kind == "let":
             t = self.kind(2)
-            v = self.value(vars, t, depth, False)
+            # A written type gives a bare `ok` below it its type.
+            written = t != "str" and r.random() < 0.4
+            v = self.value(vars, t, depth, written)
             vars.append((x, t))
             self.built[x] = self.behind(v)
-            return [["let", x, t, v]]
+            return [["let", x, t, v, written or t == "str"]]
         if kind == "write":
             return [["write", r.choice(texts + pairs)]]
         if kind == "read":
@@ -204,7 +211,12 @@ class Program:
             for _, t, mode in params:
                 places = self.having(vars, t)
                 if t == "str":
-                    args.append(["e", self.value(vars, "str", depth - 1, False)])
+                    value = self.value(vars, "str", depth - 1, False)
+                    # An operand may change what an argument before it lent.
+                    lent = [a[1] for a in args if a[0] == "place"]
+                    if lent and r.random() < 0.5:
+                        value = ["block", [["write", r.choice(lent)]], value]
+                    args.append(["e", value])
                 elif places:
                     args.append(["place", r.choice(places), mode])
             if len(args) == len(params):
@@ -269,7 +281,8 @@ class Program:
 class Core:
     """A program for `roots.lean`. `env` holds the number of each variable, and `n` of them are declared."""
 
-    def __init__(self, p):
+    def __init__(self, p, lending=False):
+        self.lending = lending
         self.ids = {f: i for i, f in enumerate([*LIBRARY, *p.fns])}
         fns = [(modes, frm, body) for modes, frm, body in LIBRARY.values()]
         for params, ret, source, body in p.fns.values():
@@ -354,7 +367,16 @@ class Core:
                     held = iter(held)
                     return self.call(e[1], [(next(held), 0) if a[0] == "e" else (env[a[1]], a[2]) for a in e[2]])
 
-                return self.operands(values, env, n, call)
+                said = self.operands(values, env, n, call)
+                if not self.lending:
+                    return said
+                lent = []
+                for a in e[2]:
+                    if a[0] == "place":
+                        lent.append((env[a[1]], 0))
+                    elif lent:
+                        said = ["seq", ["let", ["refs", list(lent)], self.value(a[1], env, n + 1)], said]
+                return said
         raise ValueError(e[0])
 
 
@@ -378,6 +400,9 @@ class Wave:
         lines = [f"({line})" if line.startswith("catch ") else line for line in lines]
         return "".join(f"    {line}\n" for line in lines)
 
+    def type(self, t):
+        return {"str": "str", "R": "result[str, err]"}[t] if isinstance(t, str) else f"array[{self.type(t[1])}, {t[2]}]"
+
     def braces(self, block):
         return "{\n" + self.block(block) + "}"
 
@@ -397,9 +422,9 @@ class Wave:
     def statement(self, s):
         match s[0]:
             case "let":
-                _, x, t, v = s
+                _, x, t, v, written = s
                 self.types[x] = t
-                return f"let {x}{': str' if t == 'str' else ''} = {self.value(v)}"
+                return f"let {x}{': ' + self.type(t) if written else ''} = {self.value(v)}"
             case "own":
                 self.types[s[1]] = s[2]
                 return f"var {s[1]} = make(k)" if s[2] == "P" else f'var {s[1]} = "text {s[1]} of k = {{k}}, long enough for the heap"'
@@ -469,9 +494,9 @@ class Judge(core.Server):
     def __init__(self, lean):
         super().__init__(lean, "Roots.lean", "roots.lean")
 
-    def __call__(self, p):
+    def __call__(self, p, **rules):
         """Which function the rules refuse first, or nothing."""
-        answer = self.ask(Core(p).text)
+        answer = self.ask(Core(p, **rules).text)
         return "" if answer == "1" else answer[2:]
 
 
@@ -525,11 +550,14 @@ def compare(judge, seconds, seed, check):
             if not {c for c, _ in errors} <= CODES | {"traced"}:
                 wrong = f"refused for something else than roots: {errors[:3]}"
         elif errors:
-            rows = [next((why for c, at, why in STRICTER if c == code and re.search(at, said)), None) for code, said in errors]
-            if None in rows:
+            rows = [why for why, rule in STRICTER.items() if judge(p, **rule)]
+            if not rows or not {c for c, _ in errors} <= CODES:
                 wrong = f"only the checker refuses it, and no row says why: {errors[:3]}"
             else:
-                n["stricter"].update(set(rows))
+                n["stricter"].update(rows)
+        elif any(judge(p, **rule) for rule in STRICTER.values()):
+            n["run"]["only the checker accepts"] += 1
+            wrong = "the checker accepts what one of its own rules refuses."
         elif (seed + count) % RUN == 0:
             n["run"]["both accept"] += 1
             wrong = run(folder, wave)
