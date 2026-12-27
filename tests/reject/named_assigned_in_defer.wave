@@ -1,0 +1,10 @@
+// E0503 what is deferred last runs first, so the call after it gets what it assigned
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+
+fn f(p: move fnptr() needs { io.term }) needs { p } {
+    defer p()
+    defer p = says
+}
+fn main() { f(quiet) }

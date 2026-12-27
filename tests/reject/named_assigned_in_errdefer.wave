@@ -1,0 +1,11 @@
+// E0503 the same on the way out with a failure
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+type oops = enum { bad }
+fn f(p: move fnptr() needs { io.term }) fails oops needs { p } {
+    errdefer p()
+    errdefer p = says
+    fail oops.bad
+}
+fn main() { f(quiet) catch e { match e { oops.bad => { } } } }
