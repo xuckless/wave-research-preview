@@ -763,27 +763,116 @@ pub fn words_of(status: i64) -> string needs {} {
 // A request, or what was answered to one.
 pub type message = struct { pub head: head, pub body: vec[u8] }
 
-// A part of a message at most. Everything that touches the connection stands in `hear`, `say` and `let_go`.
+// ---- What stands between a connection and HTTP
+
+// For a plain connection that is nothing, and for `https` it is TLS. It takes bytes and gives bytes, and waits for nothing, so
+// everything that touches a connection stays here. Whoever has one writes a function that does each of these:
+pub type wire_op = enum {
+    // Go on until more bytes are wanted. A client says this first.
+    start,
+    // What came from the other side. None at all say that no more will come.
+    came(vec[u8]),
+    // What the other side is to read.
+    out(vec[u8]),
+    // Say that nothing more will come.
+    bye,
+}
+
+// `opening` until the two have agreed, `up` until the other side says that it has nothing more to say, which is `over`. After
+// `failed` nothing is read, and the connection stays open for as long as it says before anything is sent. `done` after `bye`.
+pub type wire_state = copy enum { opening, up, over, failed(clock.duration), done }
+
+// What came of it: what the other side said, what has to be sent to it, and how things stand.
+pub type passed = struct { pub got: vec[u8], pub back: vec[u8], pub state: wire_state }
+
+fn plain(op: move wire_op) -> passed needs { alloc } {
+    match move op {
+        start => passed(got: [], back: [], state: up),
+        came(part) => {
+            let state: wire_state = if len(part) == 0 { over } else { up }
+            passed(got: move part, back: [], state: state)
+        },
+        out(data) => passed(got: [], back: move data, state: up),
+        bye => passed(got: [], back: [], state: done),
+    }
+}
+
+// ---- The connection
+
+// A part of a message at most.
 const part_size: i64 = 16_384
 
-fn hear(c: mut net.conn, r: mut reader) fails net_err needs { suspend, alloc } { give(mut r, try await net.read(mut c, part_size)) }
+type link = linear struct { sock: net.conn, state: wire_state }
 
-fn say(c: mut net.conn, data: slice[u8]) fails net_err needs { suspend } { try await net.write(mut c, data) }
+fn linked(c: move net.conn) -> link needs {} { link(sock: move c, state: opening) }
+
+fn unlink(l: move link) needs { suspend } {
+    let link(sock, _) = move l
+    await net.close(move sock)
+}
+
+// Gives the wire something to do, sends what it wants sent, and gives back what the other side said.
+fn through(l: mut link, wire: mut fn(move wire_op) -> passed, op: move wire_op) -> vec[u8] fails net_err needs { suspend, wire } {
+    let passed(got, back, state) = wire(move op)
+    l.state = state
+    if len(back) > 0 { try await net.write(mut l.sock, back) }
+    move got
+}
+
+fn check_up(l: link) fails net_err needs {} {
+    match l.state { failed(_) => { fail disconnected }, opening | up | over | done => { } }
+}
+
+fn hear(l: mut link, wire: mut fn(move wire_op) -> passed, r: mut reader) fails net_err needs { suspend, wire, alloc } {
+    let part = try await net.read(mut l.sock, part_size)
+    let got = try await through(mut l, mut wire, came(move part))
+    try check_up(l)
+    // None at all would say that this was all.
+    if len(got) > 0 { give(mut r, got) }
+    match l.state { over => give(mut r, []), opening | up | failed(_) | done => { } }
+}
+
+fn say(l: mut link, wire: mut fn(move wire_op) -> passed, data: move vec[u8]) fails net_err needs { suspend, wire } {
+    _ = try await through(mut l, mut wire, out(move data))
+    try check_up(l)
+}
+
+// A client speaks first, until both have agreed.
+fn greet(l: mut link, wire: mut fn(move wire_op) -> passed) fails net_err needs { suspend, wire, alloc } {
+    _ = try await through(mut l, mut wire, start)
+    while true {
+        match l.state { opening => { }, up | over | failed(_) | done => { break } }
+        let part = try await net.read(mut l.sock, part_size)
+        _ = try await through(mut l, mut wire, came(move part))
+    }
+    try check_up(l)
+}
+
+// Says that this was all, before a connection is closed. After a failure that waits for as long as the wire asks.
+fn farewell(l: mut link, wire: mut fn(move wire_op) -> passed, longest: clock.duration) needs { suspend, wire, io.clock, alloc } {
+    match l.state {
+        failed(pause) => await clock.sleep(pause),
+        up | over => { },
+        opening | done => { return },
+    }
+    await nursery n within longest { _ = try await through(mut l, mut wire, bye) } catch _ { }
+}
 
 // Closing a connection with something unread in it can destroy a reply on its way. So one that was refused hears that
 // nothing more comes, and gets some time to read that and to leave by itself.
-fn let_go(c: mut net.conn, longest: clock.duration) needs { suspend, io.clock, alloc } {
+fn let_go(l: mut link, wire: mut fn(move wire_op) -> passed, longest: clock.duration) needs { suspend, wire, io.clock, alloc } {
     await nursery n within longest {
-        try await net.finish(mut c)
-        while len(try await net.read(mut c, part_size)) > 0 { }
+        _ = try await through(mut l, mut wire, bye)
+        try await net.finish(mut l.sock)
+        while len(try await net.read(mut l.sock, part_size)) > 0 { }
     } catch _ { }
 }
 
 // Goes on to the next head, or behind one to the end of its body, which it adds to `body`. Or to `over`.
-fn read_on(c: mut net.conn, r: mut reader, body: mut vec[u8]) -> step fails net_err | http_err needs { suspend, alloc } {
+fn read_on(l: mut link, wire: mut fn(move wire_op) -> passed, r: mut reader, body: mut vec[u8]) -> step fails net_err | http_err needs { suspend, wire, alloc } {
     while true {
         match try next(mut r) {
-            more => try await hear(mut c, mut r),
+            more => try await hear(mut l, mut wire, mut r),
             step.body => append(mut body, part(r)),
             found => { return found },
         }
@@ -814,7 +903,7 @@ pub type server_limits = copy struct {
     pub goodbye: clock.duration,
     // How long all who are there have to be done, once the program is asked to end.
     pub grace: clock.duration,
-    // What one session may take of memory in bytes, and of time between two waits.
+    // What the answers of one session may take of memory in bytes, and of time between two waits.
     pub memory: i64,
     pub work: clock.duration,
 }
@@ -838,14 +927,47 @@ type core = struct { nth: i64, to: channel.sender[net.conn] }
 // Answers each request with what `answer` makes of it and of `settings`, until the program is asked to end. Then the listener is
 // closed, and whoever is there has the time of grace.
 //
-// Each connection has an isolate of its own. A mistake in `answer`, or too much memory or time, ends that one connection, and
-// all others go on. So `answer` has one task and gets to nothing that others change. It may wait, read files and open
-// connections, which are closed with the isolate.
+// The connection stays with the caller, and the answers to it are made in an isolate that asks for one request at a time. A
+// mistake in `answer`, or too much memory or time, ends that one session, whose client hears `500`, and all others go on. So
+// `answer` has one task and gets to nothing that others change. It may wait, read files and open connections, which are closed
+// with the isolate.
 //
 // One task accepts, on the thread that calls this. A connection stays on the core that it is given to.
 pub fn serve[s: isolate.value](
     l: move net.listener, most: server_limits, settings: s, answer: fnptr(message, s) -> reply needs { suspend, io, par, alloc },
 ) fails net_err needs { suspend, await answer, par, io.net.listen, io.clock, io.proc, alloc }
+    requires most.sessions > 0 and most.cores > 0
+{
+    let front(door, house) = new_house(most)
+    await nursery both {
+        spawn(both, fn[move l, move door] { try await keep_door(move l, move door, house) })
+        await par for nth in 0..most.cores {
+            let given = move_in(house, nth, most)
+            defer await drain(move given, fn(c: move net.conn) { await net.close(move c) })
+            let left = signal.new()
+            await nursery sessions {
+                for await c in given {
+                    spawn(sessions, fn[move c] {
+                        await converse(move c, most, settings, answer, plain)
+                        gone_home(house, nth, left)
+                    })
+                }
+                // Nobody new comes.
+                try await nursery n within most.grace { await last_ones(house, nth, left) }
+            } catch _ { }
+        }
+    } catch e { fail move e }
+}
+
+// The parts of `serve`, for a package that puts something else between a connection and HTTP, as `https` does. A `par for`
+// cannot be given what gets to C, so its few lines around these stand there once more.
+
+// What all cores read, and what the task at the door has for itself.
+pub type house = struct { there: vec[atomic[i64]], free: channel.sender[i64], ready: channel.sender[core] }
+pub type door = struct { places: channel.receiver[i64], cores: channel.receiver[core] }
+pub type front = struct { pub door: door, pub house: house }
+
+pub fn new_house(most: server_limits) -> front needs { par, alloc }
     requires most.sessions > 0 and most.cores > 0
 {
     // Whoever has a place may accept a connection.
@@ -856,39 +978,42 @@ pub fn serve[s: isolate.value](
     for _ in 0..most.cores { push(mut there, atomic.new(0)) }
     // A core says itself that it is there, since a loop need not begin all of its items.
     let channel(ready, cores) = channel.new[core](most.cores)
-    await nursery both {
-        spawn(both, fn[move l, move places, move cores] {
-            var from = move l
-            defer await net.close(move from)
-            await nursery n {
-                spawn(n, fn() {
-                    _ = await proc.asked()
-                    fail asked_to_end
-                })
-                try await shared_out(mut from, places, cores, there)
-            } catch why {
-                match move why { asked_to_end => { }, lost(e) => { fail move e } }
-            }
+    front(door: door(places: move places, cores: move cores), house: house(there: move there, free: move free, ready: move ready))
+}
+
+// The task that accepts, until the program is asked to end. It closes the listener.
+pub fn keep_door(l: move net.listener, d: move door, h: house) fails net_err needs { suspend, par, io.net.listen, io.clock, io.proc, alloc } {
+    var from = move l
+    defer await net.close(move from)
+    let door(places, cores) = move d
+    await nursery n {
+        spawn(n, fn() {
+            _ = await proc.asked()
+            fail asked_to_end
         })
-        await par for nth in 0..most.cores {
-            let channel(to, given) = channel.new[net.conn](most.sessions)
-            defer await drain(move given, fn(c: move net.conn) { await net.close(move c) })
-            _ = offer(ready, core(nth: nth, to: move to))
-            let left = signal.new()
-            await nursery sessions {
-                for await c in given {
-                    spawn(sessions, fn[move c] {
-                        await isolate.run(most.memory, most.work, session, move c, most, settings, answer) catch _ { }
-                        _ = add(there[nth], 0 - 1)
-                        _ = offer(free, 0)
-                        notify(left)
-                    })
-                }
-                // Nobody new comes.
-                try await nursery n within most.grace { while load(there[nth]) > 0 { await wait(left) } }
-            } catch _ { }
-        }
-    } catch e { fail move e }
+        try await shared_out(mut from, places, cores, h.there)
+    } catch why {
+        match move why { asked_to_end => { }, lost(e) => { fail move e } }
+    }
+}
+
+// Makes core `nth` known, and gives where its connections come. They end when nobody new gets in any more.
+pub fn move_in(h: house, nth: i64, most: server_limits) -> channel.receiver[net.conn] needs { par, alloc } {
+    let channel(to, given) = channel.new[net.conn](most.sessions)
+    _ = offer(h.ready, core(nth: nth, to: move to))
+    move given
+}
+
+// A session of core `nth` has ended.
+pub fn gone_home(h: house, nth: i64, left: signal) needs { par } {
+    _ = add(h.there[nth], 0 - 1)
+    _ = offer(h.free, 0)
+    notify(left)
+}
+
+// Waits until core `nth` has no session.
+pub fn last_ones(h: house, nth: i64, left: signal) needs { suspend, par } {
+    while load(h.there[nth]) > 0 { await wait(left) }
 }
 
 // Accepts whoever comes while there are places, and gives each connection to the core with the fewest sessions. Among several
@@ -930,46 +1055,95 @@ fn accepted(l: mut net.listener) -> net.conn fails net_err needs { suspend, io.n
     }
 }
 
-fn session[s: isolate.value](
+// What one session has besides its connection: the reader, how long the client may now say nothing, and what of a request
+// matters for the answer that it has still to get.
+type talking = struct { r: reader, quiet: clock.duration, owed: option[asked] }
+
+// One connection from its first byte to its end, with `wire` between it and HTTP. `serve` calls this for each.
+pub fn converse[s: isolate.value](
     c: move net.conn, most: server_limits, settings: s, answer: fnptr(message, s) -> reply needs { suspend, io, par, alloc },
-) needs { suspend, await answer, io.clock, alloc } {
-    var sock = move c
-    defer await net.close(move sock)
-    // Whoever left does not hear why it ended.
-    await converse(mut sock, most, settings, answer) catch _ { }
+    wire: mut fn(move wire_op) -> passed,
+) needs { suspend, await answer, wire, io.clock, alloc } {
+    var l = linked(move c)
+    defer await unlink(move l)
+    var t = talking(r: new_reader(requests, most.message), quiet: most.head, owed: none)
+    match catch await isolate.run(most.memory, most.work, asking, isolate.outside(fn[mut l, mut wire, mut t](last: option[reply]) {
+        await turn(mut l, mut wire, mut t, most, last)
+    }), settings, answer) {
+        ok(_) => { },
+        // The isolate is gone, with what it had. The connection is not.
+        err(_) => match t.owed {
+            some(a) => await refuse(mut l, mut wire, most, 500, asked(shows_body: a.shows_body, minor: a.minor, stays: false)),
+            none => { },
+        },
+    }
+    await farewell(mut l, mut wire, most.goodbye)
 }
 
-// Answers one request after the other, until one of the two has enough.
-fn converse[s: isolate.value](
-    c: mut net.conn, most: server_limits, settings: s, answer: fnptr(message, s) -> reply needs { suspend, io, par, alloc },
-) fails net_err | timed_out needs { suspend, await answer, io.clock, alloc } {
-    var r = new_reader(requests, most.message)
-    var quiet = most.head
+// The work of one session. It asks for one request at a time, and hands back the reply with the next question.
+fn asking[s: isolate.value](
+    ask: mut fn(option[reply]) -> option[message] needs { suspend, alloc }, settings: s,
+    answer: fnptr(message, s) -> reply needs { suspend, io, par, alloc },
+) needs { suspend, await answer, alloc } {
+    var last: option[reply] = none
     while true {
-        let status = match catch await read_request(mut c, mut r, most, quiet) {
-            ok(m) => {
-                let asked = asked_in_head(m.head, stays(r))
-                match catch written_reply(await box answer(m, settings), asked) {
-                    ok(out) => {
-                        try await nursery n within most.reply { try await say(mut c, out) }
-                        // It said that this was its last request, so nothing unread can be left.
-                        if not stays(r) { return }
-                        quiet = most.idle
-                        continue
-                    },
-                    // A reply that cannot be written is a mistake of `answer`.
-                    err(_) => 500,
-                }
-            },
-            err(rejected(status)) => status,
-            err(gone) => { return },
-        }
-        let why = text(status, "{status} {words_of(status)}\n")
-        let out = written_reply(why, for_refused()) catch _ { return }
-        try await nursery n within most.reply { try await say(mut c, out) }
-        await let_go(mut c, most.goodbye)
-        return
+        let m = match await ask(last) { some(m) => m, none => { return } }
+        last = some(await box answer(m, settings))
     }
+}
+
+// Sends the reply to the last request, if there is one, and reads the next. None where the session is over.
+fn turn(l: mut link, wire: mut fn(move wire_op) -> passed, t: mut talking, most: server_limits, last: option[reply]) -> option[message]
+    needs { suspend, wire, io.clock, alloc }
+{
+    match last {
+        some(r) => if not await replied(mut l, mut wire, mut t, most, r) { return none },
+        none => { },
+    }
+    match catch await read_request(mut l, mut wire, mut t, most) {
+        ok(m) => {
+            t.owed = some(asked_in_head(m.head, stays(t.r)))
+            some(move m)
+        },
+        err(rejected(status)) => {
+            await refuse(mut l, mut wire, most, status, for_refused())
+            none
+        },
+        err(gone) => none,
+    }
+}
+
+// Whether another request may follow.
+fn replied(l: mut link, wire: mut fn(move wire_op) -> passed, t: mut talking, most: server_limits, r: reply) -> bool
+    needs { suspend, wire, io.clock, alloc }
+{
+    let a = match t.owed { some(a) => a, none => { return false } }
+    // From here on the client has begun to get it, and nothing else can be said.
+    t.owed = none
+    let out = match catch written_reply(r, a) {
+        ok(made) => made,
+        // A reply that cannot be written is a mistake of `answer`.
+        err(_) => {
+            await refuse(mut l, mut wire, most, 500, asked(shows_body: a.shows_body, minor: a.minor, stays: false))
+            return false
+        },
+    }
+    await nursery n within most.reply { try await say(mut l, mut wire, move out) } catch _ {
+        // A part may be on its way, and nothing more may follow it.
+        l.state = done
+        return false
+    }
+    t.quiet = most.idle
+    // It said that this was its last request, so nothing unread can be left.
+    stays(t.r)
+}
+
+fn refuse(l: mut link, wire: mut fn(move wire_op) -> passed, most: server_limits, status: i64, a: asked)
+    needs { suspend, wire, io.clock, alloc }
+{
+    let out = written_reply(text(status, "{status} {words_of(status)}\n"), a) catch _ { return }
+    await nursery n within most.reply { try await say(mut l, mut wire, move out) } catch _ { return }
+    await let_go(mut l, mut wire, most.goodbye)
 }
 
 fn written_reply(r: reply, asked: asked) -> vec[u8] fails http_err needs { alloc } {
@@ -981,20 +1155,24 @@ fn written_reply(r: reply, asked: asked) -> vec[u8] fails http_err needs { alloc
     move out
 }
 
-fn read_request(c: mut net.conn, r: mut reader, most: server_limits, quiet: clock.duration) -> message fails refusal needs { suspend, io.clock, alloc } {
+fn read_request(l: mut link, wire: mut fn(move wire_op) -> passed, t: mut talking, most: server_limits) -> message fails refusal
+    needs { suspend, wire, io.clock, alloc }
+{
     // Nobody waits for an answer here.
-    if is_idle(r) { await nursery n within quiet { try await hear(mut c, mut r) } catch _ { fail gone } }
+    if is_idle(t.r) { await nursery n within t.quiet { try await hear(mut l, mut wire, mut t.r) } catch _ { fail gone } }
     var body: vec[u8] = []
-    let found = try await in_time(mut c, mut r, mut body, most.head)
+    let found = try await in_time(mut l, mut wire, mut t.r, mut body, most.head)
     if found == over { fail gone }
     // Whoever reads nothing may have left no room even for that.
-    if waits(r) { await nursery n within most.reply { try await say(mut c, bytes(go_on)) } catch _ { fail gone } }
-    _ = try await in_time(mut c, mut r, mut body, most.body)
-    message(head: take_head(mut r), body: move body)
+    if waits(t.r) { await nursery n within most.reply { try await say(mut l, mut wire, copy bytes(go_on)) } catch _ { fail gone } }
+    _ = try await in_time(mut l, mut wire, mut t.r, mut body, most.body)
+    message(head: take_head(mut t.r), body: move body)
 }
 
-fn in_time(c: mut net.conn, r: mut reader, body: mut vec[u8], longest: clock.duration) -> step fails refusal needs { suspend, io.clock, alloc } {
-    match catch await nursery n within longest { try await read_on(mut c, mut r, mut body) } {
+fn in_time(l: mut link, wire: mut fn(move wire_op) -> passed, r: mut reader, body: mut vec[u8], longest: clock.duration) -> step fails refusal
+    needs { suspend, wire, io.clock, alloc }
+{
+    match catch await nursery n within longest { try await read_on(mut l, mut wire, mut r, mut body) } {
         ok(found) => found,
         err(timed_out) => { fail rejected(408) },
         err(_) => match r.state {
@@ -1020,37 +1198,58 @@ pub fn get(address: str, most: client_limits) -> message fails net_err | http_er
     try await ask("GET", address, [], [], most)
 }
 
-// `https` is `not_built`.
+// `https` is `not_built` here: the package `https` asks such.
 pub fn ask(
     method: str, address: str, fields: slice[field], body: slice[u8], most: client_limits,
 ) -> message fails net_err | http_err | url_err | timed_out needs { suspend, io.net.connect, io.clock, alloc } {
+    let q = try prepare(method, address, fields, body, "http")
+    try await fetch(q, most, plain)
+}
+
+// What a request for an address of that scheme comes to: where to connect, the host that it names, and what is sent.
+pub type outgoing = struct { pub to: string, pub host: string, pub method: string, pub out: vec[u8] }
+
+pub fn prepare(method: str, address: str, fields: slice[field], body: slice[u8], scheme: str) -> outgoing fails url_err | http_err needs { alloc } {
     let u = try url.read(address)
     if url.scheme(u) == "" { fail relative }
     let to = match url.address(u) { some(to) => move to, none => { fail no_host } }
-    if url.scheme(u) != "http" { fail not_built }
+    if url.scheme(u) != scheme { fail not_built }
     var w = new_writer()
     try put_request(mut w, method, url.target(u), url.authority(u), fields, if len(body) == 0 { nothing } else { exactly(len(body)) })
     try put_body(mut w, body)
     try put_end(mut w)
+    let writer(out, _) = move w
+    outgoing(to: move to, host: copy url.host(u), method: copy method, out: move out)
+}
+
+// Asks it on a connection of its own, with `wire` between that and HTTP.
+pub fn fetch(q: outgoing, most: client_limits, wire: mut fn(move wire_op) -> passed) -> message fails net_err | http_err | timed_out
+    needs { suspend, wire, io.net.connect, io.clock, alloc }
+{
     try await nursery n within most.time {
-        var c = try await net.connect(to)
-        defer await net.close(move c)
-        try await exchange(mut c, method, w.out, most.message)
+        var l = linked(try await net.connect(q.to))
+        defer await unlink(move l)
+        let found = try await exchange(mut l, mut wire, q, most.message)
+        await farewell(mut l, mut wire, sec(1))
+        found
     }
 }
 
-fn exchange(c: mut net.conn, method: str, out: slice[u8], most: limits) -> message fails net_err | http_err needs { suspend, alloc } {
+fn exchange(l: mut link, wire: mut fn(move wire_op) -> passed, q: outgoing, most: limits) -> message fails net_err | http_err
+    needs { suspend, wire, alloc }
+{
+    try await greet(mut l, mut wire)
     var r = new_reader(replies, most)
-    asks(mut r, method)
+    asks(mut r, q.method)
     // A server may refuse a long request before it has read all of it, so there can be an answer all the same.
-    let sent = catch await say(mut c, out)
+    let sent = catch await say(mut l, mut wire, copy q.out)
     var body: vec[u8] = []
-    let found = catch await read_on(mut c, mut r, mut body)
+    let found = catch await read_on(mut l, mut wire, mut r, mut body)
     if found != ok(head) {
         match move sent { ok(_) => { }, err(e) => { fail move e } }
         match move found { ok(_) => { fail disconnected }, err(e) => { fail move e } }
     }
-    _ = try await read_on(mut c, mut r, mut body)
+    _ = try await read_on(mut l, mut wire, mut r, mut body)
     message(head: take_head(mut r), body: move body)
 }
 
@@ -1233,6 +1432,8 @@ test "nobody writes a line that was not meant" {
 fn shares(m: message, whole: i64) -> reply needs { suspend, io.clock, alloc } {
     let by = path(m.head)
     if by == "/slow" { await clock.sleep(sec(3)) }
+    if by == "/large" { return text(200, repeat("x", 3 << 20)) }
+    if by == "/long" { while by != "" { } }
     if by == "/bad" { return reply(status: 200, fields: [field(name: "x", value: "a\r\nb")], body: []) }
     text(200, "{whole / unwrap_or(parse_i64(by[1..len(by)]), 1)}{utf8.repaired(m.body)}")
 }
@@ -1242,6 +1443,7 @@ fn answers(paths: slice[string]) -> string fails net_err needs { suspend, par, i
     let l = try await net.listen("127.0.0.1:80")
     var most = server_defaults()
     most.sessions = 1
+    most.memory = mb(1)
     var out = ""
     await nursery n within sec(100) {
         spawn(n, fn[move l] { try await serve(move l, most, 12, shares) })
@@ -1255,7 +1457,10 @@ fn answers(paths: slice[string]) -> string fails net_err needs { suspend, par, i
 }
 
 test "a mistake in an answer ends one connection and no other" {
-    assert (catch await answers(["/3", "/0", "/4", "/slow", "/bad"])) == ok("200 4!;disconnected;200 3!;200 12!;500 500 Internal Server Error\n;")
+    let broke = "500 500 Internal Server Error\n;"
+    assert (catch await answers(["/3", "/0", "/4", "/slow", "/bad"])) == ok("200 4!;{broke}200 3!;200 12!;{broke}")
+    // So does one that takes too much memory or too long.
+    assert (catch await answers(["/large", "/long", "/2"])) == ok("{broke}{broke}200 6!;")
 }
 
 // Fills all the room on the way to it with the reply to a request that is `size` long, and then wants to be told to go on.
