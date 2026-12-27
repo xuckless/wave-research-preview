@@ -81,7 +81,7 @@ fn dumped(src: str) -> string needs { alloc } {
         return replace(mut w.out, "")
     }
     dump.tokens(mut w, src, toks)
-    match parse.parse("{src}") {
+    match parse.parse(copy src) {
         parsed(t, seen) => {
             dump.mark(mut w, "tree")
             dump.file(mut w, t)
@@ -100,7 +100,7 @@ fn verified(src: str) -> option[string] needs { alloc } {
     let toks = lex.lex(src, whole, mut slips) catch _ { return none }
     if not lex.in_order(toks, whole) { return some("tokens do not stand in order") }
     if not lex.covers(src, whole, toks) { return some("tokens do not cover all that is no blank") }
-    let read = parse.parse("{src}")
+    let read = parse.parse(copy src)
     if not parse.sound(read) { return some("a part of the tree does not lie in the whole") }
     if read is parsed(t, seen) {
         if not fmt.same_meaning(src, fmt.lay_out(t, seen)) { return some("the layout does not give the same tree again") }
@@ -116,7 +116,7 @@ fn run_pass(pass: str, src: str) -> i64 needs { alloc } {
             let toks = lex.lex(src, span.whole(src), mut slips) catch _ { return 0 }
             len(toks)
         },
-        "parse" => match parse.parse("{src}") {
+        "parse" => match parse.parse(copy src) {
             parsed(_, toks) => len(toks),
             refused(found) => len(found),
         },

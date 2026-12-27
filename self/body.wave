@@ -391,7 +391,7 @@ fn leaf(p: mut cursor.parser) -> option[tree.expr_kind] fails diag needs { alloc
 fn raw_text(written: str) -> string needs { alloc } {
     var marks = 0
     while written[1 + marks] == '#' { marks += 1 }
-    "{written[marks + 2..len(written) - marks - 1]}"
+    copy written[marks + 2..len(written) - marks - 1]
 }
 
 // The bits of the nearest `f64`, which is infinity where the number is too large for one.

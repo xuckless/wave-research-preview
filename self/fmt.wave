@@ -46,7 +46,7 @@ type open = copy struct {
 pub fn format(src: str) -> string fails diag needs { alloc }
     audit ensures same_meaning(src, result)
 {
-    match parse.parse("{src}") {
+    match parse.parse(copy src) {
         refused(found) => {
             var errors = move found
             fail remove_at(mut errors, 0)
@@ -206,7 +206,7 @@ fn spaced(b: pieces.piece, p: pieces.piece, src: str, list: bool) -> bool {
 
 // The tree, printed without places, and then the comments in order. Two texts that give the same differ in layout only.
 fn meaning(src: str) -> option[string] needs { alloc } {
-    match parse.parse("{src}") {
+    match parse.parse(copy src) {
         refused(_) => none,
         parsed(t, toks) => {
             var w = dump.new(places_hidden)
@@ -227,7 +227,7 @@ fn meaning(src: str) -> option[string] needs { alloc } {
 pub fn same_meaning(before: str, after: str) -> bool needs { alloc } {
     let was = meaning(before)
     if was == none or was != meaning(after) { return false }
-    match parse.parse("{after}") {
+    match parse.parse(copy after) {
         refused(_) => false,
         parsed(t, toks) => lay_out(t, toks) == after,
     }

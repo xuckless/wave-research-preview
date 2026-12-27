@@ -60,11 +60,11 @@ fn file(p: mut cursor.parser) fails diag needs { alloc } {
 fn quoted_at(p: cursor.parser) -> option[string] needs { alloc } {
     let written = text_at(p, p.i)
     match kind_at(p, 0) {
-        t_str => some("{written[1..len(written) - 1]}"),
+        t_str => some(copy written[1..len(written) - 1]),
         t_raw => {
             var marks = 0
             while written[1 + marks] == '#' { marks += 1 }
-            some("{written[marks + 2..len(written) - marks - 1]}")
+            some(copy written[marks + 2..len(written) - marks - 1])
         },
         t_name | t_sym | t_int | t_float | t_char | t_newline | t_end => none,
     }
@@ -303,7 +303,7 @@ test "a tree for what is right, and each mistake for what is not" {
 
 fn read(src: str) -> string needs { alloc } {
     var out = ""
-    match parse("{src}") {
+    match parse(copy src) {
         parsed(_, _) => { },
         refused(found) => { for d in found { append(mut out, "{d.at.line}:{d.at.col} ") } },
     }
