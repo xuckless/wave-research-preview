@@ -1,0 +1,8 @@
+// E0402 what is moved on further down needs an `errdefer` up to there
+import fs
+
+fn save(path: str, data: slice[u8]) fails fs_err needs { suspend, io.fs.write } {
+    var t = try await fs.create_temp(path)
+    try await fs.write(mut t, data)
+    try await fs.persist(move t, path)
+}
