@@ -127,3 +127,12 @@ with an internal error where a view holds nothing though a part of it holds some
 ## Open, for the owner to decide
 
 Nothing from the first round.
+
+## Generators that were deleted, given five planted mistakes each
+
+One line each, 2026-12-27: what was planted and noticed, run for 25 to 200 s against this state.
+
+- `exports`: a negative length and a null list with a length were noticed; a length no list has was not (C never passed one; it does now, and it is noticed); an empty null list left as it is and a half changed object used again are not. Back.
+- `nests`: rows of a drop, a last element, a row's last word, keys of a map and the first slot of a pool: all noticed. Nothing missed, so nothing was mended. Stays deleted.
+- `shapes`: four mistakes of the memory rules noticed; that what a task holds is not held was not, also with a draw that reaches for it. Stays deleted.
+- `split`: a shared C name, private things seen and one name imported twice were noticed; a missing import and a private field of another module were not. It also no longer fits the language (circles, `E0608`, 18 programs with names it cannot cut). Stays deleted.

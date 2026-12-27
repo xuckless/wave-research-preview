@@ -43,6 +43,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tools/views.py` | Programs for `holes.py` that put views into lists, caught values and written types, then change what was viewed |
 | `tools/frames.py` | Programs for `fuzz.py` that give functions that wait to each other. A checked build stops when a frame comes from the heap and no signature says `alloc` |
 | `tools/loops.py` | Loops for `fuzz.py` at both ends of each width of number, and `while` loops with steps as large as fit |
+| `tools/exports.py` | Random exports, and C that calls them, from two threads and wrongly. `mistakes` plants errors |
 | `tools/choices.py` | Hides a function that does what it may not in choices inside of choices, beside a harmless twin that must be accepted |
 | `tools/cores.py` | Programs with `par for` and atomics for `fuzz.py` and `tests/par.py`, and a model that knows what they print |
 | `tools/fuzz.py` | Runs random programs interpreted and compiled, and compares |
