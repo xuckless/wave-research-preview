@@ -1670,9 +1670,11 @@ impl Cx<'_> {
             }
             Origin::Ref { .. } => {
                 let name = self.locals[i].name.clone();
-                let d = self.say("E0212", e.at, format!("`{name}` is only lent here, so it cannot be given away"));
+                // No program has the name of what an `else` takes out, which stands for the value in front of it.
+                let (what, copy) = if name == "else" { ("what this option holds".to_string(), "`copy` it".to_string()) } else { (format!("`{name}`"), format!("`copy {name}`")) };
+                let d = self.say("E0212", e.at, format!("{what} is only lent here, so it cannot be given away"));
                 if !once {
-                    d.put(e.at, "copy ", format!("`copy {name}`"));
+                    d.put(e.at, "copy ", copy);
                 }
                 self.owning(i);
             }
@@ -1684,7 +1686,7 @@ impl Cx<'_> {
         let front = self.matched.get(&self.locals[i].at.start).copied();
         let d = self.diags.last_mut().unwrap();
         match front {
-            Some(at) => drop(d.put(at, "move ", "take what is matched apart with `match move …`")),
+            Some(at) => drop(d.put(at, "move ", if self.locals[i].name == "else" { "write `move` in front, and `else` takes what it holds" } else { "take what is matched apart with `match move …`" })),
             None if i < self.params => drop(d.hint("take the parameter by `move`")),
             None => {}
         }
@@ -3807,9 +3809,14 @@ impl Cx<'_> {
         }
     }
 
-    /// `f() else { … }`. A call that can fail is a `catch` whose error has no name. An `option` is a `match` of two arms.
+    /// `e else { … }`. A call that can fail is a `catch` whose error has no name. An `option` is a `match` of two arms.
     fn otherwise(&mut self, inner: &Expr, body: &ast::Block, want: Option<&Ty>, at: Span) -> Ex {
         let (wait, call) = awaited(inner);
+        // Of an `option` it is the `match`, so `move x else { … }` takes `x` as `match move x` does.
+        let (mode, inner) = match &inner.kind {
+            ExprKind::Unary(UnOp::Move, taken) => (Mode::Move, &**taken),
+            _ => (Mode::Read, inner),
+        };
         let value = match self.marked(call, want, Marks { handled: true, wait, front: at }) {
             Some(mut value) if matches!(&value.kind, ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. } if !fails.is_empty()) => {
                 if !matches!(self.w.class(&value.ty), Class::View) && value.lends(self.w).is_none() {
@@ -3823,12 +3830,17 @@ impl Cx<'_> {
                 return self.chosen(Ex { at, ty, kind: ExKind::CatchBlock(Box::new(value), error, body) });
             }
             Some(value) => value,
-            None if matches!(call.kind, ExprKind::Unary(UnOp::Try, _)) => self.expr(inner, None),
-            None => return self.bad("E0120", inner.at, "`else` stands behind one call, which can fail or gives an `option`".into()),
+            None => self.expr(inner, None),
         };
-        if value.ty != Ty::Never && !value.ty.is("option") {
-            return self.bad("E0120", inner.at, format!("`else` stands behind a call that can fail or gives an `option`, and this gives a `{}`", value.ty));
+        if value.ty != Ty::Never && !peel(&value.ty).is("option") {
+            return self.bad("E0120", inner.at, format!("`else` stands behind what gives an `option`, or a call that can fail, and this gives a `{}`", value.ty));
         }
+        let mode = if mode == Mode::Move && value.fresh(self.w) {
+            self.free_to_take(at, "", &value);
+            Mode::Read
+        } else {
+            mode
+        };
         // A word of the language, so no program has this name. It stands in the C, so it is one word.
         let held = Name { at: inner.at, text: "else".into() };
         let arm = |name: &str, parts, body| {
@@ -3839,7 +3851,7 @@ impl Cx<'_> {
             arm("some", vec![ast::Pattern { at: inner.at, kind: PatternKind::Name(held.text.clone()) }], Expr { at: inner.at, kind: ExprKind::Name(held.text) }),
             arm("none", vec![], Expr { at: body.at, kind: ExprKind::Block(body.clone()) }),
         ];
-        self.matched(Mode::Read, value, &arms, want, at)
+        self.matched(mode, value, &arms, want, at)
     }
 
     fn matching(&mut self, mode: Mode, written: &Expr, arms: &[ast::Arm], want: Option<&Ty>, at: Span) -> Ex {

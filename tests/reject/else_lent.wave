@@ -1,0 +1,6 @@
+// E0312 the name refers into the variable, as after `match`, so it may not change
+fn f(want: mut option[string]) needs { alloc } {
+    let name: str = want else { return }
+    want = none
+    _ = len(name)
+}

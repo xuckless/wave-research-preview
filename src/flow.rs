@@ -1184,6 +1184,10 @@ impl<'a> Walk<'a> {
 
     fn outlives(&mut self, p: &Place, at: Span) {
         let (name, born) = (self.name(p), self.locals[p.local].at);
+        // What an `else` takes out of a value without a name has no name either.
+        if name == "else" {
+            return self.say("E0304", at, "this refers into what `else` takes from a value without a name, which ends here".into(), vec![(born, "the value without a name".into())], Some("give that value a name with `let` first, or take out a `copy`"));
+        }
         self.say("E0304", at, format!("this refers into `{name}`, which ends here"), vec![(born, format!("`{name}` is declared here"))], Some("return an owned value, or declare the variable further out"));
     }
 

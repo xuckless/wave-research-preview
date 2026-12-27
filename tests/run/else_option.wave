@@ -1,0 +1,51 @@
+// `e else { … }` on any `option` is `match e { some(x) => x, none => … }`.
+import term
+
+type shelf = struct { name: option[string], count: option[i64], deep: box[option[i64]] }
+
+fn take(n: move option[string]) -> string needs { alloc } { move n else { "moved none" } }
+
+fn show(s: shelf, v: vec[option[i64]]) -> i64 {
+    let a = s.count else { 1 }
+    let b = v[0] else { 2 }
+    let c = s.deep else { 3 }
+    let d = (if a > 1 { s.count } else { none }) else { 4 }
+    a + b + c + d
+}
+
+fn name_of(s: shelf) -> str from s {
+    s.name else { "nobody" }
+}
+
+fn main() needs { io.term, alloc } {
+    var s = shelf(name: some("ann"), count: some(10), deep: box some(20))
+    if true {
+        let n = name_of(s)
+        term.print(n)
+    }
+    term.print("{show(s, [none])}")
+    let w = copy s.name else { "x" }
+    term.print(w)
+    var want: option[string] = some("mine")
+    let got = move want else { return }
+    term.print(got)
+    var other: option[string] = none
+    term.print(take(move other))
+    let k = s.count else {
+        s.count = some(1)
+        0
+    }
+    s.count = none
+    term.print("{k}")
+    // The block of a `none` holds nothing, so it may change what gave none.
+    let m = s.count else {
+        s.count = some(5)
+        0
+    }
+    term.print("{m} {s.count}")
+    s.count = none
+    if s.count is some(z) { term.print("{z}") } else {
+        let y = s.count else { 8 }
+        term.print("{y}")
+    }
+}

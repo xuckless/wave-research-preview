@@ -1,0 +1,4 @@
+// E0304 what is taken from a value without a name ends with the `else`
+fn made() -> option[string] needs { alloc } { some("x") }
+
+fn f(s: str) -> str from s needs { alloc } { made() else { "d" } }
