@@ -79,18 +79,21 @@ static const int KINDS[] = {
     [S2N_ERR_T_USAGE] = WAVE_TLS_OURS,
 };
 
-/* Which alert says each failure to the other side. s2n-tls would only say `close_notify`, since how soon an alert comes could
- * tell how far a guess got. Here nothing goes out before the pause is over, see tls.wave. */
+/* What fails for one of these reasons tells nothing secret, and is said to the other side by an alert of its own. Every other
+ * failure is one and the same from outside: `bad_record_mac`, after a pause. So nobody who forges records learns how far one
+ * got. s2n-tls itself would only say `close_notify`, and here nothing goes out before the pause is over, see tls.wave.
+ *
+ * The policy above has no CBC suite, only AES-GCM and ChaCha20-Poly1305, so there is no padding that could be checked
+ * before a tag. s2n-tls draws its pause for a header that it refuses and for a record that does not open. It draws none for
+ * what it finds once a record is open: a TLS 1.3 record of nothing but padding, one that is too long in there, or a content
+ * type that nobody knows. Only who has the keys can make such a record, and it is answered like the others all the same. */
 static const uint8_t SAYS[] = {
-    [WAVE_TLS_BROKEN] = S2N_TLS_ALERT_DECODE_ERROR,
     [WAVE_TLS_NOTHING_SHARED] = S2N_TLS_ALERT_HANDSHAKE_FAILURE,
     [WAVE_TLS_WRONG_NAME] = S2N_TLS_ALERT_BAD_CERTIFICATE,
     [WAVE_TLS_UNKNOWN_ROOT] = S2N_TLS_ALERT_UNKNOWN_CA,
     [WAVE_TLS_EXPIRED] = S2N_TLS_ALERT_CERTIFICATE_EXPIRED,
     [WAVE_TLS_NOT_YET_VALID] = S2N_TLS_ALERT_BAD_CERTIFICATE,
     [WAVE_TLS_BAD_CERTIFICATE] = S2N_TLS_ALERT_BAD_CERTIFICATE,
-    [WAVE_TLS_NO_MEMORY] = S2N_TLS_ALERT_INTERNAL_ERROR,
-    [WAVE_TLS_OURS] = S2N_TLS_ALERT_INTERNAL_ERROR,
 };
 
 static int meaning(int error) {
@@ -178,6 +181,15 @@ static void say(struct wave_tls_session *s, uint8_t alert) {
     if (!s->with->reader_alert_out) s->with->reader_alert_out = alert;
 }
 
+/* The session is over, for `how`, which s2n_errno still says more of. */
+static void fails(struct wave_tls_session *s, int how) {
+    uint8_t own = (size_t)how < sizeof SAYS ? SAYS[how] : 0;
+    say(s, own ? own : S2N_TLS_ALERT_BAD_RECORD_MAC);
+    struct s2n_connection *with = s->with;
+    /* Drawn as s2n-tls draws its own. */
+    if (!own && !s2n_connection_get_delay(with)) s2n_result_ignore(s2n_connection_apply_error_blinding(&with));
+}
+
 static size_t least(size_t a, size_t b) { return a < b ? a : b; }
 
 static int comes(void *at, uint8_t *to, uint32_t len) {
@@ -230,7 +242,7 @@ static void lend(struct wave_tls_session *s, const uint8_t *in, size_t have, int
 /* `result` of s2n-tls as one of ours. */
 static int over(struct wave_tls_session *s, int64_t result, s2n_blocked_status blocked) {
     int how = result < 0 ? meaning(s2n_errno) : WAVE_TLS_DONE;
-    if (how != WAVE_TLS_DONE && (size_t)how < sizeof SAYS && SAYS[how]) say(s, s2n_errno == S2N_ERR_DECRYPT ? S2N_TLS_ALERT_BAD_RECORD_MAC : SAYS[how]);
+    if (how == WAVE_TLS_BROKEN || how >= WAVE_TLS_NOTHING_SHARED) fails(s, how);
     s->in = NULL, s->out = NULL, s->went = NULL;
     return how == WAVE_TLS_WANTS_BYTES && blocked == S2N_BLOCKED_ON_WRITE ? WAVE_TLS_WANTS_ROOM : how;
 }

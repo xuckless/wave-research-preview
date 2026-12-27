@@ -43,7 +43,7 @@ TIMED = [
     ("idle", "close_notify; waited"),
 ]
 # These take as long as the pause of `tls`, so they are asked once, beside all the others.
-ONCE = [("junk", '200 "hello"; remote error: tls: bad record MAC; waited')]
+ONCE = [("forged", '200 "hello"; sealed here: HTTP/1.1 200 OK; other answers []')]
 # In milliseconds: the little, and what keeps a hang from lasting, in seconds. No row depends on how fast the machine is.
 LITTLE, PATIENCE = "5000", 600
 # Certificate, roots, the name that Go asks for, and what it says of it. Ours hears that it was refused.

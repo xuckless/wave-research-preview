@@ -10,13 +10,20 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -181,6 +188,95 @@ func (c client) greeting() []byte {
 	return b[:n]
 }
 
+// A connection that keeps what it takes to seal a record of its own on it.
+type tap struct {
+	net.Conn
+	read, log bytes.Buffer
+}
+
+func (t *tap) Read(b []byte) (int, error) {
+	n, err := t.Conn.Read(b)
+	t.read.Write(b[:n])
+	return n, err
+}
+
+func (c client) tapped() (*tls.Conn, net.Conn, *tap) {
+	under := c.plain()
+	t := &tap{Conn: under}
+	config := c.config.Clone()
+	config.ClientSessionCache, config.KeyLogWriter = nil, &t.log
+	conn := tls.Client(t, config)
+	must(conn.Handshake())
+	return conn, under, t
+}
+
+// The content type that the header of a TLS 1.2 record has, and what is sealed.
+type record struct {
+	kind    byte
+	content string
+}
+
+// The client's first record behind the handshake, sealed with the keys that the connection has for it. RFC 8446, sections
+// 5.2 and 7.3, and RFC 5246, sections 5, 6.2.3.3 and 6.3 with RFC 5288.
+func (t *tap) seal(state tls.ConnectionState, r record) []byte {
+	suite, size := sha256.New, 16
+	if strings.HasSuffix(tls.CipherSuiteName(state.CipherSuite), "_SHA384") {
+		suite, size = sha512.New384, 32
+	}
+	secrets := map[string][]string{}
+	for _, line := range strings.Split(t.log.String(), "\n") {
+		if f := strings.Fields(line); len(f) == 3 {
+			secrets[f[0]] = f[1:]
+		}
+	}
+	unhex := func(s string) []byte {
+		b, err := hex.DecodeString(s)
+		must(err)
+		return b
+	}
+	gcm := func(key []byte) cipher.AEAD {
+		block, err := aes.NewCipher(key)
+		must(err)
+		aead, err := cipher.NewGCM(block)
+		must(err)
+		return aead
+	}
+	length := func(n int) []byte { return binary.BigEndian.AppendUint16(nil, uint16(n)) }
+	if state.Version == tls.VersionTLS13 {
+		secret := unhex(secrets["CLIENT_TRAFFIC_SECRET_0"][1])
+		expand := func(label string, n int) []byte {
+			info := append(length(n), byte(len("tls13 "+label)))
+			out, err := hkdf.Expand(suite, secret, string(append(append(info, "tls13 "+label...), 0)), n)
+			must(err)
+			return out
+		}
+		aead := gcm(expand("key", size))
+		header := append([]byte{23, 3, 3}, length(len(r.content)+aead.Overhead())...)
+		return aead.Seal(header, expand("iv", 12), []byte(r.content), header)
+	}
+	// The random of the server is in its first message, behind the header of the record, of the message and its version.
+	seed := append([]byte("key expansion"), t.read.Bytes()[11:43]...)
+	seed = append(seed, unhex(secrets["CLIENT_RANDOM"][0])...)
+	mac := func(parts ...[]byte) []byte {
+		h := hmac.New(suite, unhex(secrets["CLIENT_RANDOM"][1]))
+		for _, p := range parts {
+			h.Write(p)
+		}
+		return h.Sum(nil)
+	}
+	var block []byte
+	for a := mac(seed); len(block) < 2*size+8; a = mac(a) {
+		block = append(block, mac(a, seed)...)
+	}
+	aead := gcm(block[:size])
+	// The first record was `Finished`, so this one has the number 1.
+	number := binary.BigEndian.AppendUint64(nil, 1)
+	nonce := append(append([]byte{}, block[2*size:2*size+4]...), number...)
+	aad := append(append(append([]byte{}, number...), r.kind, 3, 3), length(len(r.content))...)
+	out := append([]byte{r.kind, 3, 3}, length(8+len(r.content)+aead.Overhead())...)
+	return aead.Seal(append(out, number...), nonce, []byte(r.content), aad)
+}
+
 // Whether at least that many seconds went by since `start`. A wait is never too short on a busy machine, if `start` is taken
 // before what makes the other side begin to wait. How long it may be is not asked: that the other side ends it shows in what
 // comes then.
@@ -258,26 +354,61 @@ var does = map[string]func(client) string{
 		conn.NetConn().Close()
 		return "cut; " + c.still()
 	},
-	// A record that nobody made: nothing comes back for as long as `tls` pauses, and the others are served meanwhile. It is
-	// asked on several connections at once, since a pause of its own is drawn for each.
-	"junk": func(c client) string {
-		answers := make(chan string)
-		const connections = 8
-		for range connections {
+	// Records that no peer in order sends, each on a connection of its own. All have to be answered in the same way, and none
+	// before a pause is over. Some are sealed with the keys of the connection, and are wrong only in what is found in them.
+	"forged": func(c client) string {
+		junk := strings.Repeat("j", 32)
+		raw := map[string]string{
+			"a tag that is wrong": "\x17\x03\x03\x00\x20" + junk,
+			"too short for a tag": "\x17\x03\x03\x00\x05jjjjj",
+			"nothing in it":       "\x17\x03\x03\x00\x00",
+			"longer than allowed": "\x17\x03\x03\x49\x00" + strings.Repeat("j", 0x4900),
+			"a type outside":      "\x63\x03\x03\x00\x20" + junk,
+			// A first byte with its high bit set is read as a header of SSLv2, with the length in the first two bytes.
+			"one from before TLS":  "\x80\x20" + junk + junk,
+			"a version that is no": "\x17\x05\x05\x00\x20" + junk,
+		}
+		// What TLS 1.3 finds behind the tag: the content, its type, and as many zeros as whoever sends likes.
+		sealed := map[string]record{"a type inside": {23, "x\x99"}, "nothing but padding": {23, strings.Repeat("\x00", 32)}, "too long inside": {23, strings.Repeat("x", 16500) + "\x17"}}
+		if c.config.MaxVersion == tls.VersionTLS12 {
+			sealed = map[string]record{"a type that nobody knows": {0x63, "x"}}
+		}
+		type answer struct{ name, said string }
+		answers := make(chan answer)
+		for name, bytes := range raw {
 			go func() {
-				conn := c.secure()
+				conn, under, _ := c.tapped()
 				start := time.Now()
-				conn.NetConn().Write([]byte("\x17\x03\x03\x00\x20" + strings.Repeat("j", 32)))
-				other := c.still()
+				under.Write([]byte(bytes))
 				_, how := end(conn)
-				answers <- other + "; " + how + "; " + waited(start, 9)
+				answers <- answer{name, how + "; " + waited(start, 9)}
 			}()
 		}
-		all := map[string]bool{}
-		for range connections {
-			all[<-answers] = true
+		for name, r := range sealed {
+			go func() {
+				conn, under, keys := c.tapped()
+				start := time.Now()
+				under.Write(keys.seal(conn.ConnectionState(), r))
+				_, how := end(conn)
+				answers <- answer{name, how + "; " + waited(start, 9)}
+			}()
 		}
-		return strings.Join(slices.Sorted(maps.Keys(all)), " | ")
+		var others []string
+		for range len(raw) + len(sealed) {
+			if a := <-answers; a.said != "remote error: tls: bad record MAC; waited" {
+				others = append(others, a.name+": "+a.said)
+			}
+		}
+		slices.Sort(others)
+		// That the sealing is right: a request sealed in the same way is answered.
+		conn, under, keys := c.tapped()
+		good := record{23, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"}
+		if c.config.MaxVersion == tls.VersionTLS13 {
+			good.content += "\x17"
+		}
+		under.Write(keys.seal(conn.ConnectionState(), good))
+		first, _ := end(conn)
+		return fmt.Sprintf("%s; sealed here: %s; other answers %q", c.still(), first, others)
 	},
 	"no_tls": func(c client) string {
 		conn := c.plain()

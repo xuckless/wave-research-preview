@@ -19,7 +19,8 @@
 // valid today. Nothing here switches that off. A test makes a root of its own and trusts that.
 //
 // Whoever is done calls `end` and sends what it wrote. Without that the other side cannot know whether something is missing. After
-// a failure `end` tells the other side why, but only once `pause` is over, and the connection has to stay open until then:
+// a failure `end` tells the other side why, where that is about certificates or about finding nothing that both speak, and
+// otherwise only that a record was broken. It does so only once `pause` is over, and the connection has to stay open until then:
 //
 //     await clock.sleep(tls.pause(s))
 //     tls.end(mut s)
