@@ -1925,7 +1925,7 @@ impl<'a> Emit<'a> {
             let end = if self.machine { self.name("end") } else { "end".into() };
             let behind = self.behind.get(&binds[0]).cloned().unwrap_or_default();
             let at = self.at(seq.at);
-            let code = behind.into_iter().map(|(n, start)| format!("wave_behind({}, {start}, {i}, {end}, {at});\n", self.local(n))).collect::<String>() + &code;
+            let code = behind.into_iter().map(|(n, start)| format!("wave_behind({}, {}, {i}, {end}, {at});\n", self.local(n), expr::literal(start))).collect::<String>() + &code;
             self.declare(&c, &end);
             let declared = self.declare(&c, &i);
             return self.looped(self.marked(mark(seq.at)), &format!("for ({declared} = {a}, {end} = {b}; {i} < {end}; {i}++) "), code);
