@@ -1,0 +1,2 @@
+// E0101 an option is asked with `is_some`
+fn nothing(o: option[i64]) -> bool { is_none(o) }

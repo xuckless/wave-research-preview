@@ -118,6 +118,7 @@ fn errors_show_the_line_and_its_repair() {
         ("catch_without_value", &["    fix: this gives no value: end it with a `i64`, or leave with `return` or `fail`"]),
         ("array_pushed", &["array_pushed.wave:4:14: E0110 expected `vec[i64]`, found `array[i64, 2]` (in `three`)", "    >     var v: vec[i64] = [a, b]"]),
         ("linear_moved_on", &["    fix: hand it to `await fs.discard(move …)` or `await fs.persist(move …)`, or `defer` that call where it is made; where it is moved on further down, write `errdefer` there instead"]),
+        ("name_from_elsewhere_none", &["    fix: here it is `not is_some(o), or a `match` with an arm for `none``"]),
         ("type_alias", &["    fix: a type has no second name; write it out where it is used, or put it into a `struct`"]),
         ("syntax_brace_json", &["    > fn f() -> string { r#\"{\"a\": {\"b\": \"\\n\"}}\"# }"]),
         ("syntax_brace_empty", &["    fix: or write the whole text raw, where nothing is special: `r#\"…\"#`"]),
