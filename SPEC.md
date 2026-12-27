@@ -1392,7 +1392,7 @@ fn main() needs { alloc, io.term } {
 | Profile | Standard library |
 |---|---|
 | `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
-| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `template`, `lines`, `http` |
+| `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `template`, `lines`, `http`, `websocket` |
 | `os` | `fs`, `folders`, `dates`, `log`, `flags`, `mime`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
 Maps iterate in insertion order and hash with a random seed that nothing can observe.
