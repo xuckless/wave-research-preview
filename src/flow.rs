@@ -143,6 +143,8 @@ struct Walk<'a> {
     state: State,
     /// What each reference may point into.
     roots: Vec<Vec<Root>>,
+    /// Whether each local is a `let` that names a place, so that a part of it is that part of the place.
+    names: Vec<bool>,
     /// Whether each local was opened from a function that still has code to run when its block ends.
     pinned: Vec<bool>,
     holds: Vec<Hold>,
@@ -220,6 +222,7 @@ impl<'a> Walk<'a> {
             changes: None,
             state: Some(Now { moved: vec![None; locals.len()], yielded: None, tasks: vec![] }),
             roots: vec![Vec::new(); locals.len()],
+            names: vec![false; locals.len()],
             pinned: vec![false; locals.len()],
             holds: Vec::new(),
             scopes: vec![Scope { locals: (0..sig.map_or(0, |s| s.params.len())).collect(), defers: vec![], mark: 0, nursery: None }],
@@ -297,7 +300,7 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Lists each part that a public function changes and no clause mentions.
+    /// Lists each part that a public function changes and no clause mentions, of a parameter that an `ensures` speaks of.
     fn unsaid(&mut self, f: &Func) {
         let fields = |p: &Place| Place { local: p.local, steps: p.steps.iter().take_while(|s| matches!(s, Step::Field(_))).copied().collect() };
         let mut said = Vec::new();
@@ -313,6 +316,11 @@ impl<'a> Walk<'a> {
                 }
             });
         }
+        // The parameters that an `ensures` speaks of: it claims to tell how the call leaves them.
+        let mut promised = Vec::new();
+        for c in f.all_ensures() {
+            c.walk(&mut |x| promised.extend(self.place(x).map(|p| p.local)));
+        }
         let mut told: Vec<Place> = Vec::new();
         for (p, at) in std::mem::take(&mut self.changed) {
             let p = fields(&p);
@@ -320,7 +328,8 @@ impl<'a> Walk<'a> {
             if matches!(self.locals[p.local].ty, Ty::Fn(_)) {
                 continue;
             }
-            if said.iter().chain(&told).any(|q| overlap(q, &p)) {
+            // Where no `ensures` speaks of the parameter, `mut` in the signature has said all there is to say.
+            if !promised.contains(&p.local) || said.iter().chain(&told).any(|q| overlap(q, &p)) {
                 continue;
             }
             let name = self.path_text(&p);
@@ -379,6 +388,31 @@ impl<'a> Walk<'a> {
 
     // ---- places
 
+    /// Whether `e` is one place and no more: the items of a range are numbered anew, so a step behind one would name
+    /// another place.
+    fn exact(&self, e: &Ex) -> bool {
+        match &e.kind {
+            ExKind::Local(_) => true,
+            ExKind::Field(base, _) => self.exact(base),
+            ExKind::Index(base, key) => !key.ty.is("range") && self.exact(base),
+            _ => false,
+        }
+    }
+
+    /// What the reference at `p` points into, seen from outside the block that declares its local. A part of a name for a
+    /// place is that part of the place. Of anything else only the whole is known.
+    fn stands(&self, p: &Place) -> Vec<Root> {
+        let mut all = self.roots[p.local].clone();
+        if self.names[p.local] {
+            for root in &mut all {
+                if let Root::Place(place, _) = root {
+                    place.steps.extend(&p.steps);
+                }
+            }
+        }
+        all
+    }
+
     fn place(&self, e: &Ex) -> Option<Place> {
         let (base, step) = match &e.kind {
             ExKind::Local(i) => return Some(Place { local: *i, steps: vec![] }),
@@ -424,8 +458,7 @@ impl<'a> Walk<'a> {
             self.changed.push((p.clone(), at));
         }
         if let (Some(listed), Access::Change, true) = (self.changes, access, is_param) {
-            let covers = |fields: &[usize]| fields.len() <= p.steps.len() && fields.iter().zip(&p.steps).all(|(f, s)| *s == Step::Field(*f));
-            if !listed.iter().any(|(i, fields)| *i == p.local && covers(fields)) {
+            if !listed.iter().any(|(i, fields)| *i == p.local && covers(fields, p)) {
                 self.say("E0605", at, format!("this changes a part of `{name}` that `changes` does not list"), vec![], Some("list it, or leave it alone"));
             }
         }
@@ -918,11 +951,23 @@ impl<'a> Walk<'a> {
                 }
                 // A plain call is over: what is left is its result, which holds in the result's own mode.
                 let changes = matches!(sig.lends, Some((true, _)));
-                let held = |r: Root| match r {
-                    Root::Place(p, mutable) => Root::Place(p, mutable && changes),
-                    Root::Temporary(at) => Root::Temporary(at),
-                };
-                sig.params.iter().zip(roots).filter(|(p, _)| sig.from.contains(&p.0)).flat_map(|(_, r)| r).map(held).collect()
+                let mut held = Vec::new();
+                for ((param, roots), (mode, arg)) in sig.params.iter().zip(&roots).zip(args) {
+                    // Only of an argument that is a place is it known where in it a path leads. What else is passed lies
+                    // somewhere in what it came from, and all of that stays held.
+                    let place = waits(self, *mode, arg).is_some();
+                    for reach in sig.from.iter().filter(|r| r.param == param.0) {
+                        held.extend(roots.iter().map(|r| match r {
+                            Root::Place(p, mutable) => {
+                                let mut p = p.clone();
+                                p.steps.extend(reach.fields.iter().filter(|_| place).map(|f| Step::Field(*f)));
+                                Root::Place(p, *mutable && changes)
+                            }
+                            Root::Temporary(at) => Root::Temporary(*at),
+                        }));
+                    }
+                }
+                held
             }
             Callee::Value(_) => vec![],
         }
@@ -952,6 +997,7 @@ impl<'a> Walk<'a> {
                     self.say("E0303", e.at, "this refers into a value that ends with the statement".into(), vec![(*at, "the value without a name".into())], Some("give that value a name with `let` first"));
                 }
                 self.hold(&roots, e.at);
+                self.names[*i] = reference && self.exact(e);
                 self.scopes.last_mut().unwrap().locals.push(*i);
                 self.bind(&[*i], &roots);
             }
@@ -1129,7 +1175,7 @@ impl<'a> Walk<'a> {
                     if self.locals[p.local].origin.owns() && self.class(&self.locals[p.local].ty) != Class::View {
                         self.outlives(p, at);
                     }
-                    out.extend(self.roots[p.local].clone());
+                    out.extend(self.stands(p));
                 }
                 Root::Place(..) | Root::Temporary(_) => out.push(root.clone()),
             }
@@ -1182,14 +1228,17 @@ impl<'a> Walk<'a> {
             if let Some((name, mode, _)) = sig.params.get(p.local) {
                 if *mode == Mode::Move {
                     self.outlives(&p, at);
-                } else if !sig.from.contains(name) {
-                    let fix = format!("add `{name}` to its `from`");
-                    self.say("E0306", at, format!("this refers into `{name}`, which `from` does not name"), vec![], Some(&fix));
+                } else if !sig.from.iter().any(|r| r.param == *name && covers(&r.fields, &p)) {
+                    let named: Vec<String> = sig.from.iter().filter(|r| r.param == *name).map(|r| format!("`{}`", r.written)).collect();
+                    let found = self.path_text(&p);
+                    let why = if named.is_empty() { "`from` does not name".to_string() } else { format!("`from {}` does not cover", named.join(", ").replace('`', "")) };
+                    let fix = format!("add `{found}` to its `from`");
+                    self.say("E0306", at, format!("this refers into `{found}`, which {why}"), vec![], Some(&fix));
                 }
             } else if self.locals[p.local].origin.owns() && self.class(&self.locals[p.local].ty) != Class::View {
                 self.outlives(&p, at);
             } else {
-                todo.extend(self.roots[p.local].clone());
+                todo.extend(self.stands(&p));
             }
         }
     }
@@ -1247,7 +1296,7 @@ impl<'a> Walk<'a> {
             let until = over.as_ref().map_or(self.holds.len(), |o| o.0);
             let ended = over.map_or(vec![], |o| o.1);
             leaving = leaving.into_iter().flat_map(|r| match r {
-                Root::Place(p, _) if ended.contains(&p.local) => self.roots[p.local].clone(),
+                Root::Place(p, _) if ended.contains(&p.local) => self.stands(&p),
                 r => vec![r],
             }).collect();
             let inside = self.holds.split_off(until);
@@ -1376,6 +1425,11 @@ let fix = if self.must_end(&self.locals[i].ty) { "use it up on both paths, or on
             self.say("E0208", at, format!("`{name}` is moved in one round of this loop, so the next round would not have it"), vec![(moved, "it is moved here".into())], Some("move a `copy`, or leave the loop right after the move"));
         }
     }
+}
+
+/// Whether `p` lies in the place that these fields lead to.
+fn covers(fields: &[usize], p: &Place) -> bool {
+    fields.len() <= p.steps.len() && fields.iter().zip(&p.steps).all(|(f, s)| *s == Step::Field(*f))
 }
 
 /// Where `e` is over: the end of its block, if it is one.

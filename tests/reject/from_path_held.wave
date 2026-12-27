@@ -1,0 +1,12 @@
+// E0312 the place that the text lies in stays held
+type tree = struct { pub src: string, pub width: i64 }
+type parser = struct { pub tree: tree, pub i: i64 }
+
+fn text_at(p: parser) -> str from p.tree.src { p.tree.src }
+
+fn f(p: mut parser) -> i64 {
+    let word = text_at(p)
+    p.i += 1
+    p.tree = tree(src: "", width: 0)
+    len(word)
+}

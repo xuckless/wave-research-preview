@@ -250,7 +250,8 @@ pub struct Ret {
     pub ty: Type,
     /// `t?`: may return nothing.
     pub optional: bool,
-    pub from: Vec<Name>,
+    /// A parameter, or a path of fields into one, as in `from p.tree.src`.
+    pub from: Vec<Path>,
 }
 
 #[derive(Debug)]

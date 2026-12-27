@@ -259,7 +259,7 @@ fn head(w: mut printer, t: tree, h: tree.head) needs { alloc } {
             open(mut w, "ret", r.at, "mutable={r.mutable} optional={r.optional}")
             type_of(mut w, t, r.ty)
             close(mut w)
-            for n in r.from { name(mut w, t, "from", n) }
+            for p in r.from { path(mut w, t, "from", p) }
         },
         none => { },
     }

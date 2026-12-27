@@ -212,6 +212,8 @@ fn sig(out: mut string, w: world, label: str, s: world.sig) needs { alloc } {
     var params = vec.with_room[string](len(s.params))
     for x in s.params { push(mut params, "{mode_word(x.mode)} {x.name}: {kinds.shown(w.kinds, x.ty)}") }
     let lends = if s.lends is some(l) { "mutable={l.mutable},optional={l.optional}" } else { "-" }
+    var from = vec.with_room[string](len(s.from))
+    for r in s.from { push(mut from, copy r.written) }
     append(mut out, "{label}{s.name} {fn_word(s.kind)} {generics(s.generics)} {listed(params)} -> {kinds.shown(w.kinds, s.ret)} ")
-    append(mut out, "lends={lends} from={listed(s.from)} fails={types(w, s.failing)} like={listed(s.failing_like)} needs={listed(s.needed)}\n")
+    append(mut out, "lends={lends} from={listed(from)} fails={types(w, s.failing)} like={listed(s.failing_like)} needs={listed(s.needed)}\n")
 }

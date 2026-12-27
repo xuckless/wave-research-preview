@@ -1,0 +1,8 @@
+// E0201 a table of texts is never changed
+const keywords: array[str, 2] = ["if", "else"]
+
+fn f(s: str) -> i64 {
+    var mine = keywords
+    mine[0] = s
+    0
+}

@@ -138,7 +138,8 @@ fn named_type(p: program, w: mut world, r: reading, written: str, given: move ve
         }
     }
     for a in given {
-        if facts.class(w, a) == k_view and name != "items" and name != "slice.two" and name != "map.view" { say(mut w, "E0201", r.part, at) }
+        if facts.class(w, a) != k_view or name == "items" or name == "slice.two" or name == "map.view" { continue }
+        if not (facts.table(w, name) and facts.is_text(w, a)) { say(mut w, "E0201", r.part, at) }
     }
     if name == "atomic" and len(given) > 0 and not facts.meets(mut w, given[0], "atomic.value", r.generics) { say(mut w, "E0113", r.part, at) }
     if name == "mutex" and len(given) > 0 and not facts.meets(mut w, given[0], "mutex.value", r.generics) { say(mut w, "E0717", r.part, at) }

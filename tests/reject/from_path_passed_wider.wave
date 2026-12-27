@@ -1,0 +1,10 @@
+// E0306 what `pick` gives lies somewhere in `p.tree`, and need not be the `src` of it
+type tree = struct { pub src: string }
+type both = struct { pub one: tree, pub spare: tree }
+type parser = struct { pub tree: both }
+
+fn pick(p: parser) -> both from p.tree { p.tree }
+
+fn src(t: both) -> str from t.one.src { t.one.src }
+
+fn f(p: parser) -> str from p.tree.one.src { src(pick(p)) }

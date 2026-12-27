@@ -188,7 +188,7 @@ impl Printer {
             h.params.iter().for_each(|p| w.param(p));
             if let Some(r) = &h.ret {
                 w.open("ret", r.at, &format!("mutable={} optional={}", r.mutable, r.optional), |w| w.ty(&r.ty));
-                r.from.iter().for_each(|n| w.name("from", n));
+                r.from.iter().for_each(|p| w.path("from", p));
             }
             h.fails.iter().for_each(|p| w.path("fails", p));
             w.effects(&h.needs);

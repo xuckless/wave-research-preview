@@ -1,0 +1,4 @@
+// E0002 `from` names no element
+type parser = struct { pub words: vec[string] }
+
+fn f(p: parser) -> str from p.words[0] { p.words[0] }

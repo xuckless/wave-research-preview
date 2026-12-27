@@ -1,0 +1,3 @@
+pub type parser = struct { pub src: string, pub i: i64 }
+
+pub fn rest(p: parser) -> str from p.src { p.src[p.i..] }

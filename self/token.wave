@@ -8,7 +8,7 @@ pub type token = copy struct { pub kind: kind, pub at: span }
 
 pub fn text(t: token, src: str) -> str from src { src[t.at.start..t.at.end] }
 
-pub const keywords: array[string, 60] = [
+pub const keywords: array[str, 60] = [
     "import", "pub", "type", "const", "interface", "impl", "for", "test", "struct", "enum", "copy", "linear", "derives",
     "invariant", "fn", "access", "iter", "interrupt", "extern", "needs", "fails", "requires", "ensures", "changes",
     "audit", "example", "traps", "let", "var", "defer", "errdefer", "return", "break", "continue", "yield", "assert",
@@ -17,7 +17,7 @@ pub const keywords: array[string, 60] = [
 ]
 
 // Longest first, so the first match is the right one.
-pub const operators: array[string, 47] = [
+pub const operators: array[str, 47] = [
     "<<=", ">>=", "+%=", "-%=", "*%=", "|=", "&=", "^=", "+=", "-=", "*=", "/=", "%=", "->", "=>", "==", "!=", "<=",
     ">=", "<<", ">>", "+%", "-%", "*%", "..", "-", "+", "*", "/", "%", "&", "|", "^", "~", "<", ">", "=", "(", ")",
     "\{", "}", "[", "]", ",", ".", ":", "?",

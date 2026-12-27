@@ -1,0 +1,5 @@
+// E0306 p.tree is more than p.tree.src
+type tree = struct { pub src: string, pub note: string }
+type parser = struct { pub tree: tree }
+
+fn f(p: parser) -> str from p.tree.src { p.tree.note }
