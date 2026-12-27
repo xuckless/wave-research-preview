@@ -1,7 +1,6 @@
 # self: a compiler of Wave in Wave
 
 So far it lexes, parses, formats, loads a program of several files, collects its names, types and signatures, and checks
-and checks
 bodies, with generic calls, methods, closures, function values, contracts and invariants, and computes constants. Tasks,
 then ownership and the flow of effects come next, then the C backend. The compiler in Rust stays the one that people use, and the judge of
 this one.
