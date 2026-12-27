@@ -21,6 +21,7 @@ pub fn codes() -> Vec<String> {
 }
 
 /// Builds a program that does nothing beside `toml`, with an extern so that its headers are read, and beside `lib` with C files that are fine and others that are not.
+#[cfg(unix)]
 fn beside(toml: &Path) -> (bool, String) {
     let around = Path::new(env!("CARGO_TARGET_TMPDIR")).join("settings").join(toml.file_stem().unwrap());
     let _ = std::fs::remove_dir_all(&around);
@@ -40,6 +41,7 @@ fn beside(toml: &Path) -> (bool, String) {
     done
 }
 
+#[cfg(unix)]
 #[test]
 fn wrong_settings_are_refused_with_their_code() {
     all_of(&listed("tests/settings", "toml"), |p| {
@@ -177,6 +179,7 @@ fn changed_c_is_compiled_again() {
 /// Changes to what the C below is made of, one after the other: which file, and its new text, where it leads if it is to be a link,
 /// or nothing if it is to go. The folder `early` is searched before `late`, and both have a folder `deep` from the beginning, so
 /// that neither of the two is newer after a change.
+#[cfg(unix)]
 const CHANGES: &[(&str, &str, Change)] = &[
     ("a header", "folder/own.h", Change::Text("#include <deep/found.h>\n#define OWN 2\n")),
     ("as many bytes", "folder/own.h", Change::Text("#include <deep/found.h>\n#define OWN 3\n")),
@@ -195,6 +198,7 @@ const CHANGES: &[(&str, &str, Change)] = &[
     ("a source", "folder/c/one.c", Change::Text("int one(void) { return 7; }\n")),
 ];
 
+#[cfg(unix)]
 enum Change {
     Text(&'static str),
     Link(&'static str),
@@ -202,6 +206,7 @@ enum Change {
 }
 
 /// Whoever builds again gets the bytes that a build from nothing gives, whatever has changed. If nothing has, Clang reads no source.
+#[cfg(unix)]
 #[test]
 fn c_that_is_kept_is_what_would_be_made() {
     use std::os::unix::fs::{PermissionsExt, symlink};

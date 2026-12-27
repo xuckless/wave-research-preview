@@ -4,39 +4,17 @@
 //!
 //! In a `test` no process starts: what `proc.pretend` made up is played on simulated time.
 
-use super::net::{Asked, Doing, POLLIN, POLLOUT};
+use super::net::{Asked, Doing};
+use super::os::{self, POLLIN, POLLOUT};
 use super::tasks::{Given, Wait};
 use super::*;
 use std::collections::BTreeMap;
-use std::ffi::{OsString, c_int, c_ulong};
+use std::ffi::c_int;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 
-unsafe extern "C" {
-    pub(super) fn kill(pid: c_int, signal: c_int) -> c_int;
-    pub(super) fn signal(which: c_int, how: usize) -> usize;
-    fn waitid(kind: c_int, id: c_int, info: *mut [u64; 32], options: c_int) -> c_int;
-    pub(super) fn fcntl(fd: c_int, what: c_int, ...) -> c_int;
-    fn ioctl(fd: c_int, what: c_ulong, ...) -> c_int;
-}
-const SIGKILL: c_int = 9;
-const SIGCHLD: c_int = if cfg!(target_os = "macos") { 20 } else { 17 };
-const SIG_DFL: usize = 0;
-const P_PID: c_int = 1;
-/// To wait for the end of a child, and to leave it uncollected.
-const WEXITED: c_int = 4;
-const WNOWAIT: c_int = if cfg!(target_os = "macos") { 0x20 } else { 0x0100_0000 };
-pub(super) const F_SETFD: c_int = 2;
-pub(super) const FD_CLOEXEC: c_int = 1;
-pub(super) const F_SETFL: c_int = 4;
-pub(super) const O_NONBLOCK: c_int = if cfg!(target_os = "macos") { 4 } else { 0o4000 };
-/// How many bytes are in a pipe.
-const FIONREAD: c_ulong = if cfg!(target_os = "macos") { 0x4004_667f } else { 0x541b };
 /// Too many processes for now.
 const TRY_AGAIN: i32 = if cfg!(target_os = "macos") { 35 } else { 11 };
 
@@ -106,14 +84,15 @@ impl Order {
                 Ok(_) | Err(_) => return Err(Why::NoDirectory),
             }
         }
-        only_ours();
+        os::only_ours();
         let goes = |s: Stream| match s {
             Stream::Nothing => Stdio::null(),
             Stream::Inherit => Stdio::inherit(),
             Stream::Pipe => Stdio::piped(),
         };
         let mut command = std::process::Command::new(program_at(&self.program)?);
-        command.arg0(&self.program).args(&self.args).stdin(if self.input.is_empty() { Stdio::null() } else { Stdio::piped() });
+        os::named(&mut command, &self.program);
+        command.args(&self.args).stdin(if self.input.is_empty() { Stdio::null() } else { Stdio::piped() });
         command.stdout(goes(self.streams[0])).stderr(goes(self.streams[1]));
         if self.clean {
             command.env_clear();
@@ -123,25 +102,18 @@ impl Order {
             command.current_dir(dir);
         }
         // First all that can run out. A program that has started must not fail for that, or whoever tries again runs it twice.
-        let (ours, theirs) = UnixStream::pair().map_err(Why::System)?;
-        ours.set_nonblocking(true).map_err(Why::System)?;
+        let (ours, theirs) = os::pair().map_err(Why::System)?;
         let (tell, started) = std::sync::mpsc::channel::<c_int>();
         let waits = move || {
             let Ok(pid) = started.recv() else { return };
-            // SAFETY: there is room for more than any system's `siginfo_t`. Nobody else collects this child before.
-            while unsafe { waitid(P_PID, pid, &mut [0; 32], WEXITED | WNOWAIT) } < 0 && Error::last_os_error().kind() == ErrorKind::Interrupted {}
+            os::until_ended(pid);
             drop(theirs);
         };
         std::thread::Builder::new().spawn(waits).map_err(Why::System)?;
         let mut process = command.spawn().map_err(Why::System)?;
-        let pipes = [process.stdin.take().map(OwnedFd::from), process.stdout.take().map(OwnedFd::from), process.stderr.take().map(OwnedFd::from)];
+        let [input, out, error] = [process.stdin.take().map(os::piped), process.stdout.take().map(os::piped), process.stderr.take().map(os::piped)];
         tell.send(process.id() as c_int).expect("it waits for this");
         let mut child = Child { runs: Some(process), over: Some(ours), ending: None, input: None, out: [None, None], last: 0, got: Default::default(), due: 0 };
-        let [input, out, error] = pipes.map(|p| p.map(|fd| {
-            // SAFETY: the descriptor is open, and this only sets a flag of it.
-            unsafe { fcntl(fd.as_raw_fd(), F_SETFL, O_NONBLOCK) };
-            File::from(fd)
-        }));
         child.input = input.map(|pipe| (pipe, self.input.clone(), 0));
         child.out = [out, error];
         Ok(child)
@@ -159,33 +131,12 @@ fn program_at(name: &str) -> Result<PathBuf, Why> {
     for folder in std::env::split_paths(&path).filter(|p| p.is_absolute()) {
         let at = folder.join(name);
         match std::fs::metadata(&at) {
-            Ok(m) if m.is_file() => if may_run(&at) { return Ok(at) } else { why = Why::Denied },
+            Ok(m) if m.is_file() => if os::may_run(&at) { return Ok(at) } else { why = Why::Denied },
             Err(e) if e.kind() == ErrorKind::PermissionDenied => why = Why::Denied,
             Ok(_) | Err(_) => {}
         }
     }
     Err(why)
-}
-
-fn may_run(path: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    unsafe extern "C" {
-        fn access(path: *const std::ffi::c_char, how: c_int) -> c_int;
-    }
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("a name with a zero byte is refused before");
-    // SAFETY: it ends with a zero byte. 1 asks whether it may be run.
-    unsafe { access(path.as_ptr(), 1) == 0 }
-}
-
-/// What whoever started `wave` left open for it is not for its children, and how a child ends must not be ignored.
-fn only_ours() {
-    let open: Vec<OsString> = std::fs::read_dir("/dev/fd").map(|all| all.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
-    for fd in open.iter().filter_map(|n| n.to_str()?.parse().ok()).filter(|fd| *fd > 2) {
-        // SAFETY: a descriptor that was closed since only gives an error, and Rust sets this flag on all of its own.
-        unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) };
-    }
-    // SAFETY: nothing in here handles that signal.
-    unsafe { signal(SIGCHLD, SIG_DFL) };
 }
 
 /// What a `test` has made up.
@@ -200,7 +151,7 @@ pub struct Child {
     /// Until it was collected. A made up one has none.
     runs: Option<std::process::Child>,
     /// Its other end is closed when the child has ended.
-    over: Option<UnixStream>,
+    over: Option<os::Ear>,
     /// The variant of `ending`, and its number.
     ending: Option<(usize, i128)>,
     /// How much of it went out.
@@ -263,15 +214,12 @@ impl Child {
             return;
         }
         let Some(status) = self.runs.take().and_then(|mut p| p.wait().ok()) else { return };
-        self.ending = Some(status.code().map_or_else(|| (1, status.signal().unwrap_or(0).into()), |code| (0, code.into())));
+        self.ending = Some(status.code().map_or_else(|| (1, os::signalled(status).unwrap_or(0).into()), |code| (0, code.into())));
         self.over = None;
         self.input = None;
         for (pipe, got) in self.out.iter_mut().zip(&mut self.got) {
             let Some(mut pipe) = pipe.take() else { continue };
-            let mut left: c_int = 0;
-            // SAFETY: it writes one `int`.
-            unsafe { ioctl(pipe.as_raw_fd(), FIONREAD, &mut left) };
-            let mut rest = vec![0; left as usize];
+            let mut rest = vec![0; os::waiting(&pipe)];
             // They are there, so this does not wait.
             if pipe.read_exact(&mut rest).is_ok() {
                 got.extend(rest);
@@ -316,8 +264,8 @@ impl Raising {
             return false;
         }
         self.off = true;
-        // SAFETY: nobody has collected it while something waits for it, so this number is still its own.
-        unsafe { kill(self.pid, SIGKILL) };
+        // Nobody has collected it while something waits for it, so this number is still its own.
+        os::end_now(self.pid);
         true
     }
 }
@@ -533,11 +481,11 @@ impl Interp<'_> {
     }
 
     /// What `poll` is to wait for.
-    pub(super) fn awaited_of(&self, r: &Raising) -> Vec<(RawFd, std::ffi::c_short)> {
+    pub(super) fn awaited_of(&self, r: &Raising) -> Vec<(os::Fd, std::ffi::c_short)> {
         let Open::Child(c) = &self.open[r.child] else { unreachable!("an open child") };
-        let out = c.out.iter().flatten().map(|p| (p.as_raw_fd(), POLLIN));
-        let input = c.input.iter().map(|(p, ..)| (p.as_raw_fd(), POLLOUT));
-        out.chain(input).chain(c.over.iter().map(|o| (o.as_raw_fd(), POLLIN))).collect()
+        let out = c.out.iter().flatten().map(|p| (os::fd(p), POLLIN));
+        let input = c.input.iter().map(|(p, ..)| (os::fd(p), POLLOUT));
+        out.chain(input).chain(c.over.iter().map(|o| (os::fd(o), POLLIN))).collect()
     }
 
     /// Tries all that can be done now.

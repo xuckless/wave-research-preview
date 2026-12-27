@@ -1,0 +1,2 @@
+# Tests compare texts byte for byte. Git finds binary files by itself and leaves them alone.
+* text=auto eol=lf

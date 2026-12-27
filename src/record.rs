@@ -5,9 +5,9 @@
 use crate::cache;
 use crate::crew;
 use crate::native::Traits;
+use crate::paths;
 use crate::sha256::sha256;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -76,7 +76,7 @@ impl Asked<'_> {
                     return Some(line.into());
                 }
                 let own = Path::new(path).is_relative();
-                let inside = !own || self.folder.join(path).canonicalize().is_ok_and(|f| f.starts_with(self.folder));
+                let inside = !own || paths::canonical(&self.folder.join(path)).is_ok_and(|f| f.starts_with(self.folder));
                 let bytes = std::fs::read(self.folder.join(path)).ok()?;
                 return (inside && sha256(&bytes) == sum).then(|| format!("{is} {rest}"));
             }
@@ -87,7 +87,7 @@ impl Asked<'_> {
     /// Whether everything was changed before `then` for the last time, so that a later change has another time.
     fn settled(&self, lines: &[String], then: SystemTime) -> bool {
         let then = then.duration_since(UNIX_EPOCH).unwrap_or_default().saturating_sub(TICK).as_nanos();
-        let before = |path: &str| std::fs::metadata(self.folder.join(path)).is_ok_and(|f| f.ctime() as u128 * 1_000_000_000 + (f.ctime_nsec() as u128) < then);
+        let before = |path: &str| changed_at(&self.folder.join(path)).is_some_and(|at| at < then);
         lines.iter().all(|l| match l.split_once(' ') {
             Some(("=" | "s" | "w" | "-", _)) => true,
             Some(("+", path)) => before(path),
@@ -135,13 +135,13 @@ impl Asked<'_> {
             for name in names.included.iter().map(String::as_str).chain(computed) {
                 let folders = searched.iter().map(|s| s.at(name)).chain([Some(joined(beside, name))]);
                 for path in folders.flatten() {
-                    let there = places.entry(path.clone()).or_insert_with(|| self.folder.join(&path).canonicalize().ok().filter(|p| p.is_file()));
+                    let there = places.entry(path.clone()).or_insert_with(|| paths::canonical(&self.folder.join(&path)).ok().filter(|p| p.is_file()));
                     finds.entry(file).or_default().extend(there.clone());
                 }
             }
         }
         // What Clang found has to be among them, or the names were not understood.
-        let known = |(from, to): &Edge| self.folder.join(to).canonicalize().is_ok_and(|to| finds.get(from.as_str()).is_some_and(|all| all.contains(&to)));
+        let known = |(from, to): &Edge| paths::canonical(&self.folder.join(to)).is_ok_and(|to| finds.get(from.as_str()).is_some_and(|all| all.contains(&to)));
         let plain = places.keys().map(String::as_str).chain(files.iter().copied()).all(|p| !p.contains(['\n', '\\']));
         (plain && edges.iter().all(known)).then(|| {
             let read = read.into_iter().map(|(line, _)| line);
@@ -151,9 +151,29 @@ impl Asked<'_> {
 }
 
 /// What there is to know about a file without reading it, in one word.
+#[cfg(unix)]
 fn stands(path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
     let f = std::fs::metadata(path).ok()?;
     f.is_file().then(|| format!("{}.{}.{}.{}.{}.{}.{}", f.size(), f.mtime(), f.mtime_nsec(), f.ctime(), f.ctime_nsec(), f.dev(), f.ino()))
+}
+
+/// When the file or what is known of it was changed last, in nanoseconds since 1970.
+#[cfg(unix)]
+fn changed_at(path: &Path) -> Option<u128> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|f| f.ctime() as u128 * 1_000_000_000 + f.ctime_nsec() as u128)
+}
+
+/// Windows does not say it, so there is no record.
+#[cfg(windows)]
+fn stands(_: &Path) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn changed_at(_: &Path) -> Option<u128> {
+    None
 }
 
 fn joined(folder: &str, name: &str) -> String {

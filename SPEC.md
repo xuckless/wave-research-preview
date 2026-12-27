@@ -3020,6 +3020,8 @@ There is one language, built in order. Every version is the same language with m
 | **1.0** Promise | A real name, and stability | Everything above | Nothing in Open can still change the language |
 | Behind 1.0 | Interrupts, `irq`, the `core` profile | `blink` on a board | A handler cannot change what `main` changes, on a board and not only in the rules |
 
+**On Windows** `check`, `fmt`, `explain`, `context`, `facts`, `edit` and `run` work. `build`, `ci` and the commands of packages do not yet, nor does `run` of a program whose `main` needs `io.fs`, `io.net` or `io.proc` (`io` holds them), nor what `facts` asks Clang for: each is refused by name, with `E0001`.
+
 ### Rules for every version
 
 1. **Nothing is half there.** A feature of a later version is refused by name, with `E0001`.

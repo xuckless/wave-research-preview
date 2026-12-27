@@ -3,33 +3,14 @@
 //! called back can go at once. What the system only does while it blocks, looking up names and connecting, a thread does,
 //! which is left to itself when nobody waits for it any more.
 
+use super::os::{self, POLLIN, POLLOUT, Polled};
 use super::tasks::{Given, Wait};
 use super::*;
-use std::ffi::{c_int, c_short};
+use std::ffi::c_short;
 use std::io::{Error, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
-use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
-
-#[repr(C)]
-pub(super) struct Polled {
-    pub fd: c_int,
-    pub events: c_short,
-    pub revents: c_short,
-}
-pub(super) const POLLIN: c_short = 1;
-pub(super) const POLLOUT: c_short = 4;
-
-#[cfg(target_os = "macos")]
-type Count = std::ffi::c_uint;
-#[cfg(not(target_os = "macos"))]
-type Count = std::ffi::c_ulong;
-
-unsafe extern "C" {
-    pub(super) fn poll(all: *mut Polled, count: Count, milliseconds: c_int) -> c_int;
-}
 
 /// As much as is read at once. A program may ask for less.
 const READS: usize = 64 << 10;
@@ -90,7 +71,7 @@ pub enum Doing {
     /// To `listen` at this address, or else to `connect`. On simulated time that takes no thread.
     Calling(String, bool),
     /// A thread does it, and ends the other end of the first when it has sent the result.
-    Opening(UnixStream, Receiver<Result<Open, Why>>),
+    Opening(os::Ear, Receiver<Result<Open, Why>>),
     Accepting(usize),
     Reading(usize, usize),
     /// How much is not too much, and what has come.
@@ -193,7 +174,7 @@ impl Interp<'_> {
                     self.turn()?;
                     return Ok(Err(net_error(Why::BadAddress)));
                 }
-                let (Ok((ours, theirs)), (done, result)) = (UnixStream::pair(), channel()) else { return Ok(Err(net_error(Error::last_os_error().into()))) };
+                let (Ok((ours, theirs)), (done, result)) = (os::pair(), channel()) else { return Ok(Err(net_error(Error::last_os_error().into()))) };
                 let work = move || {
                     let at = host_and_port(&address).expect("it was looked at above");
                     // Where nobody waits any more, what was opened is closed again here.
@@ -262,10 +243,8 @@ impl Interp<'_> {
     pub(super) fn poll(&mut self, patience: Option<Duration>) {
         let each: Vec<Vec<_>> = self.tasks.asked.iter().map(|a| self.awaited(&a.doing)).collect();
         let mut all: Vec<Polled> = each.iter().flatten().map(|(fd, events)| Polled { fd: *fd, events: *events, revents: 0 }).collect();
-        // Rounded up, so that a timer is due afterwards.
-        let time = patience.map_or(-1, |p| p.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as c_int);
-        // SAFETY: `all` has as many rows as are named. Its descriptors are open, since `open` and `asked` hold them.
-        unsafe { poll(all.as_mut_ptr(), all.len() as Count, time) };
+        // Its descriptors are open, since `open` and `asked` hold them.
+        os::wait(&mut all, patience);
         let mut all = all.into_iter();
         for (Asked { task, doing }, its) in std::mem::take(&mut self.tasks.asked).into_iter().zip(each) {
             let happened = all.by_ref().take(its.len()).filter(|p| p.revents != 0).count() > 0;
@@ -283,15 +262,15 @@ impl Interp<'_> {
         self.hear();
     }
 
-    fn awaited(&self, doing: &Doing) -> Vec<(RawFd, c_short)> {
+    fn awaited(&self, doing: &Doing) -> Vec<(os::Fd, c_short)> {
         let one = match doing {
             Doing::Raising(r) => return self.awaited_of(r),
             Doing::Asked => return self.tasks.wishes.awaited(),
             Doing::Calling(..) | Doing::Finishing(_) => unreachable!("only on simulated time"),
-            Doing::Opening(ours, _) => (ours.as_raw_fd(), POLLIN),
-            Doing::Accepting(i) => (self.listener(*i).as_raw_fd(), POLLIN),
-            Doing::Reading(i, _) | Doing::ReadingAll(i, ..) => (self.conn(*i).as_raw_fd(), POLLIN),
-            Doing::Writing(i, ..) => (self.conn(*i).as_raw_fd(), POLLOUT),
+            Doing::Opening(ours, _) => (os::fd(ours), POLLIN),
+            Doing::Accepting(i) => (os::fd(self.listener(*i)), POLLIN),
+            Doing::Reading(i, _) | Doing::ReadingAll(i, ..) => (os::fd(self.conn(*i)), POLLIN),
+            Doing::Writing(i, ..) => (os::fd(self.conn(*i)), POLLOUT),
         };
         vec![one]
     }

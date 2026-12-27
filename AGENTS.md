@@ -15,6 +15,8 @@ Wave (working name) is a programming language for agents to write and people to 
 | `src/mutex.h` | The word of a `mutex` in compiled programs, and how several are taken in one order. `tests/par.py` tests it, with mistakes put in |
 | `src/net.h`, `src/interp/loopback.rs` | Operations of `net`, and the network in memory that tests have, compiled and interpreted |
 | `src/io.h`, `src/driver.rs` | Real sockets, and calls that block on helper threads, for programs whose tasks use `net`, `fs` or C that waits. Both stand on `vendor/libratev`, which is never changed here |
+| `src/interp/os_unix.rs`, `src/interp/os_windows.rs` | All that the interpreter asks of the system beyond Rust's library: waiting, pipes, signals, children, files |
+| `src/system.rs`, `src/paths.rs`, `src/entropy.rs` | What is refused on Windows, by name; paths with `/` everywhere; random bytes of the system. `.github/workflows/windows.yml` names the tests that run there |
 | `src/par.h`, `src/check/par.rs`, `src/interp/par.rs`, `src/emit/par.rs` | `par for`: how threads share out its items, what a body may not do, and how its items take turns in the interpreter. `tests/par.py` tests it |
 | `src/emit/pieces.rs`, `src/cache.rs`, `src/record.rs` | Cuts the C of a long program into pieces, and keeps their object files; whether the C of a package is still what its object was made of |
 | `src/crew.rs` | Examples, tests and made-up inputs on several cores, with everything they say in order |

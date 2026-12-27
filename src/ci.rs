@@ -4,6 +4,7 @@
 use crate::crew::{self, Turn};
 use crate::deps::{self, Own};
 use crate::diag::Diag;
+use crate::entropy;
 use crate::package::file_of;
 use crate::project::{self, Project};
 use crate::publish::{self, PROMISES};
@@ -13,7 +14,7 @@ use crate::unseen::harmless;
 use crate::update::one_line;
 use crate::{Build, Fault, Look, Made, TRAPPED, Todo, check, each_program, emit, export, hir, layout, load, package, types};
 use std::collections::HashSet;
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,6 @@ use std::time::{Duration, Instant};
 
 unsafe extern "C" {
     fn dup2(from: c_int, to: c_int) -> c_int;
-    fn getentropy(to: *mut c_void, len: usize) -> c_int;
     fn kill(pid: c_int, signal: c_int) -> c_int;
     fn raise(signal: c_int) -> c_int;
     fn signal(which: c_int, how: usize) -> usize;
@@ -200,8 +200,7 @@ fn counted(n: usize, what: &str) -> String {
 /// A word that is another one each time.
 fn nobody_knows() -> String {
     let mut bytes = [0u8; 16];
-    // SAFETY: there is room for so many.
-    assert!(unsafe { getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } == 0, "the system has no random numbers");
+    assert!(entropy::fill(&mut bytes), "the system has no random numbers");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
