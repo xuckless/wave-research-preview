@@ -6,6 +6,7 @@ use crate::ast::{Item, ItemKind, Span, Wait};
 use crate::check;
 use crate::diag::Diag;
 use crate::hir::{Block, Callee, Ex, ExKind, Local, Origin, Pat, St, StKind};
+use crate::interp::{Files, Interp, Value};
 use crate::source::Source;
 use crate::types::{self, Ty};
 use std::fmt::Write;
@@ -30,6 +31,16 @@ pub fn typed(source: Arc<Source>) -> String {
     }
     let (program, diags) = check::check(&world);
     let (items, whole) = diags.split_at(program.said_in_items);
+    // Only a program that is right in every other way is looked at for its sizes, and its constants are computed after
+    // that.
+    let right = !diags.iter().any(Diag::refuses);
+    let mut large = if right { crate::size::limits(&world, &program) } else { vec![] };
+    let moves = right && large.is_empty() && crate::flow::check(&world, &program).0.iter().any(Diag::refuses);
+    let computed = right && large.is_empty() && !moves;
+    if computed {
+        large = crate::compute_constants(&world, &program);
+    }
+    let whole: Vec<&Diag> = whole.iter().chain(&large).filter(|d| d.refuses() && !d.code.starts_with("E08")).collect();
     let mut p = Printer { out: "part bodies\n".into(), start: 0 };
     let (mut fns, mut consts, mut tests, mut invariants) = (program.fns.iter(), program.consts.iter(), program.tests.iter(), program.invariants.iter());
     for part in &source.parts {
@@ -85,6 +96,9 @@ pub fn typed(source: Arc<Source>) -> String {
                 p.line(1, format_args!("const {name}"));
                 p.locals(locals);
                 p.ex(2, value);
+                if computed && let Ok(found) = Interp::new(&world, &program, Files::in_memory()).known(name) {
+                    p.line(1, format_args!("value {}", plain(&found)));
+                }
             }
             if let Some((_, _, locals, body)) = test {
                 p.locals(locals);
@@ -97,12 +111,34 @@ pub fn typed(source: Arc<Source>) -> String {
             }
         }
     }
-    // Only a program that is right in every other way is looked at for its sizes.
-    let large = if diags.iter().any(Diag::refuses) { vec![] } else { crate::size::limits(&world, &program) };
-    let whole: Vec<&Diag> = whole.iter().chain(&large).filter(|d| d.refuses() && !d.code.starts_with("E08")).collect();
     p.out.push_str("whole\n");
     p.findings("  error", &source, &whole);
+    // What `self/` does not check yet, and why nothing was computed.
+    if moves {
+        p.out.push_str("  later flow\n");
+    }
     p.out
+}
+
+/// The value of a constant in the one form that `self/` prints too.
+fn plain(v: &Value) -> String {
+    let several = |all: &[Value]| all.iter().map(plain).collect::<Vec<_>>().join(", ");
+    match v {
+        Value::Unit => "()".into(),
+        Value::Int(n, _) => n.to_string(),
+        // Chips and compilers leave different bits for what is not a number.
+        Value::Float(x, _) if x.is_nan() => "nan".into(),
+        Value::Float(x, _) => format!("f{}", x.to_bits()),
+        Value::Bool(x) => x.to_string(),
+        Value::Str(s) => format!("\"{}\"", escaped(s)),
+        Value::List(all) => format!("[{}]", several(all)),
+        Value::Struct(_, all) => format!("({})", several(all)),
+        Value::Variant(_, i, all) => format!("#{i}({})", several(all)),
+        Value::Range(a, b, _) => format!("{a}..{b}"),
+        Value::Fn(name) => format!("fn {name}"),
+        // A file, and what no constant should hold: `self/` says neither.
+        _ => "other".into(),
+    }
 }
 
 /// Text in one line: printable ASCII as it is, and every other byte as two digits.

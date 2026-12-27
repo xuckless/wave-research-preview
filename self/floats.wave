@@ -1,0 +1,52 @@
+// Fractions in constants. A number is held as the bits of an `f64`, also where its type is `f32`, to which each result is
+// rounded, as the Rust compiler does.
+import arithmetic
+import math
+import tree
+
+pub fn rounded(x: f64, single: bool) -> u64 {
+    math.bits(if single { f64(f32(x)) } else { x })
+}
+
+// The result of `+`, `-`, `*` or `/`, or `none` for an operator that fractions do not have.
+pub fn binary(op: tree.bin_op, a: u64, b: u64, single: bool) -> option[u64] {
+    let x = math.from_bits(a)
+    let y = math.from_bits(b)
+    match op {
+        op_add => some(rounded(x + y, single)),
+        op_sub => some(rounded(x - y, single)),
+        op_mul => some(rounded(x * y, single)),
+        op_div => some(rounded(x / y, single)),
+        op_or | op_and | op_eq | op_ne | op_lt | op_le | op_gt | op_ge | op_range | op_add_wrap | op_sub_wrap |
+            op_bit_or | op_bit_xor | op_rem | op_mul_wrap | op_bit_and | op_shl | op_shr => none,
+    }
+}
+
+// What is not a number is not equal to anything, and neither below nor above it.
+pub fn compared(op: tree.bin_op, a: u64, b: u64) -> bool {
+    let x = math.from_bits(a)
+    let y = math.from_bits(b)
+    match op {
+        op_eq => x == y,
+        op_ne => x != y,
+        op_lt => x < y,
+        op_le => x <= y,
+        op_gt => x > y,
+        op_ge => x >= y,
+        op_or | op_and | op_range | op_add | op_sub | op_add_wrap | op_sub_wrap | op_bit_or | op_bit_xor | op_mul |
+            op_div | op_rem | op_mul_wrap | op_bit_and | op_shl | op_shr => false,
+    }
+}
+
+// The whole number that `a` is, where it is one that fits the type.
+pub fn whole(a: u64, k: arithmetic.int_kind) -> option[u64] {
+    let x = math.from_bits(a)
+    let not_finite = (a >> 52 & 0x7ff) == 0x7ff
+    if not_finite or x != math.floor(x) { return none }
+    // Two to the power of the bits that hold the size of the number.
+    let width = u64(if k.signed { k.bits - 1 } else { k.bits })
+    let above = math.from_bits((1023 + width) << 52)
+    let below = if k.signed { -above } else { 0.0 }
+    if x < below or x >= above { return none }
+    if k.signed { some(trunc[u64](i64(x))) } else { some(u64(x)) }
+}

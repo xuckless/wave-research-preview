@@ -1,0 +1,88 @@
+// The number types, and every operator on whole numbers with what traps in it.
+import tree
+
+pub type int_kind = copy struct { pub bits: i64, pub signed: bool }
+
+type int_row[s] = struct { name: s, bits: i64, signed: bool }
+
+const rows: array[int_row[str], 8] = [
+    int_row(name: "i8", bits: 8, signed: true), int_row(name: "i16", bits: 16, signed: true),
+    int_row(name: "i32", bits: 32, signed: true), int_row(name: "i64", bits: 64, signed: true),
+    int_row(name: "u8", bits: 8, signed: false), int_row(name: "u16", bits: 16, signed: false),
+    int_row(name: "u32", bits: 32, signed: false), int_row(name: "u64", bits: 64, signed: false),
+]
+
+// The types of C are not here: their sizes are those of the machine that is compiled for.
+pub fn int_named(name: str) -> option[int_kind] {
+    for row in rows { if row.name == name { return some(int_kind(bits: row.bits, signed: row.signed)) } }
+    none
+}
+
+fn mask(k: int_kind) -> u64 { if k.bits >= 64 { 0xffff_ffff_ffff_ffff } else { (u64(1) << u64(k.bits)) - 1 } }
+
+// The number of the type that has the lowest bits of `v`, its sign carried up through all 64.
+pub fn wrapped(v: u64, k: int_kind) -> u64 {
+    let low = v & mask(k)
+    if k.signed and (low >> u64(k.bits - 1)) == 1 { low | ~mask(k) } else { low }
+}
+
+// Whether the 64 bits are a number of the type, read with its sign.
+pub fn fits(v: u64, k: int_kind) -> bool { wrapped(v, k) == v }
+
+fn smallest(k: int_kind) -> u64 { ~(mask(k) >> 1) }
+
+fn kept(v: option[u64], k: int_kind) -> option[u64] {
+    if v is some(n) { if fits(n, k) { return some(n) } }
+    none
+}
+
+fn signed_kept(v: option[i64], k: int_kind) -> option[u64] {
+    if v is some(n) { return kept(some(trunc[u64](n)), k) }
+    none
+}
+
+// The result of an operator on two numbers of one type, or `none` where it traps.
+pub fn binary(op: tree.bin_op, a: u64, b: u64, k: int_kind) -> option[u64]
+    requires k.bits >= 8 and k.bits <= 64
+    audit ensures if result is some(n) { fits(n, k) } else { true }
+{
+    let x = trunc[i64](a)
+    let y = trunc[i64](b)
+    // A count below zero or beyond the width.
+    let too_far = if k.signed { y < 0 or y >= k.bits } else { b >= u64(k.bits) }
+    match op {
+        op_add => if k.signed { signed_kept(checked_add(x, y), k) } else { kept(checked_add(a, b), k) },
+        op_sub => if k.signed { signed_kept(checked_sub(x, y), k) } else { kept(checked_sub(a, b), k) },
+        op_mul => if k.signed { signed_kept(checked_mul(x, y), k) } else { kept(checked_mul(a, b), k) },
+        op_div => {
+            if b == 0 { return none }
+            if not k.signed { return some(a / b) }
+            // The smallest number divided by -1 has no quotient, so it has no remainder either.
+            if y == -1 and a == smallest(k) { return none }
+            kept(some(trunc[u64](x / y)), k)
+        },
+        op_rem => {
+            if b == 0 { return none }
+            if not k.signed { return some(a % b) }
+            if y == -1 { if a == smallest(k) { return none } else { return some(0) } }
+            some(trunc[u64](x % y))
+        },
+        op_add_wrap => some(wrapped(a +% b, k)),
+        op_sub_wrap => some(wrapped(a -% b, k)),
+        op_mul_wrap => some(wrapped(a *% b, k)),
+        op_shl => if too_far { none } else { some(wrapped(a << b, k)) },
+        op_shr => {
+            if too_far { return none }
+            if k.signed { some(trunc[u64](x >> y)) } else { some(a >> b) }
+        },
+        op_bit_and => some(a & b),
+        op_bit_or => some(a | b),
+        op_bit_xor => some(a ^ b),
+        op_or | op_and | op_eq | op_ne | op_lt | op_le | op_gt | op_ge | op_range => none,
+    }
+}
+
+pub fn negated(a: u64, k: int_kind) -> option[u64] {
+    if not k.signed { return if a == 0 { some(0) } else { none } }
+    if a == smallest(k) { none } else { some(0 -% a) }
+}

@@ -1,0 +1,131 @@
+// The places that a constant is read from and written to, and what a pattern takes out of a value.
+import check
+import eval
+import hir
+import kinds
+import value
+import wide
+
+pub fn part(v: value.val, path: slice[i64], from: i64) -> value.val fails eval.stop needs { alloc } {
+    if from == len(path) { return copy v }
+    let i = path[from]
+    match v {
+        v_list(every) | v_struct(every) => {
+            if i >= 0 and i < len(every) { return try part(every[i], path, from + 1) }
+        },
+        v_unit | v_int(_, _) | v_float(_) | v_bool(_) | v_str(_) | v_variant(_, _) | v_range(_, _, _) | v_fn(_) => { },
+    }
+    fail eval.unbuilt("const place")
+}
+
+pub fn length(v: value.val, path: slice[i64], from: i64) -> i64 fails eval.stop needs { alloc } {
+    match v {
+        v_list(every) => {
+            if from == len(path) { return len(every) }
+            if path[from] >= 0 and path[from] < len(every) { return try length(every[path[from]], path, from + 1) }
+        },
+        v_struct(every) => {
+            if from < len(path) and path[from] < len(every) { return try length(every[path[from]], path, from + 1) }
+        },
+        v_str(text) => { if from == len(path) { return len(text) } },
+        v_unit | v_int(_, _) | v_float(_) | v_bool(_) | v_variant(_, _) | v_range(_, _, _) | v_fn(_) => { },
+    }
+    fail eval.unbuilt("const place")
+}
+
+pub fn read(s: eval.run, at: eval.place) -> value.val fails eval.stop needs { alloc } {
+    if at.local >= 0 { return try part(s.frame[at.local], at.path, 0) }
+    with known = lookup(s.memo, at.constant) { return try part(known, at.path, 0) } else { }
+    fail eval.unbuilt("const place")
+}
+
+fn count_at(s: eval.run, at: eval.place) -> i64 fails eval.stop needs { alloc } {
+    if at.local >= 0 { return try length(s.frame[at.local], at.path, 0) }
+    with known = lookup(s.memo, at.constant) { return try length(known, at.path, 0) } else { }
+    fail eval.unbuilt("const place")
+}
+
+pub fn put(into: mut value.val, path: slice[i64], from: i64, new: move value.val) fails eval.stop needs { alloc } {
+    if from == len(path) {
+        _ = replace(mut into, move new)
+        return
+    }
+    let i = path[from]
+    match mut into {
+        v_list(every) | v_struct(every) => try put(mut every[i], path, from + 1, move new),
+        v_unit | v_int(_, _) | v_float(_) | v_bool(_) | v_str(_) | v_variant(_, _) | v_range(_, _, _) | v_fn(_) => fail eval.unbuilt("const place"),
+    }
+}
+
+// The place that `id` names, or `none` where it is a value that no local holds.
+pub fn resolve(prog: slice[check.done], cd: eval.code, k: kinds, s: mut eval.run, b: hir.body, id: hir.ex_id) -> option[eval.place] fails eval.stop needs { alloc } {
+    match b.exprs[id].kind {
+        x_local(i) => { return some(eval.place(local: i, constant: "", path: [])) },
+        x_const(name) => {
+            _ = try eval.constant(prog, cd, k, mut s, name)
+            return some(eval.place(local: -1, constant: copy name, path: []))
+        },
+        x_mut_ref(x) => { return try resolve(prog, cd, k, mut s, b, x) },
+        x_field(of, i) => {
+            var at = try resolve(prog, cd, k, mut s, b, of) else { return none }
+            push(mut at.path, i)
+            return some(move at)
+        },
+        x_index(of, index) => {
+            var at = try resolve(prog, cd, k, mut s, b, of) else { return none }
+            let i = try indexed(prog, cd, k, mut s, b, index, try count_at(s, at))
+            push(mut at.path, i)
+            return some(move at)
+        },
+        _ => { return none },
+    }
+}
+
+// The number that `id` gives as an index below `n`.
+pub fn indexed(prog: slice[check.done], cd: eval.code, k: kinds, s: mut eval.run, b: hir.body, id: hir.ex_id, n: i64) -> i64 fails eval.stop needs { alloc } {
+    let v = try eval.ex(prog, cd, k, mut s, b, id)
+    if v is v_int(signed, bits) {
+        if (signed and trunc[i64](bits) < 0) or bits >= u64(n) { fail eval.stop.s_trap }
+        return i64(bits)
+    }
+    fail eval.unbuilt("const slice")
+}
+
+pub fn matches(s: mut eval.run, pattern: hir.pat, v: value.val) -> bool needs { alloc } {
+    match pattern {
+        pt_any => true,
+        pt_bind(i) => {
+            s.frame[i] = copy v
+            true
+        },
+        pt_int(below, n) => {
+            var same = false
+            if v is v_int(_, bits) {
+                if wide.narrow(n) is some(small) { same = bits == (if below { 0 -% small } else { small }) }
+            }
+            same
+        },
+        pt_bool(x) => {
+            var same = false
+            if v is v_bool(y) { same = x == y }
+            same
+        },
+        pt_str(x) => {
+            var same = false
+            if v is v_str(y) { same = x == y }
+            same
+        },
+        pt_variant(_, i, parts) => {
+            var same = false
+            if v is v_variant(j, carried) {
+                if i == j and len(parts) == len(carried) {
+                    same = true
+                    for n, inner in parts {
+                        if not matches(mut s, inner, carried[n]) { same = false }
+                    }
+                }
+            }
+            same
+        },
+    }
+}
