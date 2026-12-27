@@ -1,0 +1,102 @@
+// `from` with a path of fields: only the place that it leads to stays held.
+import term
+
+type tree = struct { pub src: string, pub width: i64 }
+type parser = struct { pub tree: tree, pub i: i64, pub boxed: box[tree], pub last: option[string], pub slots: vec[string] }
+type pair[t] = struct { pub first: t, pub second: i64 }
+
+fn text_at(p: parser, i: i64) -> str from p.tree.src { p.tree.src[i..i + 1] }
+
+/// Passed on: the two paths are put together.
+fn inner(t: tree) -> str from t.src { t.src }
+
+fn outer(p: parser) -> str from p.tree.src { inner(p.tree) }
+
+fn by_name(p: parser) -> str from p.tree.src {
+    let t = p.tree
+    let s = t.src
+    s[0..2]
+}
+
+fn in_a_box(p: parser) -> str from p.boxed.src { p.boxed.src }
+
+fn either(p: parser, first: bool) -> str from p.tree.src, p.boxed.src {
+    if first { return p.tree.src }
+    inner(p.boxed)
+}
+
+fn absent(p: parser) -> string? from p.last { match p.last { some(s) => some(s), none => none } }
+
+fn generic[t](p: pair[t]) -> t from p.first { p.first }
+
+fn lent(p: mut parser) -> mut i64 from p.i { mut p.i }
+
+fn slot(p: mut parser, i: i64) -> mut string from p.slots { mut p.slots[i] }
+
+access fn width(p: mut parser) -> mut i64 from p.tree.width { yield mut p.tree.width }
+
+iter fn letters(p: parser) -> str from p.tree.src {
+    for i in 0..len(p.tree.src) { yield p.tree.src[i..i + 1] }
+}
+
+interface named {
+    fn called(x: self, by: parser) -> str from by.tree.src, x
+}
+
+type tag = struct { pub word: string, pub extra: string }
+
+impl named for tag {
+    fn called(x: tag, by: parser) -> str from x.word { x.word }
+}
+
+fn start() -> parser needs { alloc } {
+    parser(tree: tree(src: "abcdef", width: 3), i: 0, boxed: box(tree(src: "boxed", width: 1)), last: some("end"), slots: ["x", "y"])
+}
+
+fn main() needs { alloc, io.term } {
+    var p = start()
+    let a = text_at(p, 1)
+    let b = outer(p)
+    let c = by_name(p)
+    p.i += 1
+    p.tree.width = 4
+    p.last = none
+    term.print("{a} {b} {c} {p.i} {p.tree.width}")
+
+    let d = in_a_box(p)
+    let e = either(p, false)
+    let f = either(p, true)
+    p.i += 1
+    push(mut p.slots, "z")
+    term.print("{d} {e} {f} {p.i}")
+
+    var q = start()
+    let two = pair(first: "one", second: 2)
+    let g = generic(two)
+    with last = absent(q) {
+        q.i = 7
+        q.tree.src = "other"
+        term.print("{g} {last} {q.i} {q.tree.src}")
+    } else { }
+
+    with mut n = lent(mut q) {
+        q.tree.width = 9
+        n += 1
+    }
+    with mut s = slot(mut q, 1) {
+        q.i += 1
+        append(mut s, "!")
+    }
+    with mut w = width(mut q) { w += 1 }
+    term.print("{q.i} {q.tree.width} {q.slots}")
+
+    for l in letters(p) {
+        if l == "b" { term.print("found {l}") }
+    }
+
+    var t = tag(word: "w", extra: "e")
+    let word = called(t, p)
+    t.extra = "changed"
+    p.i += 1
+    term.print("{word} {t.extra} {p.i}")
+}

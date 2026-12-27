@@ -253,6 +253,15 @@ pub enum ShapeTy {
     Id,
 }
 
+/// What `from` names: a parameter, or a place inside one that a path of fields leads to.
+#[derive(Debug, Clone)]
+pub struct Reach {
+    pub param: String,
+    /// The number of each field on the way.
+    pub fields: Vec<usize>,
+    pub written: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Sig {
     pub kind: FnKind,
@@ -262,7 +271,7 @@ pub struct Sig {
     pub ret: Ty,
     /// Set when the result is a reference: whether it is `mut`, and whether it may be absent.
     pub lends: Option<(bool, bool)>,
-    pub from: Vec<String>,
+    pub from: Vec<Reach>,
     pub fails: Vec<Ty>,
     /// Failures and effects taken from a parameter or an interface method, by its written name.
     pub fails_like: Vec<String>,
@@ -486,7 +495,7 @@ pub fn collect(source: Arc<Source>) -> (World, Vec<Diag>) {
             w.modules.push(module.text.clone());
             for head in heads {
                 let opened = OPENED.contains(&(module.text.as_str(), head.name.text.as_str()));
-                let sig = w.sig(if opened { FnKind::Access } else { FnKind::Plain }, head, &mut diags);
+                let sig = w.sig(if opened { FnKind::Access } else { FnKind::Plain }, false, head, &mut diags);
                 w.fns.insert((module.text.clone(), head.name.text.clone()), Arc::new(sig));
             }
         }
@@ -559,14 +568,14 @@ pub fn collect(source: Arc<Source>) -> (World, Vec<Diag>) {
                 if language.text != "c" {
                     diags.push(Diag::new("E0803", language.at, format!("there is no `extern \"{}\"`, only `extern \"c\"`", language.text)));
                 }
-                let mut sig = w.sig(FnKind::C, &f.head, &mut diags);
+                let mut sig = w.sig(FnKind::C, item.public, &f.head, &mut diags);
                 w.foreign(&sig, f, &mut diags);
                 // C has no way to copy, drop or store one.
                 sig.generics.iter_mut().for_each(|g| g.bounds.push(crate::ast::Path { at: g.name.at, parts: vec!["any".into()] }));
                 w.fns.insert(w.function_key(&f.head.name), Arc::new(sig));
             }
             ItemKind::Fn(FnDef { kind, head, .. }) => {
-                let sig = w.sig(*kind, head, &mut diags);
+                let sig = w.sig(*kind, item.public, head, &mut diags);
                 if kind.opens() {
                     w.yields(&sig, head, &mut diags);
                 }
@@ -753,7 +762,8 @@ impl World {
         // `self` is the implementing type, so it acts as one more type parameter.
         let this = Generic { name: Name { at: name.at, text: "self".into() }, bounds: Vec::new() };
         let with_self = |h: &Head| Head { generics: h.generics.iter().cloned().chain([this.clone()]).collect(), ..h.clone() };
-        let sigs = heads.iter().map(|h| Arc::new(self.sig(FnKind::Plain, &with_self(h), diags))).collect();
+        let shown = self.items.get(&self.mine(name)).is_some_and(|known| known.public);
+        let sigs = heads.iter().map(|h| Arc::new(self.sig(FnKind::Plain, shown, &with_self(h), diags))).collect();
         self.interfaces.insert(self.mine(name), sigs);
     }
 
@@ -1353,7 +1363,8 @@ impl World {
         None
     }
 
-    fn sig(&self, kind: FnKind, h: &Head, diags: &mut Vec<Diag>) -> Sig {
+    /// `shown` says whether other modules see this signature, so that what `from` names is a promise to them.
+    fn sig(&self, kind: FnKind, shown: bool, h: &Head, diags: &mut Vec<Diag>) -> Sig {
         for b in h.generics.iter().flat_map(|g| &g.bounds) {
             let name = b.text();
             if !DERIVES.contains(&name.as_str()) && !BOUNDS.contains(&name.as_str()) && closed_bound(&name).is_none() {
@@ -1415,7 +1426,7 @@ impl World {
         if matches!(&ret, Ty::Fn(f) if !f.pointer) {
             diags.push(Diag::new("E0201", h.name.at, "a closure is only passed down, so no function returns one".into()));
         }
-        let from: Vec<Name> = h.ret.as_ref().map_or_else(Vec::new, |r| r.from.clone());
+        let from: &[Path] = h.ret.as_ref().map_or(&[], |r| &r.from);
         if kind != FnKind::C && from.is_empty() && (lends.is_some() || self.class(&ret) == Class::View) {
             let mut d = Diag::new("E0301", h.name.at, format!("`{}` returns a reference, so it must say `from` which parameter", h.name.text));
             // What is moved in dies with the call, and a small value has no part to point at.
@@ -1431,15 +1442,18 @@ impl World {
             }
             diags.push(d);
         }
-        for name in &from {
-            match h.params.iter().find(|p| p.name.text == name.text) {
-                None => diags.push(Diag::new("E0101", name.at, format!("there is no parameter `{}`", name.text))),
-                Some(p) if p.mode == Mode::Move => {
-                    diags.push(Diag::new("E0302", name.at, format!("`{}` is moved in and dies with the call, so nothing can be returned from it", name.text)))
-                }
-                Some(_) => {}
+        let from: Vec<Reach> = from.iter().filter_map(|path| {
+            let name = &path.parts[0];
+            let Some(i) = params.iter().position(|p| p.0 == *name) else {
+                diags.push(Diag::new("E0101", path.at, format!("there is no parameter `{name}`")));
+                return None;
+            };
+            if params[i].1 == Mode::Move {
+                diags.push(Diag::new("E0302", path.at, format!("`{name}` is moved in and dies with the call, so nothing can be returned from it")));
             }
-        }
+            let fields = self.reach(&params[i].2, path, shown, diags)?;
+            Some(Reach { param: name.clone(), fields, written: path.text() })
+        }).collect();
         let (like, named): (Vec<&Path>, Vec<&Path>) = h.fails.iter().partition(|p| given(p));
         let fails: Vec<Ty> = named.iter().map(|p| self.ty(&path_type(p), &generics, diags)).collect();
         for (ty, p) in fails.iter().zip(&named).filter(|(ty, _)| self.class_in(ty, &generics) >= Class::Linear) {
@@ -1453,7 +1467,7 @@ impl World {
             params,
             ret,
             lends,
-            from: from.into_iter().map(|n| n.text).collect(),
+            from,
             fails,
             fails_like: like.iter().map(|p| p.text()).collect(),
             needs,
@@ -1462,6 +1476,38 @@ impl World {
 }
 
 impl World {
+    /// The numbers of the fields that `path` leads through, from the parameter of type `ty` that it begins with.
+    fn reach(&self, ty: &Ty, path: &Path, shown: bool, diags: &mut Vec<Diag>) -> Option<Vec<usize>> {
+        let mut ty = ty.clone();
+        let mut fields = Vec::new();
+        for (step, field) in path.parts.iter().enumerate().skip(1) {
+            // One that was refused for its type has said so.
+            if ty == Ty::Never {
+                return None;
+            }
+            let of = crate::check::peel(&ty).clone();
+            let Some(has) = self.fields(&of) else {
+                diags.push(Diag::new("E0117", path.at, format!("`from` goes through the fields of structs, and `{}` is a `{of}`", path.parts[..step].join("."))));
+                return None;
+            };
+            let Some(i) = has.iter().position(|f| f.0 == *field) else {
+                diags.push(Diag::new("E0117", path.at, format!("`{of}` has no field `{field}`")));
+                return None;
+            };
+            let Ty::Named(name, _) = &of else { return None };
+            if let Some(d) = self.private_field(name, field, path.at) {
+                diags.push(d);
+            } else if shown && !self.open_field(name, field) {
+                let mut d = Diag::new("E0305", path.at, format!("`from {}` shows callers the field `{field}` of `{name}`, which is private", path.text()));
+                d.hint(format!("name `{}` as a whole, or write `pub` in front of the field", path.parts[..step].join(".")));
+                diags.push(d);
+            }
+            fields.push(i);
+            ty = has[i].1.clone();
+        }
+        Some(fields)
+    }
+
     /// What an `access fn` and an `iter fn` may take and give.
     fn yields(&self, sig: &Sig, h: &Head, diags: &mut Vec<Diag>) {
         if sig.kind == FnKind::Access {
@@ -1516,16 +1562,19 @@ impl World {
                 continue;
             };
             let head = Head { generics: generics.iter().chain(&def.head.generics).cloned().collect(), ..def.head.clone() };
-            let sig = self.sig(FnKind::Plain, &head, diags);
-            // Which parameter each lent result comes from, whatever it is called here.
-            let from = |s: &Sig| s.from.iter().map(|n| s.params.iter().position(|p| p.0 == *n)).collect::<Vec<_>>();
+            let shown = self.items.get(&name).is_none_or(|known| known.public);
+            let sig = self.sig(FnKind::Plain, shown, &head, diags);
+            // Each place that it may lend from is one that the interface names, or lies in one, whatever the parameter is
+            // called here.
+            let of = |s: &Sig, r: &Reach| s.params.iter().position(|p| p.0 == r.param);
+            let within = sig.from.iter().all(|r| want.from.iter().any(|w| of(want, w) == of(&sig, r) && r.fields.starts_with(&w.fields)));
             let asks = |g: &Generic| g.bounds.iter().map(Path::text).collect::<Vec<_>>();
             let own = |s: &Sig| s.generics.iter().filter(|g| g.name.text != "self" && !generics.iter().any(|h| h.name.text == g.name.text)).map(asks).collect::<Vec<_>>();
             let same = sig.params.len() == want.params.len()
                 && sig.params.iter().zip(&want.params).all(|(a, b)| a.1 == b.1 && a.2 == b.2.with(&this))
                 && sig.ret == want.ret.with(&this)
                 && sig.lends == want.lends
-                && from(&sig) == from(want)
+                && within
                 && own(&sig) == own(want)
                 && sig.fails.iter().all(|f| want.fails.contains(f));
             if !same {

@@ -269,10 +269,11 @@ fn head(p: mut cursor.parser) -> tree.head fails diag needs { alloc } {
         let optional = opt(mut p, "?")
         let whole = since(p, from)
         // `from` is an ordinary name everywhere else.
-        var roots = vec.new[tree.name]()
+        var roots = vec.new[tree.path]()
         if name_is(p, 0, "from") {
             p.i += 1
-            roots = try chain(mut p, ",", signature.one_name)
+            roots = try chain(mut p, ",", cursor.path)
+            if is(p, "[") or is(p, "(") { fail diag.syntax(at(p), "`from` names a path of fields, with no index and no call") }
         }
         ret = some(tree.ret(at: whole, mutable: mutable, ty: ty, optional: optional, from: move roots))
     }

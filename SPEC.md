@@ -57,6 +57,7 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | The same with tasks: cleanup that waits, tasks that take values along or refer to them, failures, deadlines, nested nurseries and shielding, in every interleaving and cancelled at any moment. No value is used after it was consumed, no `defer` is skipped, and no task outlives its nursery | Proved for a fourth core | `proofs/Cancel.lean`, theorems `always`, `exactly_once`, `nursery_over` and `can_end`. Without shielding, without starting every task or without the wait, programs that it accepts go wrong. A drop on the paths that kept a value makes them agree and is accepted, unless it is linear or held: `arms_meet`, `held_stays`. Not modelled: values on their way into a call, `drain` over a container, channels, `par for`, locks, fixed slots, which error wins, traps and the five seconds |
 | A call does nothing that its function's `needs` does not allow and fails with nothing that its `fails` does not allow, with `f` and `s.draw` filled in by what that call was given. It waits only if `needs` has `suspend` or an `await` | Proved for a fifth core; tested, not proved, for the rest | `proofs/Signs.lean`, theorem `honest`, over the trace of a run stopped at any moment. The core has 23 kinds of expression: closures, functions as values, `mut` parameters, type parameters, interface methods, `dyn`, unions, `catch` and early `return`. Without any one of 15 rules, a program goes wrong. Not modelled: contracts, traps, tasks, C, loops, `defer`, `iter fn` and `access fn`, constants, `io` standing for `io.term`, inferred type arguments, and when a call that waits needs `alloc`. `tools/signs.py` compares runs of random programs with their signatures, most of these included, and `tools/core.py` compares the proved rules with the checker's |
 | The same for tasks: a function that opens a nursery answers for the effects, the pauses and the failures of all that is spawned in it, also by tasks of tasks, in a `defer` and after a cancel, and a `spawn` into an outer nursery adds its failures there. A `within` fails with `timed_out` | Proved for a sixth core; tested, not proved, for the rest | `proofs/Tasks.lean`, theorems `honest` and `never_stuck`, over every step of every interleaving. The core has 18 kinds of expression: functions as values and as parameters, closures, variables that tasks set, nurseries in nurseries, `within`, `catch`, early `return`, `defer` and `errdefer`. Without any one of 13 rules, a program goes wrong. Not modelled: what `Signs.lean` has besides, channels, locks, `par for`, fixed slots, traps, loops and when something needs `alloc`. `tools/core.py --tasks` compares the proved rules with the checker's |
+| `from` with a path of fields leaves only the named place held, and nothing wider is given back | Tested, not proved | `Roots.lean` knows only whole parameters. `tools/holes.py` makes functions with paths, holds what they lend and tries to reach it another way; each mistake planted in the checker is noticed |
 | Spawning from inside a `with` obeys the same rule | Tested, not proved | `experiments/freeze_fuzz.py`: 104,622 accepted programs, every interleaving, no violation; removing any one of four rules yields counterexamples |
 | Polling a stop flag on every iteration of a loop that could be vector code is too slow | Measured | A tight sum runs 4.4× slower in cache and 2.3× slower on 64 MB; polling every 1,024 iterations costs about 7% in cache (Apple M2 Pro) |
 | Four-byte append-only ids beat eight-byte handles on large data | Measured | 130 ms against 304 ms walking 4M nodes in random order |
@@ -132,7 +133,7 @@ Roots follow from the expression's shape:
 
 - Between the brackets of what can be sliced a range may leave out one end: `v[a..]` goes to the end and `v[..b]` begins at the start, and `v` is worked out once. A range anywhere else has both its ends.
 - A place, a slice `s[a..b]` or a converted `string` has the root of its variable. So `let name = p.name` and `let s: str = text` name what is there, without a copy.
-- A call has the roots of the arguments named in its `from` clause, held in the mode of its result: `mut` only for a result that is `-> mut`. A call to an `access fn` or `iter fn` has the roots of all its arguments, each in its own mode, because its body is still running.
+- A call has the roots of the arguments named in its `from` clause, or of the places in them that it names, held in the mode of its result: `mut` only for a result that is `-> mut`. A call to an `access fn` or `iter fn` has the roots of all its arguments, each in its own mode, because its body is still running.
 - A closure has the roots of its captures.
 - A block, `if`, `match` or `catch` has the roots of every arm.
 
@@ -158,7 +159,7 @@ So `push(mut v, len(v))` is fine, and in `f(mut v[0], clear(mut v))` the bounds 
 
 ### Returned references
 
-A function may return a reference if it names the parameters the reference comes from. The caller's `let` then holds those parameters to the end of its block.
+A function may return a reference if it names the parameters the reference comes from, or places inside them. The caller's `let` then holds those to the end of its block.
 
 ```lang
 fn trim(s: str) -> str from s {
@@ -179,6 +180,12 @@ fn tally_line(counts: mut map[string, u32], line: str) needs { alloc } {
 
 - `from` is always written, and may name several read or `mut` parameters: `from a, b` holds both. It may not name a `move` parameter, which dies with the call.
 - A read-only result leaves its source readable, even one passed by `mut`: after `let w = word(mut r)`, `len(r.text)` is fine and `skip(mut r)` is not. The function that changed `r` is over, and nothing can change through `w`. The shared types, which do change through a read reference, lend what they hold only in a `lock` block.
+- `from` may also name a place inside a parameter, by a path of fields: `fn text_at(p: parser, i: i64) -> str from p.tree.src`. Then only that place is held, by the rules for disjoint parts, so `p.i += 1` is fine while the text is in use, and changing, moving or lending as `mut` `p`, `p.tree` or `p.tree.src` is not. A path has no index and no call (`E0002`), and goes through the fields of structs, also of one in a `box` (`E0117`). Several may each be a path, as in `from p.a, p.b`.
+- What a function gives back lies in the place that `from` names, and nowhere wider (`E0306`). Where it passes on what another function gave, the two paths are put together: `inner(p.tree)` with `from t.src` gives `p.tree.src`. That holds where the argument is a place, such as a variable, a field of it or a `let` that names one. What a call gave, passed straight on, lies only somewhere in what it came from, and no path is added. The same holds for a `let` of a range, whose items are counted anew.
+- On a `pub` function, and on a method of a `pub` interface and its `impl`, each field on the path is one that callers can see, so that no private field becomes a promise (`E0305`).
+- A method in an `impl` may promise what its interface does or less: each place it names is one that the interface names, or lies in one (`E0108`).
+- The result of an `access fn` or `iter fn` is lent while its body runs, so a caller holds all of its arguments as before. A path says there what it may yield.
+- The path is part of the signature: `spec.lock` and `context` show it.
 - The body is checked against its own clause. The caller sees only the clause.
 - `-> mut t? from m` may return nothing: the body ends in `some(mut place)` or `none`, and the caller opens it with `with … else`, and in no other way. An `else` block runs with no hold. It is always written, as `else { }` if nothing happens there. A `with` without one says that the place is there: with a stale handle, or a `pair` that is one element twice, it traps.
 - `-> t? from m` is the same for reading, and its place may be a view: `string.view(data) -> str? from data` shows bytes as text where they lie, and is absent if they are no UTF-8, as where a part begins or ends within a character. In `with s = string.view(b[2..9]) { … } else { … }` the bytes stay held for as long as there is `s`, or anything made of it, so nothing can change what was checked. To keep the text, copy it, or call `string.from_bytes`, which gives a `string`.
@@ -1853,7 +1860,7 @@ method   = head { clause } block
 head     = "fn" name [ generics ] "(" [ param { "," param } ] ")" [ "->" ret ]
            [ "fails" fail { "|" fail } ] [ needs ]
 param    = name ":" [ "mut" | "move" ] type
-ret      = [ "mut" ] type [ "?" ] [ "from" name { "," name } ]
+ret      = [ "mut" ] type [ "?" ] [ "from" path { "," path } ]
 fail     = path
 needs    = "needs" "{" [ effect { "," effect } ] "}"
 effect   = [ "await" ] path | "par"

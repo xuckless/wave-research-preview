@@ -434,7 +434,10 @@ impl Parser<'_> {
             // `from` is an ordinary name everywhere else
             let has_from = matches!(&self.toks[self.i].tok, Tok::Name(n) if n == "from");
             self.i += usize::from(has_from);
-            let from = if has_from { self.chain(",", |p| p.name())? } else { Vec::new() };
+            let from = if has_from { self.chain(",", |p| p.path())? } else { Vec::new() };
+            if has_from && (self.is("[") || self.is("(")) {
+                return Err(Diag::new("E0002", self.at(), "`from` names a path of fields, with no index and no call".to_string()));
+            }
             Some(Ret { at, mutable, ty, optional, from })
         } else {
             None

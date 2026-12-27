@@ -284,7 +284,7 @@ impl Reader<'_> {
             None => String::new(),
             Some((mutable, absent)) => format!("{}{}", if mutable { "mut " } else { "ref " }, if absent { "? " } else { "" }),
         };
-        let from = if s.from.is_empty() { String::new() } else { format!(" from {}", s.from.join(", ")) };
+        let from = if s.from.is_empty() { String::new() } else { format!(" from {}", s.from.iter().map(|r| r.written.as_str()).collect::<Vec<_>>().join(", ")) };
         let kind = match s.kind {
             FnKind::Plain => "fn", FnKind::Access => "access", FnKind::Iter => "iter", FnKind::Interrupt => "interrupt", FnKind::Extern | FnKind::Callback | FnKind::Handler => "extern fn", FnKind::C => "fn of c",
         };

@@ -155,7 +155,8 @@ pub type ret = struct {
     pub ty: type_id,
     // `t?`: may return nothing.
     pub optional: bool,
-    pub from: vec[name],
+    // A parameter, or a path of fields into one.
+    pub from: vec[path],
 }
 
 pub type clause = struct { pub at: span, pub audited: bool, pub kind: clause_kind }
