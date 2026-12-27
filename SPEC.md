@@ -374,7 +374,7 @@ fn depth(t: tree) -> i64
 
 - A generic body is checked once against its bounds: `fn sort[t: order](v: mut slice[t])`.
 - A parameter may have several bounds, `[k: hash + eq]`, or be a whole number, `[n: int]`, for a type such as `array[t, n]`. Types take one as well: `type digest[n: int] = struct { bytes: array[u8, n] }`. A `digest[32]` and a `digest[20]` are two types. In brackets stands the number itself or such a parameter, never a constant or a variable (`E0101`), and a number is no type nor a type a number (`E0103`).
-- `impl[v: show] show for table[v]` implements an interface for a generic type. Interfaces themselves take no parameters.
+- `impl[v: show] show for table[v]` implements an interface for a generic type. Interfaces themselves take no parameters. What an `impl` is for is a type with a name, never a function type or a type parameter alone (`E0108`).
 - An interface is implemented once, in the module of the type or of the interface. Anywhere else it is `E0128`.
 - A type or function with type parameters does not come back to itself with a type argument that has grown, as `type big[t]` would if it held a `box[big[vec[t]]]`. Each step would need code of its own, for ever larger types without end, so this is refused with `E0126`. It may come back with other type arguments that do not grow.
 - A type is made of at most 256 types, all counted, and a value of it takes at most 16 MiB (`E0104`). Every value may lie on the stack, so more goes into a `vec`. A program needs at most 10,000 copies of its generic functions, one for each choice of types (`E0126`). That also ends a circle that `E0126` cannot see, because a type parameter hides which method is called.
