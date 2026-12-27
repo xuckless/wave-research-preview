@@ -150,3 +150,7 @@ not check all of every body.
 the same work. A token of `self/` is its kind and place, while the Rust lexer owns a `String` for each name and copies
 every token once more; names in `self/` are interned; and `self/` reads operators by one climbing function where Rust goes
 down a function for each level. Which of these counts is not measured.
+
+With constants computed, `typed` on 2026-12-27, release builds, the middle of 9 runs with the two taking turns, seconds
+for one run of the process: `self/self.wave` 0.16 here and 0.36 in Rust, every `.wave` file of the repository at once 6.2
+and 14.2. The Rust dump also checks ownership before it computes, so the two do not do quite the same.

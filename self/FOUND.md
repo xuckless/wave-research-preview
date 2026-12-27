@@ -47,10 +47,10 @@ numbers as near. The examples were read.
 |---|---|---|
 | Lines that match or build a variant by position | 132 | 567 |
 | of these, with two or more values | 56 | 189 |
-| of these, with two values of one type side by side, where a mix-up compiles | 0 | 36 |
+| of these, with two values of one type side by side, where a mix-up compiles | 0 | 63 |
 
-The 36 are mostly the two expressions of `x_binary`, `e_binary`, `x_index` and `x_range`, and the two strings of `to_fn` and
-`to_method`, which are a module and a name.
+The 63 are mostly the two expressions of `x_index`, `x_binary` and `x_range`, the two numbers of `v_range`, and the
+two or three strings of `to_fn`, `to_method` and `n_method`, which are a module or an interface and a name.
 
 ### `is`
 
