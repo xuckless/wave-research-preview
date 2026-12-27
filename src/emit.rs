@@ -345,8 +345,6 @@ pub struct Emit<'a> {
     naturals: HashSet<usize>,
     /// How long a part of a list is that a `let` names as `v[at..at + 8]`.
     lengths: HashMap<usize, i128>,
-    /// By the number of a loop, those that stay behind it, and what each starts from.
-    behind: HashMap<usize, Vec<(usize, i128)>>,
     /// By where a `push` stands, the flag that says that its list has the room.
     sure: HashMap<usize, String>,
     /// The parameters' types, where a function type knows what it can really fail with.
@@ -569,7 +567,6 @@ fn written<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering,
         locals: &[],
         naturals: HashSet::new(),
         lengths: HashMap::new(),
-        behind: HashMap::new(),
         sure: HashMap::new(),
         param_types: vec![],
         olds: HashMap::new(),
@@ -1117,7 +1114,6 @@ impl<'a> Emit<'a> {
         self.locals = locals;
         self.naturals.clear();
         self.lengths.clear();
-        self.behind.clear();
         self.sure.clear();
         self.param_types = param_types;
         self.olds.clear();
@@ -1170,7 +1166,6 @@ impl<'a> Emit<'a> {
         self.enter(map, &f.locals, sig.params.iter().map(|p| p.1.clone()).collect());
         self.cuts = false;
         self.naturals = naturals(f, self.bare);
-        self.behind = behind(&f.body, &self.naturals);
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
         let mut list = String::new();
@@ -1923,9 +1918,6 @@ impl<'a> Emit<'a> {
             }
             // Loops share the name `end`, unless it may have to go into a frame.
             let end = if self.machine { self.name("end") } else { "end".into() };
-            let behind = self.behind.get(&binds[0]).cloned().unwrap_or_default();
-            let at = self.at(seq.at);
-            let code = behind.into_iter().map(|(n, start)| format!("wave_behind({}, {}, {i}, {end}, {at});\n", self.local(n), expr::literal(start))).collect::<String>() + &code;
             self.declare(&c, &end);
             let declared = self.declare(&c, &i);
             return self.looped(self.marked(mark(seq.at)), &format!("for ({declared} = {a}, {end} = {b}; {i} < {end}; {i}++) "), code);
@@ -2142,57 +2134,6 @@ fn naturals(f: &Func, bare: bool) -> HashSet<usize> {
         all.remove(i);
     }
     all
-}
-
-/// The variables that are never past the number of a loop when one of its turns begins, by the local of that number.
-///
-/// Such a one starts from a number that is written there, and the loop from one that is no smaller. All that happens to it
-/// after that is one `+= 1` inside the loop, which is in no further loop and in no closure, so once in a turn at most. A
-/// loop or closure around this one has the start inside as well. So after some turns it has grown by no more than the
-/// number of the loop. It is no `mut` loan, since it is one of `naturals`.
-fn behind(body: &Block, naturals: &HashSet<usize>) -> HashMap<usize, Vec<(usize, i128)>> {
-    let all = body.statements();
-    let mut writes: HashMap<usize, Vec<&St>> = HashMap::new();
-    for s in &all {
-        if let StKind::Let(i, _) | StKind::Assign(_, Ex { kind: ExKind::Local(i), .. }, _) = &s.kind {
-            writes.entry(*i).or_default().push(s);
-        }
-    }
-    // What may run many times: the inside of each loop and of each closure.
-    let mut many: Vec<(*const Block, Vec<&St>)> = Vec::new();
-    for s in &all {
-        match &s.kind {
-            StKind::For { body, .. } => many.push((body, body.statements())),
-            StKind::While(until, body) => {
-                many.push((body, body.statements()));
-                until.walk(&mut |e| many.extend(e.blocks().into_iter().map(|b| (std::ptr::from_ref(b), b.statements()))));
-            }
-            _ => {}
-        }
-    }
-    for e in body.exprs() {
-        if let ExKind::Closure { body, .. } = &e.kind {
-            many.push((body, body.statements()));
-        }
-    }
-    let holds = |inside: &[&St], s: &St| inside.iter().any(|x| std::ptr::eq(*x, s));
-    let mut found: HashMap<usize, Vec<(usize, i128)>> = HashMap::new();
-    for s in &all {
-        let StKind::For { binds, seq: Ex { kind: ExKind::Range(from, _), .. }, body, turns: None } = &s.kind else { continue };
-        let ExKind::Int(first) = from.kind else { continue };
-        let inside = body.statements();
-        for (n, done) in &writes {
-            let [St { kind: StKind::Let(_, Ex { kind: ExKind::Int(start), .. }), .. }, grows] = done[..] else { continue };
-            let by_one = matches!(&grows.kind, StKind::Assign(Some(BinOp::Add), _, Ex { kind: ExKind::Int(1), .. }));
-            let once = many.iter().all(|(b, inner)| std::ptr::eq(*b, body) || !holds(inner, grows) || holds(inner, done[0]));
-            if by_one && once && holds(&inside, grows) && !holds(&inside, done[0]) && *start <= first && naturals.contains(n) {
-                found.entry(binds[0]).or_default().push((*n, *start));
-            }
-        }
-    }
-    // In one order, so that the same program gives the same C.
-    found.values_mut().for_each(|v| v.sort());
-    found
 }
 
 fn compares(op: BinOp) -> bool {

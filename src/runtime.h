@@ -693,16 +693,6 @@ static inline int64_t ring_place(int64_t first, int64_t cap, int64_t i) { return
     int64_t behind = (R)->cap - (R)->first, moved = (R)->len < behind ? (R)->len : behind; \
     if ((R)->first) memmove((R)->data + ((R)->len - moved), (R)->data + (R)->first, (size_t)moved * sizeof *(R)->data); \
   } while (0)
-/// At the start of a turn, for a number that `behind` in emit.rs has shown to lie from `start` to `i`, the loop's own: it is
-/// below `end` too. Then Clang drops the same checks for it. A tested build looks. Every number of every width is itself as a
-/// `big`, which a number of a loop over `u64` is not as an `int64_t`.
-static inline void wave_behind(big n, big start, big i, big end, wave_at at) {
-#ifdef WAVE_CHECKED
-  if (n < start || n > i) wave_trap(at, "a mistake in `wave`: this number was taken to stay behind the loop");
-#endif
-  __builtin_assume(n >= start && n < end);
-  __builtin_assume(n - start < end);
-}
 /// The most elements of so many bytes that a list can have. No 64-bit chip has more than 2^57 addresses for a program, so this
 /// is more than enough, and small enough that twice an index and one more is a number, or an index and a few. What C gives is
 /// looked at where it comes in, so nobody else has to.

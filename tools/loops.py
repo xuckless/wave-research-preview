@@ -1,6 +1,6 @@
-"""Loops at the ends of each width of number, for fuzz.py. The emitter tells Clang of a number that keeps behind such a
-loop (`behind` in src/emit.rs), and writes a loop by a `while` twice (src/emit/quick.rs): what is said there must hold where
-the numbers are largest and smallest, and the steps of a `while` largest.
+"""Loops at the ends of each width of number, for fuzz.py, with numbers that keep behind them. The emitter writes a loop by a
+`while` twice (src/emit/quick.rs): what it says there must hold where the numbers are largest and smallest, and the steps of a
+`while` largest.
 """
 import random
 
