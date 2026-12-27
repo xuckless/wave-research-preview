@@ -372,7 +372,15 @@ class Gen:
         self.say(self.r.choice(LENT).format(x=x, kind=self.own("kind"), apart=self.apart(f"move {x}")))
 
     def attempt(self):
-        r, k = self.r, self.r.randrange(38)
+        r, k = self.r, self.r.randrange(39)
+        if k == 38 and self.depth <= 3:
+            # A copy leaves before what runs afterwards changes what it was made of.
+            a, b = self.fresh(), self.fresh()
+            change = f"defer {a}[0] = {self.num(1)}"
+            leaves = r.choice([f"{{ {change}\n        {a} }}", f"match n {{ _ => {{ {change}\n        {a} }} }}"])
+            self.say(f"var {a}: array[i64, 2] = [{self.num(1)}, 1]")
+            self.say(f"let {b} = {leaves}")
+            return self.say(f'note(mut log, "{{{b}[0]}}{{{a}[0]}}")')
         if k < 5 or self.depth > 3:
             ty = r.choice(COPY + OWNED)
             return self.declare(ty, self.own(ty))

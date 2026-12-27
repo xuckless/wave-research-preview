@@ -1,0 +1,11 @@
+// E0312 a list of views holds what they refer into
+import term
+
+type w = struct { s: string }
+
+fn main() needs { io.term, alloc } {
+    var v = w(s: "abc {1}")
+    let x = [v.s[0..]]
+    v.s = "another {2}"
+    term.print(x[0])
+}
