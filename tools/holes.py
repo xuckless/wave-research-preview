@@ -29,7 +29,7 @@ import os, random, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import paths, patterns, signs, tasks, turns, verdict
+import cache, paths, patterns, signs, tasks, turns, verdict
 
 WAVE = Path(__file__).resolve().parent.parent / "target" / "debug" / "wave"
 JOBS = int(os.environ.get("JOBS", 4))
