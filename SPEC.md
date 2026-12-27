@@ -3395,6 +3395,12 @@ let v = json.value_of(a)
 - **For:** about two lines less for each field, and ten more for a type with lists or options. **Against:** the syntax for names, and by estimate 200 to 300 lines in the compiler and as many in `self/`, if it is made as source text for each type and checked like any other. By hand, reading a type with six fields, one a list and one an `option`, takes 19 lines.
 - **Decided by:** the first real program with many types of JSON that others have shaped.
 
+**The name of a constant where a number stands in a type.** `const SLOTS: i64 = 64`, then `array[u8, SLOTS]`, `digest[SLOTS]` and `nursery[SLOTS] n`, by one rule for all three. Today it is the number itself or a parameter such as `[n: int]` (`E0101`).
+
+- **For:** a limit has one place where it is said and changed, and a name that says what it is for.
+- **Against:** two things that are plain today need an answer. Two types are the same when their numbers are, so `array[u8, SLOTS]` and `array[u8, 64]` are one type until `SLOTS` changes, and a mistake then shows far from the constant. And what a `pub` signature promises would change with a constant that is perhaps not `pub`, so `spec.lock` has to hold its value and `publish` has to see the change.
+- **Decided by:** how often `self/` and the ports repeat such a number. So far seldom: the ports write one, once, and of those in `self/` about half stand in `tables.wave`, which is generated.
+
 ### The evaluation that could kill it
 
 It can run once 0.2 is complete, since the tasks need no concurrency.
