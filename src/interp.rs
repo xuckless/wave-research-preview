@@ -2153,6 +2153,10 @@ impl<'a> Interp<'a> {
         }
         self.contracts = Contracts::Checked;
         let out = self.inside(f);
+        // A call that was cut off promises nothing of its result, and still leaves what it had as `mut` whole.
+        if matches!(out, Err(Leave::Cancel)) {
+            self.invariants(f, None)?;
+        }
         let stopped = matches!(out, Err(Leave::Stop));
         let mut out = self.finish(out, f.sig.lends.is_some())?;
         if let Ok(v) = &out {

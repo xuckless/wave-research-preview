@@ -1196,9 +1196,7 @@ impl<'a> Emit<'a> {
             // Clauses run after everything the body owns is gone.
             self.state.dead = false;
             let ((), after) = self.nested(|cx| {
-                let ((), checks) = cx.nested(|cx| cx.scoped(Kind::Statement, |cx| cx.afterwards(f, &ensures, &sig)));
-                // A call that was cut off promises nothing.
-                cx.line(if cx.cuts && !checks.is_empty() { format!("if (!t->gone) {{\n{checks}}}") } else { checks });
+                cx.scoped(Kind::Statement, |cx| cx.afterwards(f, &ensures, &sig));
                 for (name, ty, _) in cx.olds.clone().into_values() {
                     let drop = cx.drop_of(&ty, &name);
                     cx.line(drop);
@@ -1273,10 +1271,13 @@ impl<'a> Emit<'a> {
         if !ensures.is_empty() {
             let ((), checks) = self.nested(|cx| cx.clauses(ensures, "ensures", &f.name));
             let stops = f.sig.kind == FnKind::Iter;
-            let when: Vec<&str> = [(fails, "!ret.failed"), (stops, "!stopped")].into_iter().filter(|w| w.0).map(|w| w.1).collect();
+            let when: Vec<&str> = [(self.cuts, "!t->gone"), (fails, "!ret.failed"), (stops, "!stopped")].into_iter().filter(|w| w.0).map(|w| w.1).collect();
             self.line(if when.is_empty() { checks } else { format!("if ({}) {{\n{checks}}}", when.join(" && ")) });
         }
-        // Nothing here trusts what a failed call left in its result.
+        // Nothing here trusts what a failed call, or one that was cut off, left in its result. What it had as `mut` is
+        // looked at all the same.
+        let came: Vec<&str> = [(self.cuts, "!t->gone"), (fails, "!ret.failed")].into_iter().filter(|w| w.0).map(|w| w.1).collect();
+        let came = if came.is_empty() { "true".to_string() } else { came.join(" && ") };
         let lent = matches!(self.carried(&sig.ret, sig.how), Ty::Named(n, _) if n == "$ref");
         let result = match (lent, peel_maybe(&sig.ret)) {
             (true, _) => format!("({ok})"),
@@ -1292,7 +1293,7 @@ impl<'a> Emit<'a> {
                 ty => (format!("({v})"), ty.clone(), written, "true"),
             }
         });
-        let returned = (result, peel_maybe(&sig.ret).unwrap_or(&sig.ret).clone(), f.sig.ret.to_string(), if fails { "!ret.failed" } else { "true" });
+        let returned = (result, peel_maybe(&sig.ret).unwrap_or(&sig.ret).clone(), f.sig.ret.to_string(), came.as_str());
         for (place, ty, written, when) in changed.chain([returned]).collect::<Vec<_>>() {
             if !f.guarded(self.w, self.p, &ty, self.audit).is_empty() {
                 let check = self.invariants_of(f, &ty);

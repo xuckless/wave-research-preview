@@ -83,14 +83,12 @@ with an internal error where a view holds nothing though a part of it holds some
   the same change. 2026-12-27.
 - A value behind a `mutex` or a `dyn`, broken by a public function that only reads them: not looked at, and SPEC says so
   now. 2026-12-27, not tried beyond that.
+- A public function cancelled between breaking what it has as `mut` and mending it: nothing was looked at. A trap now,
+  also through a nursery of its own; `defer` and the epilogue of an `access fn` run first. 2026-12-27.
 
 ## Open, for the owner to decide
 
-1. SPEC says "on success, failure and cancellation". A cancelled function checks nothing, in the interpreter and in C
-   ("a call that was cut off promises nothing" in src/emit.rs): `pub fn f(a: mut acc)` that sets `a.n = -1`, awaits, and
-   sets it back leaves -1 to its caller when a `within` ends it. Choices: trap on cancel as SPEC says, or take
-   "cancellation" out of SPEC. Recommended: check, as SPEC says.
-2. SPEC says references are never "placed in a container, used as a type argument". The library does both:
+1. SPEC says references are never "placed in a container, used as a type argument". The library does both:
    `for group in [places[0..n], options[0..m]]` in std/flags.wave, `catch` of a text lent in std/json.wave. Since 769e6ef9
    these are held like the views in them. Choices: say so in SPEC, or refuse them and change the library.
    Recommended: say so.
