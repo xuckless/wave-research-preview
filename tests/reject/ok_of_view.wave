@@ -1,0 +1,15 @@
+// E0312 an `ok` of a view holds what it refers into, like the caught value beside it.
+type err = enum { no }
+
+fn view_of(s: str) -> str from s fails err { s }
+
+fn f(c: bool) needs { alloc } {
+    var t = "number {1}"
+    let other = catch view_of("lit")
+    let x = if c { other } else { ok(t[0..]) }
+    append(mut t, "more")
+    match x {
+        ok(s) => { _ = len(s) },
+        err(_) => { },
+    }
+}

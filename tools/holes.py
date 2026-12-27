@@ -13,14 +13,17 @@ it likes and ends the linear values in sight, or forgets to.
 Some loops run their items on every core. When one of them fails the function ends, and whatever is linear and open around
 it must be used up then too.
 
-Every fifth program has nurseries. `tasks.py` plays through those that pass every check, and they run with some seeds. So
-does one more in five, whose tasks say what they do: `turns.py` knows what each seed must print.
+Every sixth program has nurseries. `tasks.py` plays through those that pass every check, and they run with some seeds. So
+does one more in six, whose tasks say what they do: `turns.py` knows what each seed must print.
 
-One in five hands functions on in every way there is and says whenever something is done. `signs.py` compares that
+One in six hands functions on in every way there is and says whenever something is done. `signs.py` compares that
 with the signatures. Such a program that lies nowhere must also be accepted.
 
-The last one in five changes what was matched inside the arm. `patterns.py` knows what each name must then say and which
+One in six changes what was matched inside the arm. `patterns.py` knows what each name must then say and which
 of the changes a checker has to refuse. Those that pass run, and one in four of them also compiled with the sanitizers.
+
+The last one in six puts views into what is built of them and then changes a text, which `views.py` knows whether the value
+holds. They run in the same way.
 
 One program in three of each kind is read again with its declarations in another order, imports included. That may change
 where things are, and which test, example or constant comes first. The errors are the same, and so is all that `main` says.
@@ -29,14 +32,16 @@ import os, random, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import cache, paths, patterns, signs, tasks, turns, verdict
+import cache, paths, patterns, signs, tasks, turns, verdict, views
 
 WAVE = Path(__file__).resolve().parent.parent / "target" / "debug" / "wave"
 JOBS = int(os.environ.get("JOBS", 4))
 # Seconds between two lines that say how far it is, so a run that is stopped has said how much it tried.
 EVERY = 300
-# Plain programs, and those of `turns.py`, `signs.py`, `tasks.py` and `patterns.py`, by the seed.
-KINDS = 5
+# Plain programs, and those of `turns.py`, `signs.py`, `tasks.py`, `patterns.py` and `views.py`, by the seed.
+KINDS = 6
+# What knows which of its programs must be refused.
+PRYING = (patterns.Program, views.Program)
 # How often a program with tasks is played through.
 RUNS = 200
 # With what seeds a program with tasks runs.
@@ -694,7 +699,7 @@ def broken(model, path):
     """What is wrong with a run of a program with tasks, if anything is."""
     if isinstance(model, tasks.Program) and (wrong := model.broken(RUNS)):
         return wrong
-    if isinstance(model, patterns.Program):
+    if isinstance(model, PRYING):
         return unequal(path, int(path.stem) // KINDS % 4 == 0)
     for seed in SEEDS:
         try:
@@ -774,7 +779,7 @@ def ordered(source, path, seed, errors, model):
 
 
 def attempt(seed, folder):
-    model = {1: turns.Program, 2: signs.Program, 3: tasks.Program, 4: patterns.Program}.get(seed % KINDS, lambda _: None)(seed)
+    model = {1: turns.Program, 2: signs.Program, 3: tasks.Program, 4: patterns.Program, 5: views.Program}.get(seed % KINDS, lambda _: None)(seed)
     source = model.text if model else Writer(seed).program()
     path = Path(folder) / f"{seed}.wave"
     path.write_text(source)
@@ -788,7 +793,7 @@ def attempt(seed, folder):
     if errors and isinstance(model, signs.Program) and model.honest():
         hole = True
     # It is refused exactly when it pries.
-    if isinstance(model, patterns.Program) and (out.returncode != 0) != model.pries:
+    if isinstance(model, PRYING) and (out.returncode != 0) != model.pries:
         hole = True
     if not hole and seed // KINDS % 3 == 0 and (wrong := ordered(source, path, seed, errors, model)):
         hole, text = True, wrong
@@ -805,7 +810,7 @@ def main():
     codes, holes, kinds = {}, [], [0] * KINDS
 
     def so_far():
-        return f"{tried} programs tried, {ran} accepted by the checks and run, {accepted} of them without a trap, and {played} with tasks, signatures or patterns accepted and played through; {len(holes)} holes"
+        return f"{tried} programs tried, {ran} accepted by the checks and run, {accepted} of them without a trap, and {played} with tasks, signatures, patterns or views accepted and played through; {len(holes)} holes"
 
     told = time.time()
     with ThreadPoolExecutor(JOBS) as pool:

@@ -7,7 +7,7 @@ use crate::ast::{FnKind, Generic, Mode, Span, Wait};
 use crate::diag::Diag;
 use crate::hir::*;
 use crate::types::{Class, Sig, Ty, World};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -160,6 +160,9 @@ struct Walk<'a> {
     /// The parts of `mut` parameters that the body changes.
     changed: Vec<(Place, Span)>,
     let_go: LetGo,
+    /// Each view so far that was found to refer to something that can change or end, and whether each local does.
+    led: HashSet<*const Ex>,
+    leading: Vec<bool>,
     diags: Vec<Diag>,
 }
 
@@ -232,6 +235,8 @@ impl<'a> Walk<'a> {
             pending: Vec::new(),
             changed: Vec::new(),
             let_go: LetGo::new(),
+            led: HashSet::new(),
+            leading: vec![false; locals.len()],
             diags: Vec::new(),
         }
     }
@@ -550,7 +555,31 @@ impl<'a> Walk<'a> {
             return if reference { vec![Root::Place(p, false)] } else { vec![] };
         }
         let roots = self.parts(e, lend, reference);
-        if lend { self.unnamed(e, roots) } else { roots }
+        let roots = if lend { self.unnamed(e, roots) } else { roots };
+        if self.class(&e.ty) == Class::View {
+            self.traced(e, &roots);
+        }
+        roots
+    }
+
+    /// A view that holds nothing may be freed while somebody still looks at it. So one of no roots must be of a kind that
+    /// can have none: what it takes its roots from, if anything, has none either. A kind that is added says which that is.
+    /// Every build stops here, since an internal error is better than a program that reads freed memory.
+    fn traced(&mut self, e: &Ex, roots: &[Root]) {
+        if roots.iter().any(|r| self.leads(r)) {
+            self.led.insert(e);
+        } else if self.diags.is_empty() && self.state.is_some() {
+            let silent = sources(e).is_none_or(|all| all.into_iter().any(|s| self.led.contains(&(s as *const Ex))));
+            let source = &self.w.source;
+            assert!(!silent, "internal error: a fault of the compiler and not of this program: nothing holds what the view at {}:{}:{} in `{}` refers into", source.path(e.at), e.at.line, e.at.col, self.def);
+        }
+    }
+
+    /// Whether a root ends at something that can change or end: not at a name for what lasts.
+    fn leads(&self, root: &Root) -> bool {
+        let Root::Place(p, _) = root else { return true };
+        let param = self.sig.is_some_and(|s| p.local < s.params.len());
+        param || self.class(&self.locals[p.local].ty) != Class::View || self.leading[p.local]
     }
 
     fn parts(&mut self, e: &Ex, lend: bool, reference: bool) -> Vec<Root> {
@@ -585,10 +614,9 @@ impl<'a> Walk<'a> {
                 parts.iter().for_each(|p| drop(self.value(p, false)));
                 vec![]
             }
-            // An absent view for C lends what it has.
-            ExKind::Variant(_, parts) if reference && e.ty.absent_view().is_some() => parts.iter().flat_map(|p| self.value(p, true)).collect(),
-            // A list of views is as good as they are, so it holds what they refer into.
-            ExKind::Array(parts) if reference && self.class(&e.ty) == Class::View => {
+            // What holds views is a view, however it is built, and refers into all that its parts do. An absent view for C
+            // lends what it has.
+            ExKind::Struct(parts) | ExKind::Variant(_, parts) | ExKind::Array(parts) if reference && (self.class(&e.ty) == Class::View || e.ty.absent_view().is_some()) => {
                 let mark = self.holds.len();
                 let mut roots = vec![];
                 for p in parts {
@@ -611,14 +639,14 @@ impl<'a> Walk<'a> {
                 vec![]
             }
             ExKind::Move(a) => {
-                if let Some(p) = self.place(a) {
-                    self.touch(&p, Access::Move, e.at);
-                    // A closure takes along what it captured.
-                    if self.class(&e.ty) == Class::View {
-                        return vec![Root::Place(p, false)];
-                    }
-                }
-                vec![]
+                let view = self.class(&e.ty) == Class::View;
+                let Some(p) = self.place(a) else {
+                    let roots = self.value(a, view);
+                    return if view { roots } else { vec![] };
+                };
+                self.touch(&p, Access::Move, e.at);
+                // A closure takes along what it captured.
+                if view { vec![Root::Place(p, false)] } else { vec![] }
             }
             ExKind::SomeRef(a) => {
                 let mutable = self.sig.is_some_and(|s| matches!(s.lends, Some((true, _))));
@@ -660,7 +688,8 @@ impl<'a> Walk<'a> {
                 roots
             }
             ExKind::CatchResult(call) => {
-                let view = self.class(&call.ty) == Class::View;
+                // The one part of this `result` that can be a view is what the call gave.
+                let view = self.class(&e.ty) == Class::View;
                 let (roots, failed) = self.attempt(call, view);
                 self.join(failed, e.at);
                 if view { roots } else { vec![] }
@@ -1173,6 +1202,7 @@ impl<'a> Walk<'a> {
         for i in names {
             self.live(*i);
             self.roots[*i] = roots.to_vec();
+            self.leading[*i] = roots.iter().any(|r| self.leads(r));
         }
     }
 
@@ -1453,6 +1483,27 @@ fn covers(fields: &[usize], p: &Place) -> bool {
 /// Where `e` is over: the end of its block, if it is one.
 fn ends(e: &Ex) -> Span {
     if let ExKind::Block(b) = &e.kind { b.end } else { e.at }
+}
+
+/// What the value of `e` takes its roots from, when it is a view: nothing for what lasts as long as the program, and for
+/// what finds its roots by itself, and `None` for what no view comes of.
+fn sources(e: &Ex) -> Option<Vec<&Ex>> {
+    fn value(b: &Block) -> Option<&Ex> {
+        b.value.as_deref()
+    }
+    Some(match &e.kind {
+        ExKind::Bad | ExKind::End | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::File(_) | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef => vec![],
+        // A variable is a place. A call says by `from`, a closure by what it captures, and `old` is read on entry.
+        ExKind::Local(_) | ExKind::Call { .. } | ExKind::Closure { .. } | ExKind::Old(_) => vec![],
+        ExKind::Field(a, _) | ExKind::Index(a, _) | ExKind::Move(a) | ExKind::SomeRef(a) | ExKind::MutRef(a) | ExKind::Try(a) | ExKind::CatchResult(a) => vec![a],
+        ExKind::Struct(parts) | ExKind::Variant(_, parts) | ExKind::Array(parts) | ExKind::Lock(parts) => parts.iter().collect(),
+        ExKind::CatchBlock(call, _, body) => [Some(&**call), value(body)].into_iter().flatten().collect(),
+        ExKind::Block(b) | ExKind::Nursery { body: b, .. } => value(b).into_iter().collect(),
+        ExKind::If(_, then, other) => value(then).into_iter().chain(other.as_deref()).collect(),
+        ExKind::With { body, other, .. } => value(body).into_iter().chain(other.as_ref().and_then(value)).collect(),
+        ExKind::Match { arms, .. } => arms.iter().map(|a| &a.body).collect(),
+        ExKind::Neg(_) | ExKind::Not(_) | ExKind::BitNot(_) | ExKind::Convert(_) | ExKind::Truncate(_) | ExKind::Box(_) | ExKind::Dyn(_) | ExKind::Copy(_) | ExKind::Join(_) | ExKind::Binary(..) | ExKind::Range(..) | ExKind::Spawn { .. } | ExKind::Quant { .. } | ExKind::Return(_) | ExKind::Fail(_) | ExKind::Break | ExKind::Continue => return None,
+    })
 }
 
 impl Origin {
