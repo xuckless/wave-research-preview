@@ -183,3 +183,33 @@ Nothing that was measured: see `README.md`.
 The contract trials of `check` found missing preconditions in `cursor.since`, `lex.read` and `literal.character` before
 any file was read. After the first compile, the tokens, trees and layouts of all files were equal to those of the Rust
 compiler.
+
+## Constants: where the two count differently
+
+`self/` computes constants over its typed tree, with the limits of the Rust compiler where it counts the same thing. It
+does not count everything the same, so **a constant that lies between the two limits is accepted by one and refused by
+the other**. No program of the repository does, except the ones that are made to never end, which both refuse.
+
+| Limit | Rust | `self/` |
+|---|---|---|
+| Steps, 50,000,000 | One for each expression, and more for what grows with a value | One for each expression and statement, and one for each value made or copied |
+| Calls, 10,000 with the constants | `calls` in `wave.toml` of the program changes it | Always 10,000 |
+| Frames of those calls | 1 GiB | Not counted |
+| Memory | 512 MiB, or `WAVE_MEMORY` | 8,000,000 values held by locals; what is between is not counted |
+| Nesting of expressions across calls | Not counted | 40,000, past which the constant is unbuilt, not refused |
+
+Not computed there, each marked unbuilt with a reason: numbers of C types; calls of methods and of the library beyond
+`array.filled`, `len`, `bytes`, `min` and `max`; `old`; a sum in a contract that leaves its type, since Rust has 128
+bits there; texts with values in them; slices, closures, `with`, `catch`, `dyn` and nurseries; `match mut`.
+
+## Found while writing the evaluator
+
+- **A bug of the Rust compiler, mended.** A constant was computed when it was first read, on top of the reader's calls.
+  `const deepest: i64 = down(9998)` passed `check`, and `run` then trapped where `main` read it, though the value is
+  said to lie in the program. `tests/run/const_edges.wave` holds it.
+- **Calls do not bound a recursion.** An interpreter in Wave stands on Wave's own 10,000 calls, and one interpreted call
+  takes several. It needs `calls` in a `wave.toml`, and it still needed a count of its own for how deeply it is nested:
+  40 brackets around a recursive call trapped `self/` before the 10,000th call. Nothing in Wave tells a program how much
+  of its stack is left, so that count is a guess with a margin.
+- **A dump that has no ownership check computes what must not be computed.** The Rust dump first ran its interpreter on
+  a constant that moves a value twice, and it panicked. So the dump now runs that check before it computes.

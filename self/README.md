@@ -2,8 +2,8 @@
 
 So far it lexes, parses, formats, loads a program of several files, collects its names, types and signatures, and checks
 and checks
-bodies, with generic calls, methods, closures, function values, contracts and invariants. Tasks, constants that need to be
-computed, then ownership and the flow of effects come next, then the C backend. The compiler in Rust stays the one that people use, and the judge of
+bodies, with generic calls, methods, closures, function values, contracts and invariants, and computes constants. Tasks,
+then ownership and the flow of effects come next, then the C backend. The compiler in Rust stays the one that people use, and the judge of
 this one.
 
 ## Layout
@@ -36,6 +36,8 @@ Each file imports only files above it, but for `statements`, `expressions` and `
 | `solving.wave`, `requirements.wave` | Type parameters, their bounds, and what a call does through one |
 | `doing.wave`, `closures.wave`, `handed.wave` | What a function that is held or handed on does, and what a call does through it |
 | `clauses.wave` | Contracts and invariants |
+| `eval.wave`, `places.wave`, `running.wave` | Computes constants by walking the typed tree; one way in, `eval.compute` |
+| `value.wave`, `arithmetic.wave`, `floats.wave` | What a constant can be, and the operators with what traps in them |
 | `sizes.wave`, `growth.wave` | The limits on the size of types and on copies of generic functions, said of a program as a whole |
 | `matches.wave`, `coverage.wave` | `match`, and whether its arms cover every case |
 | `typedump.wave` | The typed tree, in the form that `wave dump --typed` prints too |
@@ -73,9 +75,10 @@ that no file needs any more fails it: programs that use dependencies of a packag
 place, or the codes and places of the mistakes. What `self/` does not check yet has a reason, and each reason a row of
 `UNBUILT`, with the folders where it must not come up. `WHOLE` names the folders whose files the Rust compiler refuses
 only when it looks at the program as a whole.
-The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,613 definitions in 2,153 files, 8,002 were
+The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,676 definitions in 2,156 files, 8,065 were
 checked and agreed, and 1,611 were not checked, by the first reason met: C 785, a nursery 362, `par for` 166, `yield`
-163, `isolate` 93, a channel 17, a file that `embed` would read 16, `for in move` 9.
+163, `isolate` 93, a channel 17, a file that `embed` would read 16, `for in move` 9. The values of 18 more are not
+computed: a number of a C type 12, a call 4, a library function 2.
 
 Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`).
 At the end `self/` is built once more, under the sanitizers, and run over `self/self.wave`, which takes in all of `self/`,
