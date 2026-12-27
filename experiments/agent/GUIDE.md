@@ -269,6 +269,27 @@ test "failure" {
 `try` hands a failure on to the caller. `catch e { … }` handles it. A call that can fail needs one of the two. To look at both ends of it,
 write `match catch age(s) { ok(n) => …, err(e) => … }`.
 
+A function that calls itself on what a stranger sent takes the depth it may go as a parameter and fails behind it. The stack is not
+endless, a program cannot ask how much is left, and a full one is a trap:
+
+```wave
+type too_deep = enum { too_deep(i64) }
+
+// How many brackets stand inside each other, up to `most` of them.
+fn depth(s: str, at: mut i64, most: i64) -> i64 fails too_deep {
+    var deepest = 0
+    while at < len(s) and s[at] == '(' {
+        if most == 0 { fail too_deep(at) }
+        at += 1
+        deepest = max(deepest, 1 + try depth(s, mut at, most - 1))
+        at += 1
+    }
+    deepest
+}
+```
+
+`json` does the same with `deepest`. What cannot be bounded so runs in `isolate.run`, where a full stack ends only that work.
+
 ## Passing functions
 
 ```wave

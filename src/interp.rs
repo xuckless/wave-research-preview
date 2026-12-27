@@ -1086,14 +1086,15 @@ impl<'a> Interp<'a> {
         let outer = (self.base, self.slots.len(), std::mem::replace(&mut self.contracts, Contracts::Checked));
         self.base = self.slots.len();
         self.slots.resize(self.base + locals.len());
-        let v = self.eval(e)?;
-        let v = self.own(v);
+        let found = self.eval(e).map(|v| self.own(v));
+        // Also after a trap: an isolate that it ends goes on with the calls of the reader.
         (self.base, self.contracts) = (outer.0, outer.2);
         self.slots.truncate(outer.1);
         self.calls.pop();
         if let Some(reader) = reader {
             (self.calls, self.frames) = reader;
         }
+        let v = found?;
         self.consts.insert(name, v.clone());
         Ok(v)
     }
