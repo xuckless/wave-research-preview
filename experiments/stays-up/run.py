@@ -17,12 +17,12 @@ SIZES = [0, 100, 4096, 65536, 1 << 20]
 COLUMNS = ["time", "up_s", "slept_s", "rss_kb", "peak_kb", "fds", "threads", "sockets", "sessions", "client_open", "requests",
            "wrong", "stale", "restarts", "cpu_s"]
 # What may not be higher than after the first hour: the column, and by how much at the least.
-#  rss_kb  32 MB: the allocator keeps what a burst of large files or long chat lines took, a few MB each. A leak of 1 KB for
-#          each request of one server passes this within an hour.
+#  rss_kb  16 MB: in 15 minutes the servers held 6 to 19 MB, and one went up and down by 8 MB, as the allocator keeps what a
+#          large file took. A leak of 1 KB for each request of one server passes this within half an hour.
 #  fds     12: the client has a few connections more or less at a time, and a connection that is broken off lingers for up to
 #          the time for a head. A descriptor that is kept for each of some requests passes this within minutes.
 #  threads  4: helpers for files start when they are first needed, and are few.
-MARGINS = {"rss_kb": 32 * 1024, "fds": 12, "threads": 4}
+MARGINS = {"rss_kb": 16 * 1024, "fds": 12, "threads": 4}
 TOTAL_RSS_KB, TOTAL_CORES, FOLDER_BYTES = 1 << 20, 2.0, 80 << 20
 STATES = {"01": "ESTABLISHED", "02": "SYN_SENT", "03": "SYN_RECV", "04": "FIN_WAIT1", "05": "FIN_WAIT2", "06": "TIME_WAIT",
           "07": "CLOSE", "08": "CLOSE_WAIT", "09": "LAST_ACK", "0A": "LISTEN", "0B": "CLOSING"}
