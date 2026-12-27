@@ -61,7 +61,6 @@ enum Builtin {
     Is(Class),
     /// As strict as its arguments, but at least this.
     Holds(Class),
-    Later,
 }
 
 /// Name, number of type arguments, and how it may be kept.
@@ -108,7 +107,8 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
     // The room that `reserve` lends for one item. It may be given away, and not kept.
     ("channel.slot", 1, Builtin::Is(Class::View)),
     ("clock.duration", 0, Builtin::Is(Class::Copy)),
-    ("mutex", 1, Builtin::Later),
+    // What is in it is reached only in the block of a `lock`.
+    ("mutex", 1, Builtin::Is(Class::Owned)),
     // A number in the table of `hook.h`, and what C is given of it. Neither holds the state.
     ("hook", 1, Builtin::Is(Class::Linear)),
     ("hook.id", 1, Builtin::Is(Class::Copy)),
@@ -129,7 +129,7 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
 
 /// What can change through a read reference, whether `copy` makes another one of it, and whether it needs the runtime of
 /// tasks.
-const SHARED: &[(&str, bool, bool)] = &[("channel.sender", true, true), ("channel.receiver", false, true), ("signal", false, true), ("atomic", false, false), ("hook", false, false)];
+const SHARED: &[(&str, bool, bool)] = &[("channel.sender", true, true), ("channel.receiver", false, true), ("signal", false, true), ("atomic", false, false), ("hook", false, false), ("mutex", false, false)];
 
 /// What a type parameter has to say so that its values may cross the border of an isolate.
 pub const CROSSES: &str = "isolate.value";
@@ -143,33 +143,11 @@ const STAYS_OUT: &[(&str, &str)] = &[
 /// Library functions that lend to the block of a `with`, as an `access fn` does.
 const OPENED: &[(&str, &str)] = &[("channel", "reserve"), ("hook", "state"), ("slice", "lift")];
 
-/// What 0.2 does with an effect.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Has {
-    Runs,
-    Refuses,
-}
+const EFFECTS: &[&str] = &["alloc", "suspend", "par", "lock", "io.fs.read", "io.fs.write", "io.net.connect", "io.net.listen", "io.clock", "io.rand", "io.env", "io.term", "io.proc", "ffi"];
 
-const EFFECTS: &[(&str, Has)] = &[
-    ("alloc", Has::Runs),
-    ("suspend", Has::Runs),
-    ("par", Has::Runs),
-    ("lock", Has::Refuses),
-    ("io.fs.read", Has::Runs),
-    ("io.fs.write", Has::Runs),
-    ("io.net.connect", Has::Runs),
-    ("io.net.listen", Has::Runs),
-    ("io.clock", Has::Runs),
-    ("io.rand", Has::Runs),
-    ("io.env", Has::Runs),
-    ("io.term", Has::Runs),
-    ("io.proc", Has::Runs),
-    ("ffi", Has::Runs),
-];
-
-/// What becomes of an effect with this name, if there is one. `io` stands for whatever of it there is.
-pub fn has(effect: &str) -> Option<Has> {
-    EFFECTS.iter().filter(|(e, _)| covers(effect, e)).map(|e| e.1).min()
+/// Whether there is an effect with this name. `io` stands for whatever of it there is.
+pub fn has(effect: &str) -> bool {
+    EFFECTS.iter().any(|e| covers(effect, e))
 }
 
 /// What a function needs that calls C for which a package answers. Nobody writes it: `reach.rs` puts it into signatures, and
@@ -187,7 +165,7 @@ const LATER_MODULES: &[&str] = &["board"];
 pub const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones and `OPENED_BY`. `int` marks a whole-number parameter.
 /// An `atomic.value` can be in an `atomic`, and an `atomic.bits` has bits to set there.
-const BOUNDS: &[&str] = &["any", "int", "number", "atomic.value", "atomic.bits", CROSSES];
+const BOUNDS: &[&str] = &["any", "int", "number", "atomic.value", "atomic.bits", "mutex.value", CROSSES];
 /// Bounds that only types of the library meet: which they are, and what to say of any other.
 const OPENED_BY: &[(&str, &[&str], &str)] = &[
     ("fs.opened", &["fs.file", "fs.appended"], "only a `fs.file` and a `fs.appended` have it, and a `fs.temp_file` ends with `persist` or `discard`"),
@@ -1106,7 +1084,6 @@ impl World {
             return match b {
                 Builtin::Is(c) => *c,
                 Builtin::Holds(c) => of_args.max(*c),
-                Builtin::Later => Class::Owned,
             };
         }
         let Some(info) = self.types.get(name) else { return Class::Owned };
@@ -1288,11 +1265,7 @@ impl World {
                 let written = name;
                 let name = self.whole(&written, t.at).unwrap_or_default();
                 diags.extend(self.private(&name, Span { end: t.at.start + written.len(), ..t.at }));
-                let arity = if let Some((_, n, b)) = BUILTIN.iter().find(|b| b.0 == name) {
-                    match b {
-                        Builtin::Later => diags.push(Diag::new("E0001", t.at, format!("not in 0.3: the type `{name}`"))),
-                        Builtin::Is(_) | Builtin::Holds(_) => {}
-                    }
+                let arity = if let Some((_, n, _)) = BUILTIN.iter().find(|b| b.0 == name) {
                     *n
                 } else if let Some(info) = self.types.get(&name) {
                     info.generics.len()
@@ -1336,6 +1309,14 @@ impl World {
                     }
                     diags.push(d);
                 }
+                if let Some(a) = args.first().filter(|a| name == "mutex" && !self.meets(a, "mutex.value", generics)) {
+                    let why = callback::stays(self, a).unwrap_or_else(|| "nothing says what a type parameter stands for".into());
+                    let mut d = Diag::new("E0717", t.at, format!("a `{a}` cannot be in a `mutex`, which threads share: {why}"));
+                    if let Ty::Param(p) = a {
+                        d.hint(format!("write `[{p}: mutex.value]`"));
+                    }
+                    diags.push(d);
+                }
                 Ty::Named(name, args)
             }
         }
@@ -1365,17 +1346,11 @@ impl World {
             diags.push(Diag::new("E0501", p.at, format!("`await` in `needs` goes in front of a function that is passed in, and `{name}` is none")));
             return None;
         }
-        match has(&name) {
-            Some(Has::Runs) => Some(name),
-            None => {
-                diags.push(Diag::new("E0501", p.at, format!("there is no effect `{name}`")));
-                None
-            }
-            Some(Has::Refuses) => {
-                diags.push(Diag::new("E0001", p.at, format!("not in 0.3: the effect `{name}`")));
-                None
-            }
+        if has(&name) {
+            return Some(name);
         }
+        diags.push(Diag::new("E0501", p.at, format!("there is no effect `{name}`")));
+        None
     }
 
     fn sig(&self, kind: FnKind, h: &Head, diags: &mut Vec<Diag>) -> Sig {
@@ -1407,7 +1382,7 @@ impl World {
         };
         for (p, effect) in h.needs.iter().map(|e| (&e.path, true)).chain(h.fails.iter().map(|p| (p, false))) {
             let n = p.parts[0].as_str();
-            let meanings = [function(n), generic(n), effect && EFFECTS.iter().any(|e| covers(n, e.0))];
+            let meanings = [function(n), generic(n), effect && EFFECTS.iter().any(|e| covers(n, e))];
             if let Some(m) = p.parts.get(1).filter(|_| given(p)) {
                 let bounds = generics.iter().filter(|g| g.name.text == n).flat_map(|g| &g.bounds).map(Path::text);
                 let all: Vec<&String> = bounds.filter_map(|b| self.methods.get(&b)).flatten().collect();
@@ -1643,7 +1618,7 @@ impl World {
             Ty::Never => return true,
             Ty::Int(_) => return bound == "int",
             // One that may be a closure has something with it.
-            Ty::Fn(f) => return bound == "any" || bound == CROSSES && f.pointer,
+            Ty::Fn(f) => return bound == "any" || [CROSSES, "mutex.value"].contains(&bound) && f.pointer,
             Ty::Param(p) => {
                 let has = |b: &str| generics.iter().any(|g| g.name.text == *p && g.bounds.iter().any(|x| x.text() == b));
                 return has(bound) || bound == "any" || (["eq", "order", "show", "hash"].contains(&bound) && has("number") && bound != "hash") || bound == CROSSES && ["number", "int", "atomic.value"].iter().any(|b| has(b));
@@ -1662,6 +1637,7 @@ impl World {
             "atomic.value" => name == "bool" || int_range(ty).is_some() || matches!(self.types.get(name), Some(TypeInfo { shape: ShapeTy::Id, .. })),
             "atomic.bits" => name == "bool" || int_range(ty).is_some(),
             CROSSES => self.stays_out(ty, generics).is_none(),
+            "mutex.value" => callback::stays(self, ty).is_none(),
             "eq" | "hash" | "order" | "show" => match name {
                 "bool" | "string" | "str" | "blob" | "unit" => true,
                 "handle" => bound != "order" && bound != "show",
@@ -1936,7 +1912,7 @@ mod tests {
     #[test]
     fn types_of_the_library_show_their_module() {
         let (w, _) = collect(Arc::default());
-        let built_in = BUILTIN.iter().filter(|b| !matches!(b.2, Builtin::Later)).map(|b| b.0);
+        let built_in = BUILTIN.iter().map(|b| b.0);
         let bare: Vec<&str> = w.types.keys().map(String::as_str).chain(built_in).filter(|n| !LANGUAGE.contains(n) && w.module_of(n).is_none()).collect();
         assert!(bare.is_empty(), "in no module: {bare:?}");
     }

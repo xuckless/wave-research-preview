@@ -1,0 +1,4 @@
+// E0308 a mutex is held for a block
+fn one(a: mutex[i64]) needs { lock } {
+    let x = lock(a)
+}

@@ -34,6 +34,7 @@ mod types;
 
 const RUNTIME: &str = include_str!("runtime.h");
 const ALLOC: &str = include_str!("alloc.h");
+const MUTEX: &str = include_str!("mutex.h");
 /// What a library has where a program has a start.
 const LIBRARY: &str = include_str!("library.h");
 /// How deep a stack is that somebody else made.
@@ -111,6 +112,8 @@ struct Scope<'a> {
     slots: Vec<Slot>,
     /// Each with what it takes, for an `errdefer`.
     defers: Vec<(Option<Vec<usize>>, &'a St)>,
+    /// Gives back what a `lock` holds, after all else that ends with this scope.
+    held: Option<String>,
     /// Declarations that go in front of the statement.
     ahead: String,
 }
@@ -482,7 +485,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         let names = format!("static const wave_function functions[] = {{\n{}  {{0}}\n}};\n", cx.names);
         format!("{names}{table}{paths}{start}int main(int count, char **args) {{ wave_functions = functions; {tell} return wave_main(paths, count, args, start); }}\n")
     };
-    let base = [RUNTIME.replacen("#include \"alloc.h\"\n", ALLOC, 1).replacen("#include \"library.h\"\n", LIBRARY, 1).replacen("#include \"stack.h\"\n", STACK, 1).as_str(), if p.par { PAR } else { "" }].concat();
+    let base = [RUNTIME.replacen("#include \"alloc.h\"\n", ALLOC, 1).replacen("#include \"library.h\"\n", LIBRARY, 1).replacen("#include \"stack.h\"\n", STACK, 1).replacen("#include \"mutex.h\"\n", MUTEX, 1).as_str(), if p.par { PAR } else { "" }].concat();
     let (proc, with_proc) = if p.proc { (PROC, "WAVE_PROC") } else { ("", "") };
     let away = p.away && cx.io;
     let parts = |more: &[&'static str]| [if p.par || away { &["WAVE_PAR"][..] } else { &[] }, if away { &["WAVE_AWAY"] } else { &[] }, if p.par || away || library || p.called_back { &["WAVE_THREADS"] } else { &[] }, if library || p.called_back { &["WAVE_BY_PLACE"] } else { &[] }, if library { &["WAVE_LIBRARY"] } else { &[] }, if p.called_back { &["WAVE_HOOKS"] } else { &[] }, if cx.across { &["WAVE_ACROSS"] } else { &[] }, if p.isolates { &["WAVE_ISOLATES"] } else { &[] }, if p.stays { &["WAVE_STAYS"] } else { &[] }, if cx.survives { &["WAVE_SURVIVES"] } else { &[] }, if p.reads_at { &["WAVE_READS_AT"] } else { &[] }, more].concat();
@@ -1327,7 +1330,7 @@ impl<'a> Emit<'a> {
 
     /// Runs `run` in a scope of its own and frees what is left in it.
     fn scoped<T>(&mut self, kind: Kind, run: impl FnOnce(&mut Self) -> T) -> T {
-        self.scopes.push(Scope { kind, slots: vec![], defers: vec![], ahead: String::new() });
+        self.scopes.push(Scope { kind, slots: vec![], defers: vec![], held: None, ahead: String::new() });
         let (got, code) = self.nested(|cx| {
             let got = run(cx);
             if !cx.state.dead {
@@ -1361,6 +1364,9 @@ impl<'a> Emit<'a> {
                 let drop = self.drop_of(&ty, &c);
                 self.line(drop);
             }
+        }
+        if let Some(give) = self.scopes[i].held.clone() {
+            self.line(give);
         }
         self.scopes.extend(inner);
     }
@@ -2079,6 +2085,7 @@ fn naturals(f: &Func, bare: bool) -> HashSet<usize> {
     for e in body.exprs() {
         match &e.kind {
             ExKind::Call { args, .. } => lent.extend(args.iter().filter(|a| a.0 == Mode::Mut).map(|a| &a.1)),
+            ExKind::Lock(all) => lent.extend(all),
             ExKind::MutRef(e) | ExKind::SomeRef(e) | ExKind::With { value: e, .. } | ExKind::Match { value: e, .. } => lent.push(e),
             // These read their parts, or hold statements, which are looked at above.
             ExKind::Bad | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Join(_) | ExKind::Local(_)

@@ -1,0 +1,8 @@
+// E0704 the task would have what the mutex guards after the block
+fn start(m: mutex[vec[i64]]) needs { suspend, lock, alloc } {
+    await nursery n {
+        with v = lock(m) {
+            spawn(n, fn[v] { _ = len(v) })
+        }
+    }
+}

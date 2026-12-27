@@ -130,7 +130,7 @@ fn row(s: &Section) -> Option<Locked> {
     let plain = s.name.split_once('@').is_some_and(|(name, line)| crate::package::named(name).is_ok() && line.bytes().all(|b| b.is_ascii_digit() || b".-".contains(&b)));
     let effects: Vec<String> = s.list("effects")?.iter().map(|e| e.0.clone()).collect();
     let vouches = s.is_set("vouches");
-    let right = plain && s.len() == 4 + usize::from(vouches) && effects.iter().all(|e| has(e).is_some());
+    let right = plain && s.len() == 4 + usize::from(vouches) && effects.iter().all(|e| has(e));
     Some(Locked { label: s.name.clone(), git: Address::read(text("git")?).ok()?, version: Version::read(text("version")?)?, content: content.into(), effects, vouches }).filter(|_| right)
 }
 

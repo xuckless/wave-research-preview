@@ -239,6 +239,7 @@ static inline void wave_must(const char *what, int error) {
   if (UNLIKELY(error)) wave_trap(0, "the system refused %s: %s", what, strerror(error));
 }
 #include "alloc.h"
+#include "mutex.h"
 
 static void *wave_check(void *p) {
   if (UNLIKELY(!p)) wave_no_memory();

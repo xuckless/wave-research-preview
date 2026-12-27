@@ -333,6 +333,11 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
             if name == "store" { Value::Unit } else { found }
         }
         // The state, and whether somebody has it. No C is here that could call a handler.
+        ("mutex", "new") => {
+            let v = own(cx, 0);
+            cx.atomics.push(v);
+            Value::Atomic(cx.atomics.len() - 1)
+        }
         ("hook", "new") => Value::Struct("hook".into(), vec![own(cx, 0), Value::Bool(false)]),
         ("hook", "id") => Value::Unit,
         ("hook", "state") => {

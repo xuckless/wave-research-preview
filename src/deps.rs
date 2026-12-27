@@ -123,7 +123,7 @@ fn effects(folder: &Path, about: &About) -> Result<Vec<String>, String> {
         let path = folder.join(file_of(own));
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let (file, _) = parse(&text).map_err(|d| format!("{}:{}:{}: {} {}", path.display(), d.at.line, d.at.col, d.code, d.message))?;
-        all.extend(file.items.iter().flat_map(needs).filter(|n| has(n).is_some()));
+        all.extend(file.items.iter().flat_map(needs).filter(|n| has(n)));
     }
     Ok(all.into_iter().collect())
 }
@@ -168,7 +168,7 @@ impl Consent {
                 (word, _) => rest.push(word),
             }
         }
-        consent.allowed.iter().all(|e| has(e).is_some()).then_some((rest, consent))
+        consent.allowed.iter().all(|e| has(e)).then_some((rest, consent))
     }
 
     /// Which of these nobody has allowed.

@@ -1,2 +1,0 @@
-// E0001 mutexes come later
-type t = struct { a: mutex[i64] }

@@ -1,0 +1,12 @@
+// What waits, prints or takes a lock stands before the block or after it.
+import term
+
+fn add(total: mutex[i64], tries: mutex[i64], x: i64) needs { lock, io.term, alloc } {
+    var now = 0
+    with mut sum, mut count = lock(total, tries) {
+        sum += x
+        count += 1
+        now = sum
+    } else { }
+    term.print("{now}")
+}
