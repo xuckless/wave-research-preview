@@ -245,8 +245,11 @@ pub fn lent_mut(c: mut context.cx, e: hir.ex_id) needs { alloc } {
 }
 
 // Whether this is a reference into something else, and if so whether it is `mut`.
-pub fn lends(c: context.cx, e: hir.ex_id) -> option[bool] needs { alloc } {
-    match c.body.exprs[e].kind {
+pub fn lends(c: context.cx, e: hir.ex_id) -> option[bool] needs { alloc } { lends_in(c, c.body, e) }
+
+// The same for a body that is finished and no longer the one that is being checked.
+pub fn lends_in(c: context.cx, b: hir.body, e: hir.ex_id) -> option[bool] needs { alloc } {
+    match b.exprs[e].kind {
         x_call(made) => {
             match made.callee {
                 to_fn(m, n) => { return lent_by(c, world.key(m, n)) },
@@ -254,11 +257,11 @@ pub fn lends(c: context.cx, e: hir.ex_id) -> option[bool] needs { alloc } {
                 to_value(_) => { },
             }
         },
-        x_try(x) => { return lends(c, x) },
-        x_catch_block(x, _, _) => { return lends(c, x) },
+        x_try(x) => { return lends_in(c, b, x) },
+        x_catch_block(x, _, _) => { return lends_in(c, b, x) },
         _ => { },
     }
-    let ty = context.ty_of(c, e)
+    let ty = b.exprs[e].ty
     if changes_hands(c, ty) { return none }
     if context.class(c, ty) == k_view { some(false) } else { none }
 }

@@ -1,0 +1,38 @@
+// What ownership speaks of: a place, what a reference may point into, and what is held meanwhile.
+import span
+
+pub type step = copy enum {
+    at_field(i64),
+    // Any element: two indexes into one container are not told apart.
+    at_element,
+} derives eq
+
+pub type place = struct { pub local: i64, pub steps: vec[step] } derives eq
+
+pub type root = enum {
+    // Whether the reference may change it.
+    r_place(place, bool),
+    // A value without a name, gone when its statement ends.
+    r_temporary(span),
+} derives eq
+
+pub type hold = struct { pub place: place, pub mutable: bool, pub at: span } derives eq
+
+// What a `changes` clause lists: a parameter, and the numbers of the fields that lead into it.
+pub type listed = struct { pub local: i64, pub fields: vec[i64] }
+
+pub fn whole(local: i64) -> place needs { alloc } { place(local: local, steps: []) }
+
+// Distinct fields are apart; everything else that shares a beginning may be the same memory.
+pub fn overlap(a: place, b: place) -> bool {
+    if a.local != b.local { return false }
+    for i in 0..min(len(a.steps), len(b.steps)) { if a.steps[i] != b.steps[i] { return false } }
+    true
+}
+
+// Whether `p` lies in the place that these fields lead to.
+pub fn covers(fields: slice[i64], p: place) -> bool {
+    if len(fields) > len(p.steps) { return false }
+    for i, f in fields { if p.steps[i] != step.at_field(f) { return false } }
+    true
+}

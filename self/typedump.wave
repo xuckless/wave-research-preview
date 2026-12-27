@@ -1,6 +1,7 @@
 // The typed tree of each definition in one plain form, or why it was refused, as `wave dump --typed` prints it. A
 // definition that uses what `self/` does not check yet says so in its place, with a reason that the test counts.
 import check
+import walker
 import hir
 import kinds
 import load
@@ -64,6 +65,11 @@ pub fn typed(l: load.loaded) -> string needs { alloc } {
                         } else { }
                     }
                 }
+                for f in d.flows {
+                    let said = "flow {f.code} {path} {places(f.at)}"
+                    line(mut p, 1, said)
+                }
+                drops_of(mut p, d.drops)
             },
         }
     }
@@ -73,6 +79,29 @@ pub fn typed(l: load.loaded) -> string needs { alloc } {
         line(mut p, 1, "error {f.code} {path} {places(f.at)}")
     }
     replace(mut p.out, "")
+}
+
+// What the arms drop, by where the whole stands and the number of the arm.
+fn drops_of(p: mut printer, drops: slice[walker.dropped]) needs { alloc } {
+    var order: vec[i64] = []
+    for i in 0..len(drops) {
+        var k = len(order)
+        while k > 0 {
+            let a = drops[order[k - 1]]
+            let b = drops[i]
+            let later = a.at.start > b.at.start or a.at.start == b.at.start and
+                (a.at.end > b.at.end or a.at.end == b.at.end and a.arm > b.arm)
+            if not later { break }
+            k -= 1
+        }
+        insert_at(mut order, k, i)
+    }
+    for i in order {
+        var list = ""
+        for n, local in drops[i].takes { append(mut list, if n == 0 { "{local}" } else { ", {local}" }) }
+        let said = "drops {places(drops[i].at)} {drops[i].arm} [{list}]"
+        line(mut p, 1, said)
+    }
 }
 
 // A definition that is neither refused nor unbuilt has no expression that stands for something refused. The passes

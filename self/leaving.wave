@@ -1,0 +1,409 @@
+// The ways out of a scope. Each runs the deferred statements of what it leaves, on a copy of the state, and then what is
+// lost, moved or still held is found by the same checks as in ordinary code. Also where paths meet again.
+import context
+import facts
+import hir
+import owning
+import place
+import span
+import walk
+import walker
+
+// Ends the innermost scope. A reference that leaves it stands for its own roots from here on.
+pub fn close(f: mut walker, b: hir.body, at: span, leaving: slice[place.root]) -> vec[place.root] needs { alloc } {
+    let inner = len(f.scopes) - 1
+    unwind(mut f, b, e_normal, inner, inner + 1, leaving, at)
+    let over = pop(mut f.scopes)
+    var out: vec[place.root] = []
+    for r in leaving {
+        match r {
+            r_place(p, mutable) => {
+                if among(over.locals, p.local) {
+                    // What the name stands for has no fields of its own to check any more.
+                    unguarded(mut f, b, p, mutable, at)
+                    unpinned(mut f, p, at)
+                    if walker.holds_itself(mut f, b, p.local) { outlives(mut f, b, p, at) }
+                    var behind = walker.stands(f, p)
+                    for x in behind { push(mut out, copy x) }
+                } else {
+                    push(mut out, copy r)
+                }
+            },
+            r_temporary(_) => push(mut out, copy r),
+        }
+    }
+    out
+}
+
+pub fn among(every: slice[i64], one: i64) -> bool {
+    for x in every { if x == one { return true } }
+    false
+}
+
+fn outlives(f: mut walker, b: hir.body, p: place, at: span) needs { alloc } {
+    // What leaves the body itself is what is given back.
+    if lasting(f) and len(f.scopes) == 1 {
+        walker.say(mut f, "E0306", at)
+        return
+    }
+    walker.say(mut f, "E0304", at)
+}
+
+// What an `access fn` lends ends before the rest of its body runs.
+fn unpinned(f: mut walker, p: place, at: span) needs { alloc } {
+    if f.names[p.local].naming == n_opened { walker.say(mut f, "E0307", at) }
+}
+
+// Whether it says `from const`, which only what lasts as long as the program can give.
+fn lasting(f: walker) -> bool {
+    if f.sig is some(s) {
+        for r in f.c.w.sigs[s].from { if r.param == "const" { return true } }
+    }
+    false
+}
+
+// A returned reference may point only into the parameters named in `from`. A `yield` stays inside every block that is open
+// here.
+pub fn rooted(f: mut walker, b: hir.body, roots: slice[place.root], at: span, stays: bool) needs { alloc } {
+    var todo = walker.copy_roots(roots)
+    var seen: vec[place.root] = []
+    // Under `from const` whatever a root leads back to is refused, since what lasts has none.
+    let lasts = lasting(f)
+    while len(todo) > 0 {
+        let next = pop(mut todo)
+        var again = false
+        for x in seen { if x == next { again = true } }
+        if again { continue }
+        push(mut seen, copy next)
+        match next {
+            r_temporary(_) => walker.say(mut f, if lasts { "E0306" } else { "E0303" }, at),
+            r_place(p, mutable) => {
+                unguarded(mut f, b, p, mutable, at)
+                if not stays { unpinned(mut f, p, at) }
+                if f.sig is some(s) {
+                    let params = len(f.c.w.sigs[s].params)
+                    if lasts and (p.local < params or walker.holds_itself(mut f, b, p.local)) {
+                        walker.say(mut f, "E0306", at)
+                    } else if p.local < params {
+                        if f.c.w.sigs[s].params[p.local].mode == m_move {
+                            outlives(mut f, b, p, at)
+                        } else {
+                            var named = false
+                            for r in f.c.w.sigs[s].from {
+                                if r.param == f.c.w.sigs[s].params[p.local].name and place.covers(r.fields, p) { named = true }
+                            }
+                            if not named { walker.say(mut f, "E0306", at) }
+                        }
+                    } else if walker.holds_itself(mut f, b, p.local) {
+                        outlives(mut f, b, p, at)
+                    } else {
+                        var behind = walker.stands(f, p)
+                        for x in behind { push(mut todo, copy x) }
+                    }
+                }
+            },
+        }
+    }
+}
+
+// A caller that could change this field would leave the invariant unchecked.
+fn unguarded(f: mut walker, b: hir.body, p: place, mutable: bool, at: span) needs { alloc } {
+    var lends_mut = false
+    if f.sig is some(s) {
+        if f.c.w.sigs[s].lends is some(l) { lends_mut = l.mutable }
+    }
+    if not (mutable and owning.lends(f) and lends_mut) { return }
+    var ty = b.locals[p.local].ty
+    for s in p.steps {
+        let peeled = context.peel(f.c, ty)
+        if copy f.c.w.kinds.types[peeled] is y_named(name, args) {
+            match s {
+                at_element => { ty = if len(args) > 0 { args[len(args) - 1] } else { f.c.usual.never } },
+                at_field(i) => {
+                    let fields = facts.fields(mut f.c.w, peeled)
+                    var guards = false
+                    with mentioned = lookup(f.guarded, name) { guards = among(mentioned, i) } else { }
+                    if guards { walker.say(mut f, "E0606", at) }
+                    ty = fields[i].ty
+                },
+            }
+        } else {
+            return
+        }
+    }
+}
+
+// Simulates leaving every scope from `depth` inwards, then carries on as if it had not happened.
+pub fn exit_to(f: mut walker, b: hir.body, how: walker.exit, depth: i64, leaving: slice[place.root], at: span) needs { alloc } {
+    let end = len(f.scopes)
+    leave(mut f, b, how, depth, end, leaving, at)
+}
+
+// The same for some scopes, when those inside them are over. A nursery that ends like this has failed.
+pub fn leave(f: mut walker, b: hir.body, how: walker.exit, from: i64, to: i64, leaving: slice[place.root], at: span) needs { alloc } {
+    let state = copy f.state
+    unwind(mut f, b, how, from, to, leaving, at)
+    let left = replace(mut f.state, move state)
+    if from < len(f.scopes) {
+        match mut f.scopes[from].tasks_of {
+            some(n) => push(mut n.failed, copy left),
+            none => { },
+        }
+    }
+}
+
+// Ends the scopes from `from` up to `to`, from the inside out, with `leaving` still held.
+pub fn unwind(f: mut walker, b: hir.body, how: walker.exit, from: i64, to: i64, leaving: slice[place.root], at: span) needs { alloc } {
+    if f.state is none { return }
+    var kept = 0
+    if from < len(f.scopes) {
+        if f.scopes[from].tasks_of is some(n) { kept = n.pending }
+    }
+    if len(f.pending) > kept and (how != e_normal or to - from > 1) { walker.say(mut f, "E0405", at) }
+    let lending = replace(mut f.lending, [])
+    var going = walker.copy_roots(leaving)
+    var i = to - 1
+    while i >= from {
+        // The scope inside this one is over, with its holds. What leaves it refers to what its names stood for.
+        var until = len(f.holds)
+        var ended: vec[i64] = []
+        if i + 1 < len(f.scopes) {
+            until = f.scopes[i + 1].mark
+            for l in f.scopes[i + 1].locals { push(mut ended, l) }
+        }
+        var next: vec[place.root] = []
+        for r in going {
+            var replaced = false
+            if r is r_place(p, _) {
+                if among(ended, p.local) {
+                    var behind = walker.stands(f, p)
+                    for x in behind { push(mut next, copy x) }
+                    replaced = true
+                }
+            }
+            if not replaced { push(mut next, copy r) }
+        }
+        _ = replace(mut going, move next)
+        var inside: vec[place.hold] = []
+        while len(f.holds) > until { insert_at(mut inside, 0, pop(mut f.holds)) }
+        walker.hold_all(mut f, going, at)
+        let defers = replace(mut f.scopes[i].defers, [])
+        var k = len(defers) - 1
+        while k >= 0 {
+            var skipped = false
+            if defers[k].on_error {
+                if gone(f, b, defers[k].stmt) is some(_) { skipped = true }
+                if how == e_normal { skipped = true }
+            }
+            if not skipped {
+                let ends = f.ends
+                let shield = f.shield
+                f.ends = p_cleanup
+                f.shield = len(f.scopes)
+                owning.deferred(mut f, b, defers[k].stmt)
+                f.ends = ends
+                f.shield = shield
+            }
+            k -= 1
+        }
+        _ = replace(mut f.scopes[i].defers, move defers)
+        let locals = copy f.scopes[i].locals
+        for l in locals {
+            var live = false
+            if f.state is some(state) { live = not is_some(state.moved[l]) }
+            if live and walker.owns(b, l) and walker.must_end(mut f, b.locals[l].ty) {
+                walker.leak(mut f, at, some(b.locals[l].at))
+            }
+        }
+        if f.scopes[i].tasks_of is some(_) { waited(mut f, b, how, i, at) }
+        walker.release(mut f, until)
+        for h in inside { push(mut f.holds, copy h) }
+        i -= 1
+    }
+    _ = replace(mut f.lending, move lending)
+}
+
+// The tasks of the nursery in this scope are over, and with them what they held.
+fn waited(f: mut walker, b: hir.body, how: walker.exit, scope_at: i64, at: span) needs { alloc } {
+    var name = 0
+    var may_fail = false
+    if f.scopes[scope_at].tasks_of is some(n) {
+        name = n.name
+        may_fail = n.can_fail
+    }
+    match mut f.state {
+        some(state) => {
+            var i = 0
+            while i < len(state.tasks) {
+                if state.tasks[i].owner == name { _ = remove_at(mut state.tasks, i) } else { i += 1 }
+            }
+        },
+        none => { },
+    }
+    // It was still going well until now, and that wait may end otherwise.
+    if how == e_normal {
+        if may_fail {
+            let now_state = copy f.state
+            match mut f.scopes[scope_at].tasks_of {
+                some(n) => push(mut n.failed, copy now_state),
+                none => { },
+            }
+        }
+        owning.paused_in(mut f, b, scope_at, at)
+    }
+}
+
+// What this would use up and is moved away already. Moving it switches an `errdefer` off.
+pub fn gone(f: walker, b: hir.body, s: hir.st_at) -> option[i64] needs { alloc } {
+    var out: option[i64] = none
+    if f.state is some(state) {
+        for i in takes(b, s) {
+            var declared = false
+            for one in f.scopes { if among(one.locals, i) { declared = true } }
+            if declared and is_some(state.moved[i]) {
+                out = some(i)
+                break
+            }
+        }
+    }
+    out
+}
+
+// What a statement moves, its own locals included.
+pub fn takes(b: hir.body, s: hir.st_at) -> vec[i64] needs { alloc } {
+    var direct: vec[hir.ex_id] = []
+    for kind in s.kind { walk.of_stmt(b, kind, mut direct) }
+    var every: vec[hir.ex_id] = []
+    for x in direct { walk.every(b, x, mut every) }
+    var out: vec[i64] = []
+    for x in every {
+        match b.exprs[x].kind {
+            x_move(inner) => { if b.exprs[inner].kind is x_local(i) { push(mut out, i) } },
+            x_closure(made) => { for c in made.captures { if c.mode == m_move { push(mut out, c.local) } } },
+            _ => { },
+        }
+    }
+    out
+}
+
+pub type arm_end = struct { pub state: option[walker.now], pub roots: vec[place.root], pub at: span }
+
+// The arms of `at` meet. One that still has what another gave away drops it there, so that all agree.
+pub fn meet(f: mut walker, b: hir.body, at: span, arms: mut vec[arm_end]) -> vec[place.root] needs { alloc } {
+    var declared: vec[i64] = []
+    for s in f.scopes { for l in s.locals { push(mut declared, l) } }
+    // The last one made goes first, as at the end of a block.
+    while len(declared) > 0 {
+        let i = pop(mut declared)
+        var moved: option[span] = none
+        for a in arms {
+            if a.state is some(state) {
+                if state.moved[i] is some(where_) {
+                    moved = some(where_)
+                    break
+                }
+            }
+        }
+        if not is_some(moved) or walker.must_end(mut f, b.locals[i].ty) { continue }
+        var held = false
+        for n in 0..len(arms) {
+            var kept = false
+            if arms[n].state is some(state) { kept = not is_some(state.moved[i]) }
+            if not kept { continue }
+            // What held it before the arms began refuses the move.
+            if arms[n].state is some(state) { for t in state.tasks { if t.hold.place.local == i { held = true } } }
+            for r in arms[n].roots { if r is r_place(p, _) { if p.local == i { held = true } } }
+            drop_in(mut f, at, n, i)
+            match mut arms[n].state {
+                some(state) => { state.moved[i] = copy moved },
+                none => { },
+            }
+        }
+        if held { walker.say(mut f, "E0207", at) }
+    }
+    var roots: vec[place.root] = []
+    _ = replace(mut f.state, none)
+    for a in arms {
+        for r in a.roots { push(mut roots, copy r) }
+        join(mut f, b, copy a.state, at)
+    }
+    roots
+}
+
+fn drop_in(f: mut walker, at: span, arm: i64, local: i64) needs { alloc } {
+    for i in 0..len(f.drops) {
+        if f.drops[i].at == at and f.drops[i].arm == arm {
+            // A deferred statement is walked once per exit, and drops once.
+            if not among(f.drops[i].takes, local) { push(mut f.drops[i].takes, local) }
+            return
+        }
+    }
+    push(mut f.drops, walker.dropped(at: at, arm: arm, takes: [local]))
+}
+
+// Two paths meet. Each variable must be moved on both or on neither.
+pub fn join(f: mut walker, b: hir.body, other: move option[walker.now], at: span) needs { alloc } {
+    var theirs = match move other {
+        some(x) => x,
+        none => return,
+    }
+    if f.state is none {
+        _ = replace(mut f.state, some(move theirs))
+        return
+    }
+    var differ: vec[i64] = []
+    var moved_there: vec[option[span]] = []
+    var once: option[span] = none
+    var added: vec[walker.captured] = []
+    if f.state is some(mine) {
+        for t in theirs.tasks {
+            var known = false
+            for x in mine.tasks { if x == t { known = true } }
+            if not known { push(mut added, copy t) }
+        }
+        if is_some(mine.yielded) != is_some(theirs.yielded) {
+            if mine.yielded is some(y) { once = some(y) }
+            if theirs.yielded is some(y) { once = some(y) }
+        }
+        for s in f.scopes {
+            for i in s.locals {
+                let here = is_some(mine.moved[i])
+                let there = is_some(theirs.moved[i])
+                if here != there {
+                    push(mut differ, i)
+                    push(mut moved_there, if here { copy mine.moved[i] } else { copy theirs.moved[i] })
+                }
+            }
+        }
+    }
+    for k, i in differ {
+        walker.say(mut f, "E0207", at)
+        walker.set_moved(mut f, i, copy moved_there[k])
+    }
+    if once is some(yielded) { walker.say(mut f, "E0407", at) }
+    match mut f.state {
+        some(mine) => {
+            if once is some(yielded) { mine.yielded = some(yielded) }
+            for t in added { push(mut mine.tasks, copy t) }
+        },
+        none => { },
+    }
+}
+
+pub fn same_as_entry(f: mut walker, entry: option[walker.now], depth: i64, at: span) needs { alloc } {
+    var code = ""
+    if f.state is some(here) {
+        if entry is some(then) {
+            if is_some(here.yielded) and not is_some(then.yielded) {
+                code = "E0407"
+            } else {
+                for s in 0..depth {
+                    for i in f.scopes[s].locals {
+                        if is_some(here.moved[i]) != is_some(then.moved[i]) { code = "E0208" }
+                    }
+                }
+            }
+        }
+    }
+    if code != "" { walker.say(mut f, code, at) }
+}

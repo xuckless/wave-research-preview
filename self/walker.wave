@@ -1,0 +1,291 @@
+// The state of the walk of ownership, and what reads and changes a single place: a touch, a hold, a name, a leak.
+import context
+import facts
+import fit
+import hir
+import kinds
+import place
+import span
+import tables
+import world
+
+pub type touching = copy enum { a_read, a_change, a_move } derives eq
+
+pub type exit = copy enum {
+    e_normal,
+    e_error,
+    // The task was cancelled while it paused.
+    e_cancelled,
+} derives eq
+
+pub type captured = struct { pub owner: i64, pub hold: place.hold } derives eq
+
+// What has happened by one point of the code.
+pub type now = struct {
+    // Where each local was moved, if it was.
+    pub moved: vec[option[span]],
+    // Where an `access fn` lent its place, if it did.
+    pub yielded: option[span],
+    pub tasks: vec[captured],
+}
+
+// A nursery whose tasks may be running.
+pub type open = struct {
+    pub name: i64,
+    // Whether it can fail, and so cancel its own block.
+    pub can_fail: bool,
+    // How things stood outside it each time it may have failed.
+    pub failed: vec[option[now]],
+    // How many operands were waiting before it was opened. It does not lose those by failing.
+    pub pending: i64,
+}
+
+pub type deferred = struct { pub on_error: bool, pub stmt: hir.st_at }
+
+pub type scope = struct {
+    pub locals: vec[i64],
+    pub defers: vec[deferred],
+    // How many holds there were before whatever opened it. The later ones end with it.
+    pub mark: i64,
+    // Set for the scope just around the block of a nursery, which ends when its tasks have.
+    pub tasks_of: option[open],
+}
+
+pub type turn = struct {
+    // Scopes outside the loop.
+    pub depth: i64,
+    pub entry: option[now],
+    pub left: bool,
+}
+
+// What runs a body, and so what it may do to locals from outside: whoever calls it, which changes what it lists, or the
+// items of a `par for`, several at the same time.
+pub type runs = copy enum { run_called, run_items } derives eq
+
+// A function body, or a closure inside one.
+pub type frame = struct {
+    pub runs: runs,
+    // Scopes outside it.
+    pub depth: i64,
+    // Locals below this belong to the function around a closure.
+    pub first: i64,
+    pub captures: vec[hir.captured],
+    pub used: vec[i64],
+    pub loops: vec[turn],
+}
+
+// What a pause may turn into here: the end of the task, or nothing, in a closure given to `drain`, which finishes what it
+// began, and in a deferred statement.
+pub type pausing = copy enum { p_ends, p_shielded, p_cleanup } derives eq
+
+// What a local that is a reference stands for: something of which a part is not told apart, exactly a place, or what was
+// opened from a function that still has code to run when the block ends.
+pub type naming = copy enum { n_plain, n_place, n_opened } derives eq
+
+pub type named = struct {
+    pub roots: vec[place.root],
+    pub naming: naming,
+    // Whether it was found to refer to something that can change or end.
+    pub leading: bool,
+}
+
+pub type flagged = struct {
+    pub code: string,
+    pub at: span,
+    // Where the value was declared, for a mistake that is one however many ways out there are.
+    pub born: option[span],
+}
+
+// What one arm lets go of because another one gave it away, by where the whole stands and the number of the arm.
+pub type dropped = struct { pub at: span, pub arm: i64, pub takes: vec[i64] }
+
+pub type changed = struct { pub place: place, pub at: span }
+
+pub type walker = struct {
+    // The world, and the type parameters in scope.
+    pub c: context.cx,
+    // The function's signature; a test and a clause have none.
+    pub sig: option[world.sig_id],
+    pub listing: option[vec[place.listed]],
+    // Nothing where this point is never reached.
+    pub state: option[now],
+    pub names: vec[named],
+    pub holds: vec[place.hold],
+    // What the calls in progress have lent already, and resolve only when all their operands are worked out.
+    pub lending: vec[place.hold],
+    pub scopes: vec[scope],
+    pub frames: vec[frame],
+    pub ends: pausing,
+    // Scopes outside the deferred statement or closure that this is in. A nursery out there cancels nothing in here.
+    pub shield: i64,
+    // Linear operands already evaluated and not yet handed over.
+    pub pending: vec[span],
+    // The fields that each type's invariants mention.
+    pub guarded: map[string, vec[i64]],
+    // The parts of `mut` parameters that the body changes.
+    pub changed: vec[changed],
+    pub drops: vec[dropped],
+    // Each view so far that was found to refer to something that can change or end.
+    pub led: map[hir.ex_id, bool],
+    pub found: vec[flagged],
+}
+
+pub fn fresh_state(locals: i64) -> now needs { alloc } {
+    var moved: vec[option[span]] = []
+    for _ in 0..locals { push(mut moved, none) }
+    now(moved: move moved, yielded: none, tasks: [])
+}
+
+pub fn say(f: mut walker, code: str, at: span) needs { alloc } { flag(mut f, code, at, none) }
+
+// A deferred statement is walked once per exit, and one mistake there is one message.
+pub fn flag(f: mut walker, code: str, at: span, born: option[span]) needs { alloc } {
+    for d in f.found { if d.code == code and d.at == at { return } }
+    push(mut f.found, flagged(code: "{code}", at: at, born: born))
+}
+
+pub fn class(f: mut walker, t: kinds.ty_id) -> tables.class needs { alloc } { context.class_in(mut f.c, t) }
+
+pub fn copied(f: walker, t: kinds.ty_id) -> bool needs { alloc } {
+    context.class(f.c, t) == k_copy and not facts.holds_array(f.c.w, t)
+}
+
+// Whether dropping it is an error.
+pub fn must_end(f: mut walker, t: kinds.ty_id) -> bool needs { alloc } {
+    class(mut f, t) == k_linear or fit.is_once(f.c, t)
+}
+
+pub fn owns(b: hir.body, local: i64) -> bool {
+    match b.locals[local].origin {
+        o_owned(_) => true,
+        o_ref(_) => false,
+    }
+}
+
+// Whether it is a value that the local holds itself, and not one that is elsewhere.
+pub fn holds_itself(f: mut walker, b: hir.body, local: i64) -> bool needs { alloc } {
+    owns(b, local) and class(mut f, b.locals[local].ty) != k_view
+}
+
+pub fn param_count(f: walker) -> i64 {
+    if f.sig is some(s) { len(f.c.w.sigs[s].params) } else { 0 }
+}
+
+pub fn touch(f: mut walker, p: place, how: touching, at: span) needs { alloc } {
+    let top = len(f.frames) - 1
+    let first_own = f.frames[top].first
+    let depth = f.frames[top].depth
+    if p.local < first_own {
+        push(mut f.frames[top].used, p.local)
+        var listed = false
+        for x in f.frames[top].captures { if x.local == p.local and x.mode == m_mut { listed = true } }
+        if f.frames[top].runs == run_items and how != a_read {
+            say(mut f, "E0710", at)
+        } else if how == a_move or (how == a_change and not listed) {
+            say(mut f, "E0206", at)
+        }
+    }
+    // Lending a place as `mut` counts as changing it, so nothing gets past through a reference.
+    var is_param = false
+    if f.sig is some(s) {
+        if p.local < len(f.c.w.sigs[s].params) { is_param = f.c.w.sigs[s].params[p.local].mode == m_mut }
+    }
+    if how == a_change and is_param {
+        push(mut f.changed, changed(place: copy p, at: at))
+        var unlisted = false
+        if f.listing is some(clauses) {
+            unlisted = true
+            for x in clauses { if x.local == p.local and place.covers(x.fields, p) { unlisted = false } }
+        }
+        if unlisted { say(mut f, "E0605", at) }
+    }
+    var gone = false
+    var held = false
+    match f.state {
+        none => { return },
+        some(state) => {
+            gone = is_some(state.moved[p.local])
+            // What a closure does with a variable from outside is reported once, where the closure stands.
+            let outside = if p.local < first_own { f.scopes[depth].mark } else { 0 }
+            let first = if p.local < first_own { first_own } else { 0 }
+            for i in outside..len(f.holds) { if hinders(f.holds[i], p, how) { held = true } }
+            if p.local >= first { for h in f.lending { if hinders(h, p, how) { held = true } } }
+            for t in state.tasks { if t.owner >= first and hinders(t.hold, p, how) { held = true } }
+        },
+    }
+    if gone {
+        say(mut f, "E0214", at)
+        return
+    }
+    if held { say(mut f, "E0312", at) }
+    if how == a_move { set_moved(mut f, p.local, some(at)) }
+}
+
+fn hinders(h: place.hold, p: place, how: touching) -> bool { (h.mutable or how != a_read) and place.overlap(h.place, p) }
+
+pub fn set_moved(f: mut walker, local: i64, at: option[span]) {
+    match mut f.state {
+        some(state) => { state.moved[local] = at },
+        none => { },
+    }
+}
+
+pub fn hold_all(f: mut walker, roots: slice[place.root], at: span) needs { alloc } {
+    for r in roots {
+        if r is r_place(p, mutable) { push(mut f.holds, place.hold(place: copy p, mutable: mutable, at: at)) }
+    }
+}
+
+pub fn release(f: mut walker, mark: i64) { while len(f.holds) > mark { _ = pop(mut f.holds) } }
+
+// What the reference at `p` points into, seen from outside the block that declares its local. A part of a name for a place
+// is that part of the place. Of anything else only the whole is known.
+pub fn stands(f: walker, p: place) -> vec[place.root] needs { alloc } {
+    var roots = copy f.names[p.local].roots
+    if f.names[p.local].naming == n_place {
+        for i in 0..len(roots) {
+            match mut roots[i] {
+                r_place(inner, _) => { for s in p.steps { push(mut inner.steps, s) } },
+                r_temporary(_) => { },
+            }
+        }
+    }
+    roots
+}
+
+// Whether a root ends at something that can change or end: not at a name for what lasts.
+pub fn leads(f: walker, b: hir.body, r: place.root) -> bool needs { alloc } {
+    match r {
+        r_temporary(_) => true,
+        r_place(p, _) => p.local < param_count(f) or context.class(f.c, b.locals[p.local].ty) != k_view or
+            f.names[p.local].leading,
+    }
+}
+
+pub fn bind(f: mut walker, b: hir.body, locals: slice[i64], roots: slice[place.root]) needs { alloc } {
+    for i in locals {
+        set_moved(mut f, i, none)
+        var leading = false
+        for r in roots { if leads(f, b, r) { leading = true } }
+        _ = replace(mut f.names[i].roots, copy_roots(roots))
+        f.names[i].leading = leading
+    }
+}
+
+pub fn copy_roots(roots: slice[place.root]) -> vec[place.root] needs { alloc } {
+    var out: vec[place.root] = []
+    for r in roots { push(mut out, copy r) }
+    out
+}
+
+pub fn leak(f: mut walker, at: span, born: option[span]) needs { alloc } {
+    // A variable that nobody uses up is one mistake, however many ways out there are.
+    if born is some(b) {
+        for d in f.found {
+            if d.code == "E0402" {
+                if d.born is some(other) { if other == b { return } }
+            }
+        }
+    }
+    flag(mut f, "E0402", at, born)
+}

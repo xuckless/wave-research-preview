@@ -7,6 +7,9 @@ import facts
 import fit
 import growth
 import names
+import place
+import walker
+import flow
 import hir
 import kinds
 import program
@@ -42,6 +45,12 @@ pub type lowered = struct {
     // What C gets without the handler, or the value of a constant.
     pub fallback: option[hir.ex_id],
     pub block: option[hir.block_id],
+    // The signature of a function, whether others may use it, and what its `changes` lists.
+    pub sig: option[world.sig_id],
+    pub public: bool,
+    pub listed: option[vec[place.listed]],
+    // The type of an invariant.
+    pub of: string,
 }
 
 pub type outcome = enum {
@@ -51,7 +60,14 @@ pub type outcome = enum {
     done_tree(vec[lowered]),
 }
 
-pub type done = struct { pub part: i64, pub at: span, pub outcome: outcome }
+pub type done = struct {
+    pub part: i64,
+    pub at: span,
+    pub outcome: outcome,
+    // What ownership finds wrong, and what arms drop.
+    pub flows: vec[world.finding],
+    pub drops: vec[walker.dropped],
+}
 
 pub type checked = struct {
     // Whether nothing was refused before the bodies.
@@ -109,6 +125,7 @@ fn bare(kind: move low_kind, body: move hir.body) -> lowered needs { alloc } {
     lowered(
         kind: move kind, named_at: span(line: 0, col: 0, start: 0, end: 0), body: move body, pre: [], post: [], audit_pre: [], audit_post: [], result: 0,
         examples: [], fallback: none, block: none,
+        sig: none, public: false, listed: none, of: "",
     )
 }
 
@@ -136,6 +153,7 @@ pub fn check(p: program) -> checked needs { alloc } {
                         let value = clauses.type_rule(p, mut c, t, x)
                         var one = bare(low_invariant, replace(mut c.body, hir.new()))
                         one.fallback = some(value)
+                        _ = replace(mut one.of, program.joined(program.module_of(p, part), program.text(p, part, t.name)))
                         push(mut made, move one)
                     }
                 },
@@ -147,6 +165,7 @@ pub fn check(p: program) -> checked needs { alloc } {
                 i_interface(_, _) => { printed = false },
             }
             if not printed { continue }
+            for i in 0..len(made) { made[i].public = item.public }
             var found: vec[world.finding] = []
             var i = before
             while i < len(c.w.found) {
@@ -166,7 +185,7 @@ pub fn check(p: program) -> checked needs { alloc } {
             } else {
                 outcome.done_tree(move made)
             }
-            push(mut defs, done(part: part, at: item.at, outcome: move outcome))
+            push(mut defs, done(part: part, at: item.at, outcome: move outcome, flows: [], drops: []))
         }
     }
     var right = true
@@ -180,15 +199,17 @@ pub fn check(p: program) -> checked needs { alloc } {
         if len(found) == 0 { found = sizes.limits(p, mut c, code) }
         append_moved(mut whole, move found)
     }
+    var checker = flow.ownership(move c, mut defs)
     var values: map[string, string] = map.new()
     var clean = len(whole) == 0
+    for d in defs { for f in d.flows { if f.code != "unsaid" { clean = false } } }
     for d in defs { if d.outcome is done_refused(_) { clean = false } }
-    if clean { constants(p, c.w.kinds, defs, mut values, mut whole) }
-    checked(declared: true, w: copy_out(move c), defs: move defs, whole: move whole, values: move values)
+    if clean { constants(p, checker.w.kinds, defs, mut values, mut whole) }
+    checked(declared: true, w: copy_out(move checker), defs: move defs, whole: move whole, values: move values)
 }
 
 // By place, and at one place by code.
-fn in_order(found: mut vec[world.finding]) needs { alloc } {
+pub fn in_order(found: mut vec[world.finding]) needs { alloc } {
     var i = 1
     while i < len(found) {
         var k = i
@@ -383,6 +404,8 @@ fn lower(p: program, c: mut context.cx, module: move string, f: tree.fn_def, id:
     let called = world.key(module, program.text(p, c.part, f.head.name))
     var one = bare(low_fn(move called), replace(mut c.body, hir.new()))
     one.result = result
+    one.sig = some(id)
+    _ = replace(mut one.listed, replace(mut stated.listed, none))
     one.named_at = f.head.name.at
     append_moved(mut one.pre, replace(mut stated.pre, []))
     append_moved(mut one.post, replace(mut stated.post, []))

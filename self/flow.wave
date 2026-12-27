@@ -1,0 +1,220 @@
+// Ownership and flow: what is moved, held, lent, linear and cancelled, and what outlives what. A pass of its own over the
+// typed tree of each definition, which changes neither the tree nor what the passes before it found.
+import check
+import context
+import hir
+import leaving
+import owning
+import place
+import walk
+import walker
+import world
+
+// Walks everything that was lowered, and notes at each definition what is wrong and what its arms drop. The world is lent
+// to the walk and comes back with it.
+pub fn ownership(c: move context.cx, defs: mut vec[check.done]) -> context.cx needs { alloc } {
+    var f = walker(
+        c: move c, sig: none, listing: none, state: none, names: [], holds: [], lending: [], scopes: [], frames: [],
+        ends: walker.pausing.p_ends, shield: 0, pending: [], guarded: map.new(), changed: [], drops: [], led: map.new(), found: [],
+    )
+    walk_all(mut f, mut defs)
+    replace(mut f.c, context.new(world.new()))
+}
+
+fn walk_all(f: mut walker, defs: mut vec[check.done]) needs { alloc } {
+    let guards = guarded(f, defs)
+    _ = replace(mut f.guarded, move guards)
+    for i in 0..len(defs) {
+        var found: vec[world.finding] = []
+        var drops: vec[walker.dropped] = []
+        if defs[i].outcome is done_tree(made) {
+            for one in made {
+                definition(mut f, one)
+                for d in f.found { push(mut found, world.finding(part: defs[i].part, code: copy d.code, at: d.at)) }
+                append_moved(mut drops, replace(mut f.drops, []))
+                _ = replace(mut f.found, [])
+            }
+        }
+        check.in_order(mut found)
+        _ = replace(mut defs[i].flows, move found)
+        _ = replace(mut defs[i].drops, move drops)
+    }
+}
+
+// The fields that the invariants of each type mention. Local 0 is the whole value, and its fields follow.
+fn guarded(f: walker, defs: slice[check.done]) -> map[string, vec[i64]] needs { alloc } {
+    var out: map[string, vec[i64]] = map.new()
+    for d in defs {
+        if d.outcome is done_tree(made) {
+            for one in made {
+                if one.kind is low_invariant {
+                    var every: vec[hir.ex_id] = []
+                    if one.fallback is some(e) { walk.every(one.body, e, mut every) }
+                    for x in every {
+                        if one.body.exprs[x].kind is x_local(i) {
+                            if not contains(out, one.of) { insert(mut out, copy one.of, []) }
+                            with mut fields = entry(mut out, copy one.of, []) { push(mut fields, i - 1) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+// Begins a walk of its own, with nothing moved and nothing held.
+fn start(f: mut walker, one: check.lowered, with_signature: bool) needs { alloc } {
+    let count = len(one.body.locals)
+    var sig: option[world.sig_id] = none
+    if with_signature { sig = copy one.sig }
+    f.sig = sig
+    _ = replace(mut f.listing, none)
+    _ = replace(mut f.state, some(walker.fresh_state(count)))
+    _ = replace(mut f.names, [])
+    for _ in 0..count { push(mut f.names, walker.named(roots: [], naming: walker.naming.n_plain, leading: false)) }
+    _ = replace(mut f.holds, [])
+    _ = replace(mut f.lending, [])
+    var params: vec[i64] = []
+    if sig is some(s) { for i in 0..len(f.c.w.sigs[s].params) { push(mut params, i) } }
+    _ = replace(mut f.scopes, [walker.scope(locals: move params, defers: [], mark: 0, tasks_of: none)])
+    _ = replace(mut f.frames, [walker.frame(runs: run_called, depth: 0, first: 0, captures: [], used: [], loops: [])])
+    f.ends = p_ends
+    f.shield = 0
+    _ = replace(mut f.pending, [])
+    _ = replace(mut f.changed, [])
+    _ = replace(mut f.led, map.new())
+}
+
+fn definition(f: mut walker, one: check.lowered) needs { alloc } {
+    var generics: vec[world.generic] = []
+    if one.sig is some(s) { _ = replace(mut generics, world.copied(f.c.w.sigs[s].generics)) }
+    if one.kind is low_invariant {
+        with info = lookup(f.c.w.types, one.of) { _ = replace(mut generics, world.copied(info.generics)) } else { }
+    }
+    _ = replace(mut f.c.generics, move generics)
+    match one.kind {
+        low_fn(_) => {
+            // What the body says is kept apart from what each clause says.
+            var told: vec[walker.flagged] = []
+            start(mut f, one, true)
+            _ = replace(mut f.listing, copy one.listed)
+            if one.block is some(b) { owning.body(mut f, one.body, b) }
+            if one.public and not is_some(one.listed) { unsaid(mut f, one) }
+            append_moved(mut told, replace(mut f.found, []))
+            for clause in clauses_of(one) {
+                alone(mut f, one, clause)
+                append_moved(mut told, replace(mut f.found, []))
+            }
+            _ = replace(mut f.found, move told)
+        },
+        low_test => {
+            start(mut f, one, false)
+            if one.block is some(b) { owning.body(mut f, one.body, b) }
+        },
+        low_const(_) | low_invariant => { if one.fallback is some(e) { alone(mut f, one, e) } },
+    }
+}
+
+fn clauses_of(one: check.lowered) -> vec[hir.ex_id] needs { alloc } {
+    var out: vec[hir.ex_id] = []
+    for e in one.pre { push(mut out, e) }
+    for e in one.audit_pre { push(mut out, e) }
+    for e in one.post { push(mut out, e) }
+    for e in one.audit_post { push(mut out, e) }
+    for x in one.examples { push(mut out, x.value) }
+    out
+}
+
+// An expression outside a body only looks at its parameters, but may hold blocks with variables of its own.
+fn alone(f: mut walker, one: check.lowered, e: hir.ex_id) needs { alloc } {
+    start(mut f, one, false)
+    _ = owning.value(mut f, one.body, e, false)
+}
+
+// The place that an expression is, up to the first element on the way.
+fn fields_of(b: hir.body, e: hir.ex_id) -> option[place] needs { alloc } {
+    match b.exprs[e].kind {
+        x_local(i) => some(place.whole(i)),
+        x_field(base, i) => {
+            var inner = match fields_of(b, base) {
+                some(p) => copy p,
+                none => return none,
+            }
+            if not has_element(b, base) { push(mut inner.steps, place.step.at_field(i)) }
+            some(move inner)
+        },
+        x_index(base, _) => fields_of(b, base),
+        _ => none,
+    }
+}
+
+fn has_element(b: hir.body, e: hir.ex_id) -> bool {
+    match b.exprs[e].kind {
+        x_field(base, _) => has_element(b, base),
+        x_index(_, _) => true,
+        _ => false,
+    }
+}
+
+// Says each part that a public function changes and no clause mentions, of a parameter that an `ensures` speaks of.
+fn unsaid(f: mut walker, one: check.lowered) needs { alloc } {
+    var said: vec[place] = []
+    for c in clauses_of_contracts(one, true) {
+        // `a.x` contains `a` as well, and says nothing about the rest of it.
+        var every: vec[hir.ex_id] = []
+        walk.every(one.body, c, mut every)
+        var inner: map[hir.ex_id, bool] = map.new()
+        for x in every {
+            match one.body.exprs[x].kind {
+                x_field(base, _) | x_index(base, _) => insert(mut inner, base, true),
+                _ => { },
+            }
+            if not contains(inner, x) or not is_place(one.body, x) {
+                if fields_of(one.body, x) is some(p) { push(mut said, copy p) }
+            }
+        }
+    }
+    // The parameters that an `ensures` speaks of: it claims to tell how the call leaves them.
+    var promised: vec[i64] = []
+    for c in clauses_of_contracts(one, false) {
+        var every: vec[hir.ex_id] = []
+        walk.every(one.body, c, mut every)
+        for x in every { if fields_of(one.body, x) is some(p) { push(mut promised, p.local) } }
+    }
+    let changed = replace(mut f.changed, [])
+    for c in changed {
+        var p = place.whole(c.place.local)
+        for s in c.place.steps {
+            if s is at_field(_) { push(mut p.steps, s) } else { break }
+        }
+        // To call a function that is passed as `mut` is what it is there for.
+        if f.c.w.kinds.types[one.body.locals[p.local].ty] is y_fn(_) { continue }
+        // Where no `ensures` speaks of the parameter, `mut` in the signature has said all there is to say.
+        if not leaving.among(promised, p.local) { continue }
+        var told = false
+        for q in said { if place.overlap(q, p) { told = true } }
+        if told { continue }
+        walker.say(mut f, "unsaid", c.at)
+        push(mut said, move p)
+    }
+}
+
+// All the contracts, or only those that say what holds afterwards.
+fn clauses_of_contracts(one: check.lowered, before_too: bool) -> vec[hir.ex_id] needs { alloc } {
+    var out: vec[hir.ex_id] = []
+    if before_too {
+        for e in one.pre { push(mut out, e) }
+        for e in one.audit_pre { push(mut out, e) }
+    }
+    for e in one.post { push(mut out, e) }
+    for e in one.audit_post { push(mut out, e) }
+    out
+}
+
+fn is_place(b: hir.body, e: hir.ex_id) -> bool {
+    match b.exprs[e].kind {
+        x_local(_) | x_field(_, _) | x_index(_, _) => true,
+        _ => false,
+    }
+}

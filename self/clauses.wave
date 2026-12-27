@@ -6,6 +6,7 @@ import hir
 import infer
 import kinds
 import names
+import place
 import program
 import span
 import tree
@@ -19,6 +20,8 @@ pub type stated = struct {
     pub audit_pre: vec[hir.ex_id],
     pub audit_post: vec[hir.ex_id],
     pub examples: vec[shown],
+    // What `changes` lists, where it says anything.
+    pub listed: option[vec[place.listed]],
 }
 
 pub type shown = copy struct { pub trapping: bool, pub value: hir.ex_id }
@@ -29,7 +32,7 @@ type about = enum { any_local, changed_ones(vec[i64]) }
 // Checks the clauses of `f`, whose parameters are declared and whose result is the local `result`. They may allocate and
 // nothing else, whatever the function does, and they only look at the parameters.
 pub fn clauses(p: program, c: mut context.cx, f: tree.fn_def, sig: world.sig_id, result: i64) -> stated needs { alloc } {
-    var out = stated(pre: [], post: [], audit_pre: [], audit_post: [], examples: [])
+    var out = stated(pre: [], post: [], audit_pre: [], audit_post: [], examples: [], listed: none)
     var origins: vec[hir.origin] = []
     for i in 0..len(c.body.locals) {
         push(mut origins, c.body.locals[i].origin)
@@ -81,7 +84,12 @@ pub fn clauses(p: program, c: mut context.cx, f: tree.fn_def, sig: world.sig_id,
             },
             c_example(x) => push(mut out.examples, one_case(p, mut c, x, false, mine.needed, one.at)),
             c_traps(x) => push(mut out.examples, one_case(p, mut c, x, true, mine.needed, one.at)),
-            c_changes(paths) => { for path in paths { changed_path(p, mut c, sig, path) } },
+            c_changes(paths) => {
+                var listed_now: vec[place.listed] = []
+                if replace(mut out.listed, none) is some(earlier) { _ = replace(mut listed_now, copy earlier) }
+                for path in paths { changed_path(p, mut c, sig, path, mut listed_now) }
+                _ = replace(mut out.listed, some(move listed_now))
+            },
         }
     }
     c.in_audit = false
@@ -133,15 +141,18 @@ fn vacuous(c: mut context.cx, e: hir.ex_id, meant: about, named: i64, compared: 
 }
 
 // The parameter and fields that one path of a `changes` clause names.
-fn changed_path(p: program, c: mut context.cx, sig: world.sig_id, path: tree.path) needs { alloc } {
+fn changed_path(p: program, c: mut context.cx, sig: world.sig_id, path: tree.path, into: mut vec[place.listed]) needs { alloc } {
     var parts: vec[string] = []
     for s in path.parts { push(mut parts, "{names.shown(program.tree_of(p, c.part).names, s)}") }
     var ty = c.usual.never
     var found = false
-    for param in c.w.sigs[sig].params {
+    var local = 0
+    var numbers: vec[i64] = []
+    for i, param in c.w.sigs[sig].params {
         if param.name == parts[0] and param.mode == m_mut {
             ty = param.ty
             found = true
+            local = i
             break
         }
     }
@@ -152,8 +163,13 @@ fn changed_path(p: program, c: mut context.cx, sig: world.sig_id, path: tree.pat
     for step in 1..len(parts) {
         let of = context.peel(c, ty)
         var next: option[kinds.ty_id] = none
-        for f in facts.fields(mut c.w, of) { if f.name == parts[step] { next = some(f.ty) } }
-        let into = next else {
+        for i, f in facts.fields(mut c.w, of) {
+            if f.name == parts[step] {
+                next = some(f.ty)
+                push(mut numbers, i)
+            }
+        }
+        let reached = next else {
             context.say(mut c, "E0117", path.at)
             return
         }
@@ -161,8 +177,9 @@ fn changed_path(p: program, c: mut context.cx, sig: world.sig_id, path: tree.pat
             context.say(mut c, "E0127", path.at)
             return
         }
-        ty = into
+        ty = reached
     }
+    push(mut into, place.listed(local: local, fields: move numbers))
 }
 
 // One invariant of a type. Fields are written bare, so each stands for a place in local 0.

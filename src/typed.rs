@@ -5,7 +5,7 @@
 use crate::ast::{Item, ItemKind, Span, Wait};
 use crate::check;
 use crate::diag::Diag;
-use crate::hir::{Block, Callee, Ex, ExKind, Local, Origin, Pat, St, StKind};
+use crate::hir::{Block, Callee, Ex, ExKind, LetGo, Local, Origin, Pat, St, StKind};
 use crate::embed::Embedded;
 use crate::interp::{Files, Interp, Value};
 use crate::source::Source;
@@ -36,7 +36,14 @@ pub fn typed(source: Arc<Source>) -> String {
     // that.
     let right = !diags.iter().any(Diag::refuses);
     let mut large = if right { crate::size::limits(&world, &program) } else { vec![] };
-    let moves = right && large.is_empty() && crate::flow::check(&world, &program).0.iter().any(Diag::refuses);
+    // Ownership is looked at in what is right so far, as `check` does it: a body with a type error hides its own later
+    // checks, and nobody else's.
+    let wrong = |from: usize, to: usize| diags.iter().any(|d| d.refuses() && (from..to).contains(&d.at.start));
+    let mut fine = program.clone();
+    fine.keep(|f| !wrong(f.at.start, f.body.end.end));
+    fine.tests.retain(|t| !wrong(t.1.start, t.1.end));
+    let (owned, let_go) = crate::flow::check(&world, &fine);
+    let moves = right && large.is_empty() && owned.iter().any(Diag::refuses);
     let computed = right && large.is_empty() && !moves;
     if computed {
         large = crate::compute_constants(&world, &program);
@@ -110,14 +117,14 @@ pub fn typed(source: Arc<Source>) -> String {
                 p.locals(locals);
                 p.ex(2, value);
             }
+            let within = |at: Span| item.at.start <= at.start && at.start < item.at.end;
+            let flows: Vec<&Diag> = owned.iter().filter(|d| within(d.at)).collect();
+            p.findings("  flow", &source, &flows);
+            p.drops(&let_go, within);
         }
     }
     p.out.push_str("whole\n");
     p.findings("  error", &source, &whole);
-    // What `self/` does not check yet, and why nothing was computed.
-    if moves {
-        p.out.push_str("  later flow\n");
-    }
     p.out
 }
 
@@ -180,6 +187,17 @@ impl Printer {
         }).collect();
         lines.sort();
         lines.into_iter().for_each(|l| self.out.push_str(&(l.2 + "\n")));
+    }
+
+    /// What an arm lets go of because another one gave it away, by where the whole stands and the number of the arm.
+    fn drops(&mut self, let_go: &LetGo, within: impl Fn(Span) -> bool) {
+        let mut arms: Vec<_> = let_go.iter().filter(|((at, _), _)| within(*at)).collect();
+        arms.sort_by_key(|((at, arm), _)| (at.start, at.end, *arm));
+        for ((at, arm), drops) in arms {
+            let taken: Vec<usize> = drops.iter().flat_map(St::takes).collect();
+            let at = self.at(*at);
+            self.line(1, format_args!("drops {at} {arm} {taken:?}"));
+        }
     }
 
     fn locals(&mut self, locals: &[Local]) {

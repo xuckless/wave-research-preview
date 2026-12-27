@@ -1521,12 +1521,7 @@ fn same_bodies(root: &Path, program: &Path, files: &[&Path]) {
     let mut checked = 0;
     for (file, (a, b)) in files.iter().zip(ours.iter().zip(&theirs)) {
         let path = file.to_string_lossy().replace('\\', "/");
-        let ((a_head, a, mut a_whole), (b_head, mut b, mut b_whole)) = (definitions(a), definitions(b));
-        // Ownership is not checked there yet, and here a program that breaks its rules has no constant computed.
-        if a_whole.contains(&"  later flow") {
-            b.values_mut().for_each(|y| y.retain(|line| !line.starts_with("  value ")));
-            b_whole.retain(|line| !line.starts_with("  error E0615 "));
-        }
+        let ((a_head, a, mut a_whole), (b_head, b, b_whole)) = (definitions(a), definitions(b));
         // Where all of a file is built, sizes and constants are said alike. What else is said of a whole program has a row.
         if b.values().all(|y| !y.first().is_some_and(|line| line.starts_with("  unbuilt "))) {
             let also = a_whole.iter().copied().filter(|line| SAID_ALSO.iter().any(|code| line.starts_with(code))).collect::<Vec<_>>();
