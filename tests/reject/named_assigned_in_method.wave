@@ -1,0 +1,13 @@
+// E0503 a method of an interface that names the parameter is bound by it too
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+
+interface run { fn go(x: self, q: move fnptr() needs { io.term }) needs { q } }
+impl run for i64 {
+    fn go(x: i64, q: move fnptr() needs { io.term }) needs { q } {
+        q = says
+        q()
+    }
+}
+fn main() { go(1, quiet) }
