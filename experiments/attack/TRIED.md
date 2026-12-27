@@ -68,6 +68,11 @@ Nothing here is proved; "held" means the programs that were written did not get 
   list and `catch` above. A closure is only written as an argument, so no result type of one is ever unchecked.
   2026-12-27.
 
+- One function or value lent once and used by several threads, under ThreadSanitizer, after the shared frame of items
+  was mended: items that call `f` through a helper, a closure, an alias, a choice, an interface method, an `iter fn`, an
+  `access fn` or a `defer` are all refused without `alloc` (`E0503`); with it the run is clean. One sender and one
+  receiver shared by items: clean. 2026-12-27. Not tried: a `dyn` or a struct that holds something of C in items.
+
 ## Every kind of expression, and where the roots of a view of that kind come from
 
 Since 2026-12-27 the class of the type decides: what is a view refers into all that its parts do. Every build stops
