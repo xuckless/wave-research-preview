@@ -3404,7 +3404,9 @@ impl Cx<'_> {
         if i >= self.params || !self.frames[0].needs.contains(&own) {
             return limit.clone();
         }
-        limit.iter().filter(|n| pauses(n)).cloned().chain([own]).collect()
+        let paused: Vec<String> = limit.iter().filter(|n| pauses(n)).cloned().collect();
+        let own = if paused.is_empty() { passed(&own).to_string() } else { own };
+        paused.into_iter().chain([own]).collect()
     }
 
     /// What a parameter that `need` names may do at most, if its type says so.

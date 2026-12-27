@@ -1,0 +1,8 @@
+// A parameter whose limit cannot pause does not pause under `await p` either, so a closure that calls it goes anywhere.
+fn takes(q: fn() -> i64) -> i64 needs { q } { q() }
+
+fn once(p: fn() -> i64 needs {}) -> i64 needs { await p } { takes(fn() { p() }) + p() }
+
+test "it is called without a pause" {
+    assert once(fn() { 2 }) == 4
+}
