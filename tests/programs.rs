@@ -1390,6 +1390,7 @@ const NOT_YET: &[(&str, &str, &str, &str)] = &[
     ("tests/https/", "part none", "part unread", "self/ reads no dependencies of a package"),
     ("tests/websockets/", "part none", "part unread", "self/ reads no dependencies of a package"),
     ("tests/tls/", "part none", "part unread", "self/ reads no dependencies of a package"),
+    ("experiments/stays-up/", "part none", "part unread", "self/ reads no dependencies of a package"),
     ("tests/packages/", "part none", "part unread", "self/ reads no dependencies of a package"),
     ("tests/packages/", "part imports", "part unread", "self/ reads no dependencies of a package"),
     ("tests/packages/", "part project", "part unread", "self/ reads no dependencies of a package"),
