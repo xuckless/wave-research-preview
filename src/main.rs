@@ -1038,8 +1038,9 @@ fn check_all(source: Arc<Source>) -> Result<(types::World, hir::Program, Vec<Dia
     // What only a later version runs refuses nothing yet, so that it hides no mistake.
     let (mut unbuilt, mut diags): (Vec<Diag>, Vec<Diag>) = declared.into_iter().chain(found).partition(|d| d.code == diag::UNBUILT);
     // A body with a type error hides its own later checks, and nobody else's.
-    program.keep(|f| !diags.iter().any(|d| (f.at.start..f.body.end.end).contains(&d.at.start)));
-    program.tests.retain(|t| !diags.iter().any(|d| (t.1.start..t.1.end).contains(&d.at.start)));
+    let wrong = |from: usize, to: usize| diags.iter().any(|d| d.refuses() && (from..to).contains(&d.at.start));
+    program.keep(|f| !wrong(f.at.start, f.body.end.end));
+    program.tests.retain(|t| !wrong(t.1.start, t.1.end));
     diags.extend(export::clashes(&world, &program, export::ANY));
     let (wrong, let_go) = flow::check(&world, &program);
     diags.extend(wrong);

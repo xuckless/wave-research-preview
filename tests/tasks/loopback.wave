@@ -265,9 +265,9 @@ fn alone_at_80() fails net_err needs { suspend, io.net, alloc } {
 }
 
 test "a port" {
-    await alone_at_80() catch _ { assert false }
+    try await alone_at_80()
 }
 
 test "the same port" {
-    await alone_at_80() catch _ { assert false }
+    try await alone_at_80()
 }

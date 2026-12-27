@@ -95,12 +95,12 @@ fn make(path: str) fails fs_err needs { suspend, io.fs } {
 }
 
 test "drain uses up every file" {
-    await make("a") catch e { assert false }
-    await make("b") catch e { assert false }
-    let files = await open_all(["a", "b"]) catch e { return }
+    try await make("a")
+    try await make("b")
+    let files = try await open_all(["a", "b"])
     await close_all(move files)
     assert catch await count_open(["a", "c"]) == err(not_found)
-    let a = await fs.open("a") catch e { return }
+    let a = try await fs.open("a")
     errdefer await fs.close(move a)
     let b = await fs.open("b") catch e {
         await fs.close(move a)
@@ -172,7 +172,7 @@ fn close_two() fails fs_err needs { suspend, io.fs, alloc } {
     assert len(files) == 1
 }
 
-test "recursion that may pause" { await close_two() catch e { assert false } }
+test "recursion that may pause" { try await close_two() }
 
 fn close_some(files: move vec[fs.file], limit: i64) needs { suspend, alloc } {
     await drain(move files, fn(f: move fs.file) {

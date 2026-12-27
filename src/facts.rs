@@ -242,7 +242,7 @@ fn loops(source: &Source, def: &Def, f: &Func, measured: &Result<Measured, Strin
             StKind::For { seq, .. } => loops.push((s.at, seq.at, seq.opens().map(|o| o.name.clone()), vec![])),
             StKind::Par { seq, item } | StKind::AwaitPar { seq, run: item, .. } => loops.push((s.at, seq.at, None, on_cores(item))),
             StKind::While(cond, _) => loops.push((s.at, cond.at, None, vec![])),
-            StKind::Let(..) | StKind::Destructure(..) | StKind::Assign(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::Yield(_) => {}
+            StKind::Let(..) | StKind::Destructure(..) | StKind::Assign(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::Failed(_) | StKind::Yield(_) => {}
         }
     }
     loops.sort_by_key(|l| l.0.start);
@@ -490,7 +490,7 @@ fn sites(w: &World, p: &Program, f: &Func) -> Vec<Site> {
     for s in f.body.statements() {
         let trap = match &s.kind {
             StKind::Assign(Some(op), place, _) => arithmetic(*op, &place.ty),
-            StKind::Assert(_) => Some("assertion"),
+            StKind::Assert(_) | StKind::Failed(_) => Some("assertion"),
             StKind::Let(..) | StKind::Destructure(..) | StKind::Assign(None, ..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::For { .. } | StKind::While(..) | StKind::Par { .. } | StKind::AwaitPar { .. } | StKind::Yield(_) => None,
         };
         out.extend(trap.map(|trap| Site { trap, at: s.at }));

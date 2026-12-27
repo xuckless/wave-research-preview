@@ -1417,7 +1417,7 @@ impl<'a> Interp<'a> {
             b.stmts.iter().for_each(|s| match &s.kind {
                 StKind::Let(i, _) => names.push(i),
                 StKind::Destructure(more, _) => names.extend(more),
-                StKind::Assign(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::For { .. } | StKind::While(..) | StKind::Par { .. } | StKind::AwaitPar { .. } | StKind::Yield(_) => {}
+                StKind::Assign(..) | StKind::Do(_) | StKind::Discard(_) | StKind::Defer { .. } | StKind::Assert(_) | StKind::Failed(_) | StKind::For { .. } | StKind::While(..) | StKind::Par { .. } | StKind::AwaitPar { .. } | StKind::Yield(_) => {}
             });
         }
         self.gone(names, out)
@@ -1530,6 +1530,10 @@ impl<'a> Interp<'a> {
                 if !holds {
                     return self.trap(s.at, format!("this assertion is false{sides}"));
                 }
+            }
+            StKind::Failed(why) => {
+                let Value::Str(why) = self.eval(why)? else { unreachable!("it is made as a text") };
+                return self.trap(s.at, why);
             }
             StKind::For { binds, seq, body, turns: Some(next) } => self.turns(binds, seq, body, next)?,
             StKind::For { binds, seq, body, turns: None } => {

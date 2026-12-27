@@ -515,7 +515,8 @@ There are three ways out of a function besides returning. A failure is expected 
 
 - `fails e` declares it, where `e` is a type or a union such as `fs_err | parse_err`. A generic type is in a union once: what may fail with `bad[i64]` and with `bad[string]` is refused where the two would meet. A type parameter `e` may stand for any error, so where `e | bad[i64]` is matched no pattern names `bad`, and `_` is there for `e`. So it is for a struct or a number in a union, since no pattern names one there.
 - Two errors of a union are equal only if their types are too. In an order, errors of different types go by the names of the types, and by the modules in front of them only where two have one name. So the order stays when a type moves to another file.
-- `main` and a `test` cannot fail, since nothing calls them that could handle it. So what may fail goes into a function that `fails`, and `main` handles that once: `await serve() catch e { term.print("{e}") }`.
+- A failure ends a `test`: `try f()` in one, or `fail x`, makes it a failed test, which shows the error and the line. An error without `show` is told by the name of its type. No `defer` runs then, as after an `assert`.
+- `main` cannot fail, since nothing calls it that could handle it. So what may fail goes into a function that `fails`, and `main` handles that once: `await serve() catch e { term.print("{e}") }`.
 - An `option` is no failure, and `try` does not open it. Where there is nothing to go on with, an arm leaves: `let at = match find(line, " ") { some(i) => i, none => continue }`, or `return`, `break` or `fail no_date`.
 - `fail x` ends the function with the failure `x`. It is the only way to start one.
 - `try f()` passes the error up. `f() catch e { … }` handles it. `let r = catch f()` stores a `result`.
@@ -1027,7 +1028,7 @@ The tool speaks JSON. It answers one question per call, names code by definition
 
 | Class | Examples | Who applies it |
 |---|---|---|
-| `mechanical` | Formatting, unused imports of the library, a missing `from` with one candidate, a missing `,` at the end of a line, `await` where the signature has `suspend`, a `try` that is not needed, a needless `move`, the name of an only field, the `catch` that a `match` with `ok` and `err` needs, `mut` or `move` in front of a parameter | `check --fix` |
+| `mechanical` | Formatting, unused imports of the library, a missing `from` with one candidate, a missing `,` at the end of a line, `await` where the signature has `suspend`, a `try` that is not needed, a needless `move`, the name of an only field, the `catch` that a `match` with `ok` and `err` needs, `mut` or `move` in front of a parameter, a shorter form that says the same (`longer`) | `check --fix` |
 | `semantic` | `try`, `mut`, `move`, `copy`, `audit` | Suggested; the author chooses |
 | `authority` | An effect on a public function, any effect above the package's ceiling, ffi, and every change to the manifest, grants or lockfile | Refused with `E0550` and the call path; needs `accept` |
 

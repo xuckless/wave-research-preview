@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 mod atomics;
 mod isolate;
+mod longer;
 mod par;
 
 /// Where `f(x)` is looked up, by the type of `x`. The file's own functions and `core` come on top.
@@ -130,7 +131,7 @@ const C_TELLS: &str = "C reports a failure in what it gives back, so look at it.
 /// What to do with the pieces of a text, other than looping over them.
 const PIECES: &str = "pieces of text can only be looped over; `collect(…)` copies them into a `vec[string]`";
 
-const LAST: &str = "`main` and a `test` cannot fail: handle it with `catch e { … }`, once for all if they are in a function that `fails`";
+const LAST: &str = "`main` cannot fail: handle it with `catch e { … }`, once for all if they are in a function that `fails`";
 
 fn of_text(ty: &Ty) -> bool {
     *peel(ty) == Ty::of("items", Ty::named("str"))
@@ -140,6 +141,8 @@ fn of_text(ty: &Ty) -> bool {
 #[derive(Clone, Copy, PartialEq)]
 enum Gathers {
     Nothing,
+    /// In a `test`, which ends with what it fails with.
+    Test,
     /// In the block of a nursery, whose failures are those of the nursery.
     Failures,
     /// In a closure.
@@ -452,6 +455,7 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
                 // A test may do anything; it runs on the simulated runtime.
                 let all = ["alloc", "suspend", "par", "io", "ffi"].map(String::from).to_vec();
                 cx.open(&format!("test \"{name}\""), &[], Returns::Value(unit()), None, vec![], all);
+                cx.frame().gathers = Gathers::Test;
                 let body = cx.block(body, Some(&unit()));
                 p.tests.push((name.clone(), item.at, cx.close(), body));
             }
@@ -748,9 +752,9 @@ impl Cx<'_> {
         self.say("E0701", at, message).fix(class, "put `await` in front", vec![Edit::before(at, "await ")]);
     }
 
-    /// Whether a failure at `at` would have to leave `main` or a `test`, which nothing calls that could handle it.
+    /// Whether a failure at `at` would have to leave `main`, which nothing calls that could handle it.
     fn last(&mut self, at: Span) -> bool {
-        let begins = self.head.as_ref().is_none_or(|(_, h)| h.name.text == "main" && self.w.source.number(at) == 0);
+        let begins = self.head.as_ref().is_some_and(|(_, h)| h.name.text == "main" && self.w.source.number(at) == 0);
         let f = self.frame();
         begins && f.gathers == Gathers::Nothing && !matches!(f.ret, Returns::Deferred)
     }
@@ -761,6 +765,25 @@ impl Cx<'_> {
         let last = self.last(at);
         let d = self.say("E0119", at, message);
         if last { d.hint(LAST) } else if deferred { d.hint("handle it with `catch e { … }`") } else { d.put(front, "try ", "put `try` in front, or handle it with `catch e { … }`") };
+    }
+
+    /// Whether a failure ends a `test` here, and nothing but the test.
+    fn ends_test(&mut self) -> bool {
+        let f = self.frame();
+        f.gathers == Gathers::Test && !matches!(f.ret, Returns::Deferred)
+    }
+
+    /// What a `test` does with the failure in a local: it ends there and tells it, or the name of its type if it has no `show`.
+    fn test_ends(&mut self, error: usize, at: Span) -> hir::Block {
+        let (text, ty) = (Ty::named("string"), self.locals[error].ty.clone());
+        let words = |s: String| Ex { at, ty: text.clone(), kind: ExKind::Str(s) };
+        let why = if self.w.meets(&ty, "show", &self.generics) {
+            Ex { at, ty: text.clone(), kind: ExKind::Join(vec![words("this failed with ".into()), Ex { at, ty, kind: ExKind::Local(error) }]) }
+        } else {
+            words(format!("this failed with `{ty}`"))
+        };
+        let leaves = Ex { at, ty: Ty::Never, kind: ExKind::Return(None) };
+        hir::Block { at, end: at, stmts: vec![St { at, kind: StKind::Failed(why) }], value: Some(Box::new(leaves)), ty: Ty::Never }
     }
 
     fn may_fail(&mut self, ty: &Ty, at: Span) {
@@ -1196,6 +1219,12 @@ impl Cx<'_> {
                 };
                 let mut e = self.expr(e, want.as_ref());
                 self.own(&mut e, true);
+                if self.ends_test() && e.ty != Ty::Never {
+                    let error = self.hidden(e.ty.clone(), Origin::Owned { mutable: false }, s.at);
+                    let mut ends = self.test_ends(error, s.at);
+                    ends.stmts.insert(0, St { at: s.at, kind: StKind::Let(error, e) });
+                    return St { at: s.at, kind: StKind::Do(Ex { at: s.at, ty: Ty::Never, kind: ExKind::Block(ends) }) };
+                }
                 match &e.ty {
                     // An error passed on from `catch e` may be any of several.
                     Ty::Named(n, all) if n == "one_of" => all.iter().for_each(|t| self.may_fail(t, s.at)),
@@ -1707,6 +1736,7 @@ impl Cx<'_> {
                     self.say("E0120", inner.at, "`try` hands the failure on, so nothing is left for `catch`".into()).fix(Fixer::Mechanical, "leave `try` out", vec![Edit::up_to(call.at, rest.at, "")]);
                     (wait, call) = awaited(rest);
                 }
+                self.caught_in_test(at, inner, name, body);
                 let Some(mut value) = self.marked(call, want, Marks { handled: true, wait, front: at }) else {
                     return self.bad("E0120", inner.at, "`catch` handles the failure of one call".into());
                 };
@@ -2197,7 +2227,12 @@ impl Cx<'_> {
                     let ty = if call.ty == Ty::Never { unit() } else { call.ty.clone() };
                     return ex(Ty::Named("result".into(), vec![ty, error]), ExKind::CatchResult(Box::new(call)));
                 }
-                self.error_of(&call, Some((Fixer::Mechanical, Edit::up_to(at, inner.at, ""))));
+                let error = self.error_of(&call, Some((Fixer::Mechanical, Edit::up_to(at, inner.at, ""))));
+                if self.ends_test() && error != Ty::Never {
+                    let error = self.hidden(error, Origin::Owned { mutable: false }, at);
+                    let ends = self.test_ends(error, at);
+                    return self.chosen(ex(call.ty.clone(), ExKind::CatchBlock(Box::new(call), error, ends)));
+                }
                 if let ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. } = &call.kind {
                     fails.clone().iter().for_each(|f| self.may_fail(f, at));
                 }
@@ -2440,7 +2475,7 @@ impl Cx<'_> {
         self.nurseries.push(Nursery { local, grows: size.is_none(), fails: Vec::new() });
         let f = self.frame();
         let (declared, gathers) = (std::mem::take(&mut f.fails), f.gathers);
-        if gathers == Gathers::Nothing {
+        if matches!(gathers, Gathers::Nothing | Gathers::Test) {
             f.gathers = Gathers::Failures;
         }
         let body = self.block(body, want);

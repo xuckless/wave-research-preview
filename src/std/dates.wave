@@ -710,10 +710,10 @@ pub fn load_zone(name: str) -> zone fails zone_err needs { suspend, io.fs.read, 
 }
 
 // Each of these goes through to its end, so what fails on the way is no pass.
-test "months end where they end" { months_hold() catch e { assert "{e}" == "" } }
-test "RFC 3339 loses nothing, and says what it cannot" { rfc3339_holds() catch e { assert "{e}" == "" } }
-test "HTTP has three forms, and one knows no century" { http_holds() catch e { assert "{e}" == "" } }
-test "a time may come twice or never" { zones_hold() catch e { assert "{e}" == "" } }
+test "months end where they end" { try months_hold() }
+test "RFC 3339 loses nothing, and says what it cannot" { try rfc3339_holds() }
+test "HTTP has three forms, and one knows no century" { try http_holds() }
+test "a time may come twice or never" { try zones_hold() }
 
 fn months_hold() fails dates_err needs { alloc } {
     for row in [[2023, 1, 31, 1, 2023, 2, 28], [2024, 1, 31, 1, 2024, 2, 29], [2024, 2, 29, -12, 2023, 2, 28], [2024, 3, 31, -1, 2024, 2, 29], [2023, 11, 30, 3, 2024, 2, 29], [1, 2, 1, -1, 1, 1, 1]] {

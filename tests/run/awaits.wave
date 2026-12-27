@@ -77,13 +77,13 @@ fn checks() fails fs_err needs { suspend, io.fs, alloc } {
     assert n == 0
 }
 
-test "everything that may pause" { await checks() catch e { assert false } }
+test "everything that may pause" { try await checks() }
 
 test "what does not pause takes no mark" {
     var n = 0
-    twice(fn[mut n]() {
+    try twice(fn[mut n]() {
         n += 1
         if n > 5 { fail no }
-    }) catch e { assert false }
+    })
     assert n == 2
 }

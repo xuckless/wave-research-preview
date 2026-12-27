@@ -17,19 +17,27 @@ impl show for cut {
 }
 type both = struct { a: own, b: vec[cut] } derives show
 
-fn checked(n: i64) -> i64 fails wrong needs {} { if n % 2 == 1 { fail odd(n) }
-    n }
+fn checked(n: i64) -> i64 fails wrong needs {} {
+    if n % 2 == 1 { fail odd(n) }
+    n
+}
 fn change(s: mut string) -> i64 needs { alloc } {
     append(mut s, "!")
     len(s)
 }
-fn bump(n: mut i64) -> i64 needs {} { n += 1
-    n }
-fn moved(p: mut point) -> i64 needs {} { p.at[0] += 1
-    p.at[0] }
+fn bump(n: mut i64) -> i64 needs {} {
+    n += 1
+    n
+}
+fn moved(p: mut point) -> i64 needs {} {
+    p.at[0] += 1
+    p.at[0]
+}
 fn eaten(s: move string) -> i64 needs {} { len(s) }
-fn cleared(v: mut vec[string]) -> i64 needs {} { clear(mut v)
-    0 }
+fn cleared(v: mut vec[string]) -> i64 needs {} {
+    clear(mut v)
+    0
+}
 fn head(s: str) -> str from s needs {} { s[0..1] }
 
 // ---- every kind of value, into every kind of place
@@ -140,7 +148,7 @@ fn made_then_printed(k: i64) needs { alloc, io.term } {
 fn printed_long(a: str, n: i64) needs { alloc, io.term } {
     var s = ""
     for i in 0..n { append(mut s, "{a}{i}") }
-    term.print("{len(s)}{s[0..3]}{if n > 0 { s } else { "" }}" )
+    term.print("{len(s)}{s[0..3]}{if n > 0 { s } else { "" }}")
     term.print("short{n}")
 }
 
@@ -269,7 +277,7 @@ test "pieces that leave" {
     assert s == "s"
     failing(mut s, 2) catch e { assert e == odd(1) }
     assert s == "s"
-    failing(mut s, 4) catch _ { assert false }
+    try failing(mut s, 4)
     assert s == "sa14b2c"
     var log = ""
     in_loop(mut log)

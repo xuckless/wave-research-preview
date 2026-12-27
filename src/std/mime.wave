@@ -692,9 +692,9 @@ const PLENTY: limits = limits(parts: 3, head: 100, each: 20, all_together: 30)
 
 test "what is written is read, however it is cut" {
     var w = new_writer_by("x")
-    add(mut w, "a \"b\" \\", "one\r\n--\r\n-") catch why { assert "{why}" == "" }
-    add_file(mut w, "f", "é.png", bytes("two")) catch why { assert "{why}" == "" }
-    add(mut w, "none", "") catch why { assert "{why}" == "" }
+    try add(mut w, "a \"b\" \\", "one\r\n--\r\n-")
+    try add_file(mut w, "f", "é.png", bytes("two"))
+    try add(mut w, "none", "")
     assert catch add(mut w, "a\nb", "") == err(unsafe_name("a\nb"))
     assert catch add_file(mut w, "f", "../a", []) == err(unsafe_name("../a"))
     finish(mut w)

@@ -80,7 +80,7 @@ fn errors_show_the_line_and_its_repair() {
         ("option_else", &["    fix: what an `option` holds is taken out by `match f() { some(x) => x, none => return none }`, or whatever leaves instead; `try f()` passes on a failure"]),
         ("while_let", &["    fix: a value is taken apart by `match x { some(y) => …, none => … }`, and in a `while true` an arm may `break`"]),
         ("capture_part_moved", &["    fix: a closure takes whole variables; take `ch` apart first, by its type: `let channel(tx, rx) = move ch` for a channel"]),
-        ("main_passes_failure", &["    fix: `main` and a `test` cannot fail: handle it with `catch e { … }`, once for all if they are in a function that `fails`"]),
+        ("main_passes_failure", &["    fix: `main` cannot fail: handle it with `catch e { … }`, once for all if they are in a function that `fails`"]),
         ("send_unmarked", &["    >         spawn(n, fn[move tx] { try await send(tx, 1) })"]),
         ("field_unnamed", &["    > fn f() -> p needs {} { p(x: 1) }"]),
         ("syntax_missing_needs", &["    > fn f() needs {} { }"]),

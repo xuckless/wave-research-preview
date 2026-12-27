@@ -549,7 +549,7 @@ test "what two readers could take for different addresses is refused" {
     for r in rows { assert "{catch read(r.given)}" == "err({r.wants})" }
 }
 
-test "the parts, and what a request needs of them" { parts_hold() catch e { assert "{e}" == "" } }
+test "the parts, and what a request needs of them" { try parts_hold() }
 
 fn parts_hold() fails url_err needs { alloc } {
     let u = try read("HTTPS://Example.COM:8443/a%2Fb/%C3%BC/?q=1&q=%26&&r#Top")
@@ -573,7 +573,7 @@ fn parts_hold() fails url_err needs { alloc } {
     assert path(try read("mailto:a@b.com")) == "a@b.com" and scheme(try read("a/b:c")) == "" and try segments(try read("a/b:c")) == ["a", "b:c"]
 }
 
-test "no part of a path leads up" { dots_hold() catch e { assert "{e}" == "" } }
+test "no part of a path leads up" { try dots_hold() }
 
 fn dots_hold() fails url_err needs { alloc } {
     for p in ["/a/../b", "/%2e%2E/etc/passwd", "/a/.%2e", "/."] { assert catch segments(try read(p)) == err(dots) }
@@ -583,7 +583,7 @@ fn dots_hold() fails url_err needs { alloc } {
     assert catch segments(try read("/a/%ff")) == err(not_text(3)) and catch pairs(try read("?a=%c3%28")) == err(not_text(3)) and catch read_pairs("a=%") == err(misplaced(2))
 }
 
-test "one server is the scheme, the host and the port" { origins_hold() catch e { assert "{e}" == "" } }
+test "one server is the scheme, the host and the port" { try origins_hold() }
 
 fn origins_hold() fails url_err needs { alloc } {
     let home = try read("https://a.com/login")

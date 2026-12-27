@@ -91,7 +91,7 @@ fn all_of_it() fails fs_err needs { suspend, io.fs, io.clock, alloc } {
 }
 
 test "a test does as a system does" {
-    await all_of_it() catch e { assert "{e}" == "" }
+    try await all_of_it()
 }
 
 fn changed(path: str) -> i64 needs { suspend, io.fs.read, alloc } {
@@ -118,7 +118,7 @@ fn seconds_go_by() fails fs_err needs { suspend, io.fs, io.clock, alloc } {
 }
 
 test "a file knows the date on which it was changed" {
-    await seconds_go_by() catch e { assert "{e}" == "" }
+    try await seconds_go_by()
 }
 
 pub fn main() needs { suspend, io, alloc } {

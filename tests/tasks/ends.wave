@@ -34,7 +34,7 @@ fn takes(name: str, rx: move channel.receiver[i64], log: channel.sender[string])
 
 test "room, then the receiver" {
     let channel(log, seen) = channel.new[string](99)
-    await nursery n {
+    try await nursery n {
         let channel(tx, rx) = channel.new[i64](1)
         let one = copy tx
         with slot = try await reserve(tx) {
@@ -43,13 +43,13 @@ test "room, then the receiver" {
             _ = move slot
         }
         _ = move rx
-    } catch _ { return }
+    }
     assert (await told(move log, move seen)) == "one has room, "
 }
 
 test "the receiver, then room" {
     let channel(log, seen) = channel.new[string](99)
-    await nursery n {
+    try await nursery n {
         let channel(tx, rx) = channel.new[i64](1)
         let one = copy tx
         with slot = try await reserve(tx) {
@@ -58,7 +58,7 @@ test "the receiver, then room" {
             _ = move rx
             _ = move slot
         }
-    } catch _ { return }
+    }
     assert (await told(move log, move seen)) == "one is refused, "
 }
 
@@ -81,7 +81,7 @@ test "a scope that is cut off with both" {
 
 test "room, then `drain`" {
     let channel(log, seen) = channel.new[string](99)
-    await nursery n {
+    try await nursery n {
         let channel(tx, rx) = channel.new[i64](1)
         let one = copy tx
         with slot = try await reserve(tx) {
@@ -91,7 +91,7 @@ test "room, then `drain`" {
         }
         await drain(move rx, fn(_: move i64) { })
         say(log, "drained, ")
-    } catch _ { return }
+    }
     assert (await told(move log, move seen)) == "one has room, drained, "
 }
 
@@ -110,7 +110,7 @@ test "an item, then its sender" {
 
 test "one channel, another, and the first again" {
     let channel(log, seen) = channel.new[string](99)
-    await nursery n {
+    try await nursery n {
         let channel(tx, rx) = channel.new[i64](1)
         let channel(other, from) = channel.new[i64](1)
         let one = copy tx
@@ -124,7 +124,7 @@ test "one channel, another, and the first again" {
         }
         _ = move other
         _ = move rx
-    } catch _ { return }
+    }
     assert (await told(move log, move seen)) == "one has room, three none, two is refused, "
 }
 

@@ -187,5 +187,5 @@ pub fn main() needs { suspend, io, alloc } {
 }
 
 test "the halves" {
-    await all_of_it() catch _ { assert false }
+    try await all_of_it()
 }

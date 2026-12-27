@@ -125,7 +125,7 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc
 }
 
 test "sizes add up to the root" {
-    let t = read_tree("5 /a/b\n7 /a//c\n\n1 d") catch e { return }
+    let t = try read_tree("5 /a/b\n7 /a//c\n\n1 d")
     assert report(t, dyn[filter](at_least(size: 0))) == "/ 13\n  a 12\n    b 5\n    c 7\n  d 1\n"
     assert report(t, dyn[filter](no_deeper(depth: 0))) == "/ 13\n"
     assert report(t, dyn[filter](at_least(size: 7))) == "/ 13\n  a 12\n    c 7\n"

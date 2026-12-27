@@ -38,8 +38,8 @@ fn name(s: mut string) needs { alloc }
 { append(mut s, "x") }
 test "clauses" {
     var b = make(2)
-    put(mut b, 5) catch e { assert false }
-    put(mut b, 6) catch e { assert false }
+    try put(mut b, 5)
+    try put(mut b, 6)
     assert (catch put(mut b, 7)) == err(bad)
     let o = maybe(3)
     assert is_some(o)
@@ -66,12 +66,12 @@ fn load(path: str) -> string fails fs_err needs { suspend, io.fs.read, alloc } {
     try await fs.read_all(mut f)
 }
 test "files" {
-    await save("a", "hé", false) catch e { assert false }
+    try await save("a", "hé", false)
     await save("a", "bad", true) catch e { assert e == io_failed(5) }
     let r = await load("a") catch e { "{e}" }
     assert r == "hé"
     assert (await load("b") catch e { "{e}" }) == "not_found"
-    var f = await fs.open("a") catch e { return }
+    var f = try await fs.open("a")
     await fs.close(move f)
 }
 test "numbers" {

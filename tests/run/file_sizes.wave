@@ -26,16 +26,16 @@ fn read(path: str) -> string needs { suspend, io.fs.read, alloc } {
 
 test "a size is in bytes" {
     await folders(["a"])
-    await save("a/text", "né€") catch e { assert false }
-    await save("a/none", "") catch e { assert false }
+    try await save("a/text", "né€")
+    try await save("a/none", "")
     assert await size_of("a/text") == "6" and await size_of("a/none") == "0"
-    await save("a/text", "n") catch e { assert false }
+    try await save("a/text", "n")
     assert await size_of("a/text") == "1"
 }
 
 test "what is no file fails as reading it does" {
     await folders(["a", "a/b"])
-    await save("a/b/c", "x") catch e { assert false }
+    try await save("a/b/c", "x")
     for path in ["a", "a/", "a/b", "x", "a/x", "", "a/b/c/", "a/b/c/d", "a/b/cd"] {
         assert await size_of(path) == await read(path)
     }

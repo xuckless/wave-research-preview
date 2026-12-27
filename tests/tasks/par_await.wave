@@ -110,7 +110,7 @@ test "maps and pieces" {
 test "through a channel" {
     let channel(tx, rx) = channel.new[i64](2)
     var sum = 0
-    await nursery n {
+    try await nursery n {
         spawn(n, fn[move tx]() { try await squares(50, tx) })
         while true {
             match await recv(rx) {
@@ -118,7 +118,7 @@ test "through a channel" {
                 none => { break },
             }
         }
-    } catch _ { assert false }
+    }
     assert sum == 40425
 }
 

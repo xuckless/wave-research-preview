@@ -777,9 +777,9 @@ test "values print back as they came" {
 }
 
 test "indented" {
-    let q = parse_query(r#"{a: [1, {}], b: []}"#) catch e { return }
+    let q = try parse_query(r#"{a: [1, {}], b: []}"#)
     var out = ""
-    answer_all(q, "null", indented, fn[mut out](s: str) { append(mut out, s) }) catch e { assert false }
+    try answer_all(q, "null", indented, fn[mut out](s: str) { append(mut out, s) })
     assert out == r#"{
   "a": [
     1,

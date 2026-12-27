@@ -1663,7 +1663,7 @@ impl show for doc {
 }
 
 test "a place is found by its way, and what is not as wanted is told by it" {
-    let d = parse(r#"{"a": [1, {"b.c": "é", "n": 9223372036854775808}], "x": 1.5, "": true}"#) catch _ { return }
+    let d = try parse(r#"{"a": [1, {"b.c": "é", "n": 9223372036854775808}], "x": 1.5, "": true}"#)
     assert catch i64_at(d, "a[0]") == ok(1) and catch truth_at(d, r#"[""]"#) == ok(true) and "{catch f64_at(d, "x")}" == "ok(1.5)"
     with s = catch text_at(d, r#"a[1]["b.c"]"#) { assert s == ok("é") }
     let rows: vec[array[string, 2]] = [
@@ -1675,9 +1675,9 @@ test "a place is found by its way, and what is not as wanted is told by it" {
 }
 
 test "an error from a place on says where that stands" {
-    var d = parse(r#"{"items": [{"n": 1}, [ [7], 2], {}, "é", null, { "\u006e": 1}]}"#) catch _ { return }
+    var d = try parse(r#"{"items": [{"n": 1}, [ [7], 2], {}, "é", null, { "\u006e": 1}]}"#)
     var said: vec[string] = []
-    for p in items(d, list_at(d, "items") catch _ { return }) { push(mut said, "{catch i64_in(d, p, "stars")}") }
+    for p in items(d, try list_at(d, "items")) { push(mut said, "{catch i64_in(d, p, "stars")}") }
     let nothing = "expected a number, and there is nothing"
     assert said == [
         "err(stars, in the object at byte 11: {nothing})", "err(stars, in the list at byte 21: {nothing})", "err(stars, in the object at byte 32: {nothing})",
@@ -1692,7 +1692,7 @@ test "an error from a place on says where that stands" {
 }
 
 test "what is not there or null is what one says, and what is wrong is not" {
-    let d = parse(r#"{"a": {"port": 80, "host": null, "wide": "yes"}}"#) catch _ { return }
+    let d = try parse(r#"{"a": {"port": 80, "host": null, "wide": "yes"}}"#)
     assert catch i64_or(d, "a.port", 1) == ok(80) and catch i64_or(d, "a.ports", 1) == ok(1) and "{catch f64_or(d, "b.c", 0.5)}" == "ok(0.5)"
     with s = catch text_or(d, "a.host", "here") { assert s == ok("here") }
     assert "{catch truth_or(d, "a.wide", false)}" == "err(a.wide: expected true or false, and this is a text)"
@@ -1701,8 +1701,8 @@ test "what is not there or null is what one says, and what is wrong is not" {
 // Makes the same changes to a document and to a `json`, with places that were found before all of them.
 test "a document is changed as a value is" {
     for src in [r#"{"list": [], "o": {}, "x": 1}"#, r#"{"list":[0,[1]],"o":{"a":"\n","b":2,"c":[]},"x":null}"#] {
-        var d = parse(copy src) catch _ { return }
-        let l = list_at(d, "list") catch _ { return }
+        var d = try parse(copy src)
+        let l = try list_at(d, "list")
         let o = match place_at(d, "o") { some(p) => p, none => return }
         let before = "{copied(d, l)}"
         let values: vec[json] = [null, text("q\"\n"), list([text("in"), list([])]), object([member(name: "k", value: from_i64(-3))])]
@@ -1718,7 +1718,7 @@ test "a document is changed as a value is" {
         }
         assert "{copied(d, o)}" == "\{}"
         set_member(mut d, o, "again", null)
-        assert "{copied(d, o)}" == r#"{"again":null}"# and "{doc_of(copied(d, top(d))) catch _ { return }}" == "{d}"
+        assert "{copied(d, o)}" == r#"{"again":null}"# and "{try doc_of(copied(d, top(d)))}" == "{d}"
         set(mut d, top(d), from_i64(5))
         assert "{d}" == "5" and catch i64_at(d, "") == ok(5)
     }
@@ -1732,7 +1732,7 @@ test "names that come twice, in small objects and in large ones" {
         assert "{catch read(mut r)}" == "err(line 1, column {len(src) + 2}, at [\"\\u006e0\"]: this name comes twice)"
         r = reader_of("\{{src}\"\\u006e0\":[7]}")
         r.doubled = last_kept
-        let d = read(mut r) catch _ { return }
+        let d = try read(mut r)
         assert "{catch i64_at(d, "n0[0]")}" == "ok(7)"
         assert len(written(d, compact) catch _ { "" }) == len(src) + 3
     }
@@ -1741,7 +1741,7 @@ test "names that come twice, in small objects and in large ones" {
 test "each name keeps its last value, whatever that is" {
     var r = reader_of(r#"{"a": 1, "b": [2], "a": {"c": 3}, "b": 4, "b": [5, 6], "d": 7, "a": [8]} "#)
     r.doubled = last_kept
-    var d = read(mut r) catch _ { return }
+    var d = try read(mut r)
     assert "{d}" == r#"{"a":[8],"b":[5,6],"d":7}"#
     set_member(mut d, top(d), "e", truth(true))
     assert remove_member(mut d, top(d), "d")
@@ -1757,7 +1757,7 @@ test "how deep, how many" {
     assert "{catch parse("1 2")}" == "err(line 1, column 3: nothing may follow the value)"
     var w = new_writer(compact)
     w.deepest = 1
-    open_list(mut w) catch _ { return }
+    try open_list(mut w)
     assert catch open_list(mut w) == err(too_deep(1))
 }
 
@@ -1770,10 +1770,7 @@ test "a list that comes in parts, entry by entry" {
     var shown = ""
     var at = 0
     while true {
-        let v = next_value(mut r) catch e {
-            assert "{e}" == ""
-            return
-        }
+        let v = try next_value(mut r)
         match v {
             some(x) => append(mut shown, "{x};"),
             none => {
@@ -1813,14 +1810,14 @@ test "what is wrong is told by its place, however the text is cut" {
 
 test "what is written piece by piece" {
     var w = new_writer(indented)
-    open_object(mut w) catch _ { return }
+    try open_object(mut w)
     write_name(mut w, "a\"\n\u{1}")
-    open_list(mut w) catch _ { return }
+    try open_list(mut w)
     write_i64(mut w, -1)
     write_f64(mut w, 0.5)
     close_list(mut w)
     write_name(mut w, "b")
-    open_list(mut w) catch _ { return }
+    try open_list(mut w)
     close_list(mut w)
     close_object(mut w)
     write_null(mut w)
