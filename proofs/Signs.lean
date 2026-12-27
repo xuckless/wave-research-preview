@@ -17,8 +17,9 @@
   in pairs, boxes, variables, results and errors; `mut` parameters; types that say more where a value
   moves; type parameters for values, errors and functions; interfaces, two bounds with one method
   name, errors that a call decides, and `dyn`; `fail`, `catch` with and without `_`, unions, also of
-  two parameters for one error; early `return` in functions and closures; recursion; and `suspend` as
-  an effect, with `await f` and `await s.get`.
+  two parameters for one error; early `return` in functions and closures; recursion; `suspend` as
+  an effect, with `await f` and `await s.get`; and a parameter with a limit that a clause names, which
+  costs a caller what it gives, handed on under `f` and `await f`, directly and in a closure.
 
   Written in another way: every function has two parameters, and a method has `self` and one more.
   Failures pass on by themselves, so there is no `try`, and a missing `await` is no error. An effect is a
@@ -27,7 +28,7 @@
 
   Left out: contracts, traps, tasks (see Tasks.lean), foreign calls, loops, `defer`, linear values and holds, `iter fn`
   and `access fn`, constants, the rule on frames that makes a call need `alloc`, a parameter that is
-  named like an effect, `needs { s }`, and patterns that are not written with their enum. A function
+  named like an effect, a named parameter that is assigned to or lent as `mut`, `needs { s }`, and patterns that are not written with their enum. A function
   value that is looked at counts as one of any function type.
 
   `tools/core.py` has random programs judged by `Prog.ok real` and by `wave check`. These differences are known.
@@ -37,8 +38,8 @@
   - `bad[i64]` and `bad[string]` in one union, also when no pattern names `bad`;
   - the call of a function that is still in a `box`, and a type parameter that nobody declared.
   The core refuses, and the checker does not:
-  - a clause that names a parameter whose type has a limit. The checker counts what is given there, and the core the
-    whole limit, so this rule of the checker is tested and not proved;
+  - a `var` that holds a named parameter with a limit, then called: the checker counts it as the parameter, and the core
+    the whole limit, as it does for one that is put into a box, a pair or an enum;
   - a clause that names a `mut` parameter, which adds nothing to what its type says;
   - `fails q` in an `impl` whose interface does not say it, since nobody then gives it a `q` that fails;
   - a pattern of an enum without type parameters beside an error `e` that is a type parameter;
@@ -59,19 +60,30 @@ inductive Need where
   | atom (a : Atom)
   | par (p : Nat) (w : Bool)               -- `f`, or `await f`: what the `p`th parameter does
   | meth (s m : Nat) (w : Bool)            -- `s.get`, or `await s.get`
+  /-- What the `p`th parameter does, inside its function, where its type has the limit `l` and the clause names it. No
+  clause says it: `f` covers it, and so do the effects of `l`. -/
+  | lim (p : Nat) (w : Bool) (l : List Atom)
 deriving DecidableEq
 
 def Need.waits : Need → Bool
-  | .atom a => a == pause | .par _ w => w | .meth _ _ w => w
+  | .atom a => a == pause | .par _ w => w | .meth _ _ w => w | .lim _ w l => w && l.contains pause
 def Need.isAtom : Need → Bool
-  | .atom _ => true | .par _ _ => false | .meth _ _ _ => false
+  | .atom _ => true | .par _ _ => false | .meth _ _ _ => false | .lim _ _ _ => false
 /-- `await f` allows all that `f` does. -/
 def Need.covers : Need → Need → Bool
   | .atom a, .atom b => a == b
   | .par p w, .par q v => p == q && (w || !v)
   | .meth s m w, .meth t n v => s == t && m == n && (w || !v)
+  | .par p w, .lim q v _ => p == q && (w || !v)
+  | .lim p w l, .lim q v k => p == q && (w || !v) && l == k
   | _, _ => false
-def within (ns ms : List Need) : Bool := ns.all fun n => ms.any fun m => m.covers n
+/-- What no name covers is measured by its limit, as `beyond` in src/check.rs does it. -/
+def Need.under (ms : List Need) : Need → Bool
+  | .lim _ _ l => l.all fun a => ms.any fun m => m.covers (.atom a)
+  | .atom _ => false | .par _ _ => false | .meth _ _ _ => false
+def within (ns ms : List Need) : Bool := ns.all fun n => (ms.any fun m => m.covers n) || n.under ms
+def atoms : List Need → List Atom :=
+  List.filterMap fun | .atom a => some a | .par _ _ => none | .meth _ _ _ => none | .lim _ _ _ => none
 
 inductive Ty where
   | int
@@ -120,6 +132,11 @@ def closed : Ty → Bool
   | _ => true
 def peel : Ty → Ty
   | .box a => a.peel | t => t
+/-- A value that is put away no longer stands under the name of a parameter, only under its limit. -/
+def forget : Ty → Ty
+  | .fn k p q r fs ns => .fn k p q r fs (ns.flatMap fun
+      | .lim _ _ l => l.map .atom | .atom a => [.atom a] | .par p w => [.par p w] | .meth s m w => [.meth s m w])
+  | t => t
 end Ty
 def fewer (a b : List Ty) : Bool := a.all b.contains
 
@@ -183,6 +200,10 @@ structure Prog where
 def Prog.impl (P : Prog) (k : Key) (i : Nat) : Option Nat := (P.impls.find? fun x => x.1 == (k, i)).map (·.2)
 def Prog.named (P : Prog) (i m : Nat) : Bool := (P.ifs[i]?).any fun I => I.name == m
 def Fn.par (F : Fn) (p : Nat) : Param := if p = 0 then F.p else F.q
+/-- The limit of the `p`th parameter: what its type says at most, where it says it. -/
+def Fn.limit (F : Fn) (p : Nat) : Option (List Atom) :=
+  if (F.par p).open_ then none else match (F.par p).ty with
+    | .fn _ _ _ _ _ ns => some (atoms ns) | _ => none
 def Fn.bound (F : Fn) (s : Nat) : List Nat := (F.bounds[s]?).getD []
 
 /-- What a method does and fails with by itself, whatever it is given and whatever the call decides. -/
@@ -361,6 +382,7 @@ structure Rules where
   openTag : Bool := true     -- and for none that a type parameter may stand for
   allTags : Bool := true     -- a match without `_` covers every error
   asked : Bool := true       -- an implementation says that what it is given may pause or fail, as the interface does
+  kept : Bool := true        -- of what a named parameter is given, `f` leaves out `suspend` alone, so `await g` stays
 def real : Rules := {}
 
 /-- Whether a `t` can stand where a `u` is wanted. `full := false` forgets what a function does. -/
@@ -380,12 +402,24 @@ def Did.with (a b : Did) : Did := ⟨a.fs ++ b.fs, a.ns ++ b.ns, a.rets ++ b.ret
 /-- A variable: whether it is a place that can change, and its type. -/
 abbrev Var := Bool × Ty
 
+/-- What the clause `f` passes on of what `f` is given, and with `w` what `await f` does: all of it. Whether it pauses is
+in the clause beside, where `suspend` stands if the limit has it. -/
+def charge (r : Rules) (w : Bool) (ns : List Need) : List Need :=
+  ns.filter fun n => w || if r.kept then n != .atom pause else !n.waits
+/-- What a parameter with a limit does inside, where the clause names it: it pauses as the limit does, and all else is
+under its name, so a caller pays only for what it gives. -/
+def limited (F : Fn) (p : Nat) (ns : List Need) : List Need :=
+  if F.needs.contains (.par p false) || F.needs.contains (.par p true) then
+    (if (atoms ns).contains pause then [.atom pause] else [])
+      ++ [.lim p (F.needs.contains (.par p true) && (atoms ns).contains pause) (atoms ns)]
+  else ns
+
 /-- What the body of `F` knows of its `p`th parameter. -/
 def Fn.inside (F : Fn) (p : Nat) : Var :=
   let a := F.par p
   (a.lent, match a.ty with
     | .fn k t u r fs ns => .fn k t u r (if F.fails.contains (.lk p) then .or fs (.lk p) else fs) (if a.open_ then [.par p (F.needs.contains (.par p true))]
-        else ns)
+        else limited F p ns)
     | t => t)
 
 /-- What the argument for the `p`th parameter may be, where a clause with `fails` and `needs` names it or not. -/
@@ -426,11 +460,12 @@ def behind (P : Prog) (C : Fn) (bound : List Nat) (t : Ty) (m : Nat) : List Need
   | _ => ([], [])
 
 /-- What a call needs, and fails with. `a` and `b` are the types of what is given. -/
-def needsOf (P : Prog) (C F : Fn) (ts : List Ty) (a b : Ty) : List Need :=
+def needsOf (r : Rules) (P : Prog) (C F : Fn) (ts : List Ty) (a b : Ty) : List Need :=
   F.needs.flatMap fun
     | .atom x => [.atom x]
-    | .par p _ => (if p = 0 then a else b).does.1
+    | .par p w => charge r w (if p = 0 then a else b).does.1
     | .meth s m _ => (behind P C (F.bound s) ((Ty.tv s).sub ts) m).1
+    | .lim _ _ _ => []
 def failsOf (P : Prog) (C F : Fn) (ts : List Ty) (a b : Ty) : List Ty :=
   F.fails.flatMap fun
     | .lk p => (if p = 0 then a else b).does.2
@@ -492,17 +527,17 @@ def infer (r : Rules) (P : Prog) (F : Fn) : List Var → E → Option (Ty × Did
   | _, .act a => some (.int, { ns := [.atom a] })
   | g, .var x => match g[x]? with | some v => some (v.2, {}) | none => none
   | g, .tag n e => match infer r P F g e with
-    | some (t, d) => if t.stored then some (.tag n t, d) else none
+    | some (t, d) => if t.forget.stored then some (.tag n t.forget, d) else none
     | none => none
   | g, .pair a b => match infer r P F g a, infer r P F g b with
-    | some (t, d), some (u, d') => if t.stored && u.stored then some (.pair t u, d.with d') else none
+    | some (t, d), some (u, d') => if t.forget.stored && u.forget.stored then some (.pair t.forget u.forget, d.with d') else none
     | _, _ => none
   | g, .fst e => match infer r P F g e with
     | some (.pair t _, d) => some (t, d) | _ => none
   | g, .snd e => match infer r P F g e with
     | some (.pair _ t, d) => some (t, d) | _ => none
   | g, .box e => match infer r P F g e with
-    | some (t, d) => some (.box t, d.with { ns := [.atom 1] }) | none => none
+    | some (t, d) => some (.box t.forget, d.with { ns := [.atom 1] }) | none => none
   | g, .bind t e b => match infer r P F g e with
     | some (u, d) =>
       let t := t.getD u
@@ -512,7 +547,7 @@ def infer (r : Rules) (P : Prog) (F : Fn) : List Var → E → Option (Ty × Did
     | none => none
   | g, .new t e b => match infer r P F g e with
     | some (u, d) =>
-      let t := t.getD u
+      let t := (t.getD u).forget
       if u.le r.moved t && t.stored then match infer r P F ((true, t) :: g) b with
         | some (v, d') => some (v, d.with d') | none => none
       else none
@@ -529,7 +564,7 @@ def infer (r : Rules) (P : Prog) (F : Fn) : List Var → E → Option (Ty × Did
     | none => none
   | g, .clos p q v b => match infer r P F ((false, p) :: (false, q) :: g) b with
     | some (t, d) =>
-      let u := v.getD (d.rets.headD t)
+      let u := (v.getD (d.rets.headD t)).forget
       if p.known && q.known && u.stored && t.le r.moved u && (!r.early || d.rets.all (·.le r.moved u)) then some (.fn false p q u (.all d.fs) d.ns,
           {}) else none
     | none => none
@@ -544,7 +579,7 @@ def infer (r : Rules) (P : Prog) (F : Fn) : List Var → E → Option (Ty × Did
         with
       | some (t, d), some (u, d') =>
         if typesOk r P F ts G.bounds && passes r G.p 0 G.fails G.needs ts t && passes r G.q 1 G.fails G.needs ts u
-        then some (G.ret.sub ts, (d.with d').with { fs := failsOf P F G ts t u, ns := needsOf P F G ts t u }) else none
+        then some (G.ret.sub ts, (d.with d').with { fs := failsOf P F G ts t u, ns := needsOf r P F G ts t u }) else none
       | _, _ => none
     | none => none
   | g, .dyn i e => match infer r P F g e with
@@ -556,14 +591,15 @@ def infer (r : Rules) (P : Prog) (F : Fn) : List Var → E → Option (Ty × Did
       | some (ns, fs) =>
         if ts.length == I.tvs && ts.all Ty.stored && passes r I.q 1 I.fails I.needs ts u then
           let given := (I.needs.any fun n => n.covers (.par 1 false)) && r.handedM
+          let waits := I.needs.any fun n => n.covers (.par 1 true)
           some (I.ret.sub ts, (d.with d').with {
             fs := fs ++ (if I.fails.contains (.lk 1) then u.does.2 else [])
-            ns := ns ++ (if given then u.does.1 else []) })
+            ns := ns ++ (if given then charge r waits u.does.1 else []) })
         else none
       | none => none
     | _, _, _ => none
   | g, .fail e => match infer r P F g e with
-    | some (t, d) => if t.stored then some (.never, d.with { fs := t.errs }) else none
+    | some (t, d) => if t.forget.stored then some (.never, d.with { fs := t.forget.errs }) else none
     | none => none
   | g, .ret e => match infer r P F g e with
     | some (t, d) => some (.never, d.with { rets := [t] }) | none => none
@@ -603,7 +639,7 @@ def Param.isFn (a : Param) : Bool := !a.lent && match a.ty with | .fn _ _ _ _ _ 
 def Fn.ok (r : Rules) (P : Prog) (F : Fn) : Bool :=
   let one (s m : Nat) : Bool := let k := (P.having (F.bound s) m).length; k == 1 || !r.oneName && k != 0
   F.p.fine && F.q.fine && F.ret.stored
-  && F.needs.all (fun | .atom _ => true | .par p _ => p < 2 && (F.par p).isFn | .meth s m _ => one s m)
+  && F.needs.all (fun | .atom _ => true | .par p _ => p < 2 && (F.par p).isFn | .meth s m _ => one s m | .lim _ _ _ => false)
   && F.fails.all (fun | .lk p => p < 2 && (F.par p).isFn | .lm s m => one s m | t => t.stored)
   && match infer r P F [F.inside 0, F.inside 1] F.body with
     | some (t, d) => t.le r.moved F.ret && d.rets.all (·.le r.moved F.ret) && fewer d.fs F.fails && within d.ns F.needs
@@ -611,7 +647,7 @@ def Fn.ok (r : Rules) (P : Prog) (F : Fn) : Bool :=
 
 def Iface.ok (I : Iface) : Bool :=
   I.q.fine && !I.q.lent && I.ret.stored
-  && I.needs.all (fun | .atom _ => true | .par p _ => p == 1 && I.q.isFn | .meth _ _ _ => false)
+  && I.needs.all (fun | .atom _ => true | .par p _ => p == 1 && I.q.isFn | .meth _ _ _ => false | .lim _ _ _ => false)
   && I.fails.all (fun | .lk p => p == 1 && I.q.isFn | .lm _ _ => false | t => t.stored)
 
 /-- The function that implements a method declares no more than the interface. -/
@@ -655,14 +691,22 @@ def byItself (P : Prog) (w : Bool) (g : Nat) : List Need :=
 def Tr.still : Tr → Prop
   | .nil => True | .act a t => a ≠ pause ∧ t.still | .call _ _ i t => i.still ∧ t.still
 
+/-- The limit of the `p`th parameter of the function that `c` calls. -/
+def Prog.limit (P : Prog) (c : Ctx) (p : Nat) : Option (List Atom) := (P.fns[c.f]?).bind (·.limit p)
+
 /-- The clause `needs ns` of the call `c`, filled in, allows everything in this run: each effect is named, or happens while
-a parameter is called that is named, or is one that a method does by itself while that is called. -/
+a parameter is called that is named, or is one that a method does by itself while that is called. A parameter that is
+named without `await` may pause only if its limit does and `ns` says `suspend`. The third kind is what the body of a
+function knows of such a parameter, and no clause has it: it stays within its limit besides. -/
 def Allowed (P : Prog) (c : Ctx) : List Need → Tr → Prop
   | _, .nil => True
   | ns, .act a t => .atom a ∈ ns ∧ Allowed P c ns t
   | ns, .call w _ inside t =>
     (Allowed P c ns inside
-      ∨ (∃ p b, .par p b ∈ ns ∧ w = .val (c.arg p) ∧ (b = true ∨ inside.still))
+      ∨ (∃ p b, .par p b ∈ ns ∧ w = .val (c.arg p)
+          ∧ (b = true ∨ inside.still ∨ (.atom pause ∈ ns ∧ ∃ l, P.limit c p = some l ∧ pause ∈ l)))
+      ∨ (∃ p b l, .lim p b l ∈ ns ∧ w = .val (c.arg p) ∧ P.limit c p = some l ∧ (b = true ∨ inside.still ∨ .atom pause ∈ ns)
+          ∧ Allowed P c (l.map .atom) inside)
       ∨ (∃ s m b i v g, .meth s m b ∈ ns ∧ w = .meth i v g ∧ Means P c s m i v g ∧ Allowed P c (ns ++ byItself P b g) inside))
     ∧ Allowed P c ns t
 
@@ -692,6 +736,10 @@ def Prog.run (P : Prog) (n : Nat) : Res := enter P (eval P n) ⟨0, [], .num 0, 
 
 /-! ### A run that breaks it -/
 
+theorem atoms_still {l : List Atom} (h : pause ∉ l) : ∀ m ∈ l.map Need.atom, m.waits = false := by
+  intro m hm
+  obtain ⟨z, hz, rfl⟩ := List.mem_map.1 hm
+  simpa [Need.waits] using fun x : z = pause => h (x ▸ hz)
 def Tr.acts : Tr → List Atom
   | .nil => [] | .act a t => a :: t.acts | .call _ _ i t => i.acts ++ t.acts
 /-- A function did what its clauses leave no room for, because they name no parameter and no method that could have done it. -/
@@ -718,8 +766,9 @@ theorem Allowed.acts {P c} : ∀ {t ns}, (∀ n ∈ ns, n.isAtom = true) → All
   | .call w o i t, ns, hn, h, a, ha => by
     simp only [Tr.acts, List.mem_append] at ha
     rcases ha with ha | ha
-    · rcases h.1 with h | ⟨p, b, h, _⟩ | ⟨s, m, b, _, _, _, h, _⟩
+    · rcases h.1 with h | ⟨p, b, h, _⟩ | ⟨p, b, l, h, _⟩ | ⟨s, m, b, _, _, _, h, _⟩
       · exact Allowed.acts hn h a ha
+      · exact absurd (hn _ h) (by simp [Need.isAtom])
       · exact absurd (hn _ h) (by simp [Need.isAtom])
       · exact absurd (hn _ h) (by simp [Need.isAtom])
     · exact Allowed.acts hn h.2 a ha
@@ -729,9 +778,21 @@ theorem Allowed.still {P c} : ∀ {t ns}, (∀ n ∈ ns, n.waits = false) → Al
   | .act a t, ns, hn, h => ⟨fun e => by simpa [Need.waits, e] using hn _ h.1, Allowed.still hn h.2⟩
   | .call w o i t, ns, hn, h => by
     refine ⟨?_, Allowed.still hn h.2⟩
-    rcases h.1 with h | ⟨p, b, h, _, k⟩ | ⟨s, m, b, _, _, g, h, _, _, k⟩
+    rcases h.1 with h | ⟨p, b, h, _, k⟩ | ⟨p, b, l, h, _, _, k, inner⟩ | ⟨s, m, b, _, _, g, h, _, _, k⟩
     · exact Allowed.still hn h
-    · have := hn _ h; simp only [Need.waits] at this; simpa [this] using k
+    · have x := hn _ h; simp only [Need.waits] at x; subst x
+      rcases k with k | k | ⟨k, _⟩
+      · cases k
+      · exact k
+      · exact absurd (hn _ k) (by simp [Need.waits])
+    · have x := hn _ h
+      by_cases z : pause ∈ l
+      · have b0 : b = false := by cases b <;> simp_all [Need.waits]
+        rcases k with k | k | k
+        · simp [b0] at k
+        · exact k
+        · exact absurd (hn _ k) (by simp [Need.waits])
+      · exact Allowed.still (atoms_still z) inner
     · have := hn _ h; simp only [Need.waits] at this; subst this
       refine Allowed.still ?_ k
       intro n hm
@@ -894,6 +955,57 @@ def noArm : Prog := ⟨[{ body := .call 1 [.tag 6 .int] (.clos .int .int none (.
     body := .only (.ite (.num 0) (.fail (.tag 5 (.num 0))) (.run (.var 0))) 5 (.num 0) }], [], []⟩
 example : Shown noArm { allTags := false } 9 = true := by decide
 
+/-! ### A limit that a clause names
+
+  `g: fn() needs { io.term }`, or `{ suspend, io.term }`, and `needs { g }`: a caller is charged for what it gives. -/
+
+def says : List Need := [.atom term]
+def both : List Need := [.atom pause, .atom term]
+def pausing : Fn := { needs := [.atom pause], body := .act pause }
+/-- `fn takes(p: fn() needs { io.term }) needs { p } { p() }`. -/
+def takes : Fn := { p := { ty := f0 says }, needs := [.par 0 false], body := .run (.var 0) }
+/-- `fn waits(p: fn() needs { suspend, io.term }) needs { suspend, await p } { await p() }`. -/
+def awaits : Fn := { p := { ty := f0 both }, needs := [.atom pause, .par 0 true], body := .run (.var 0) }
+
+/-- `takes(quiet)` needs nothing: the limit is not counted. -/
+def quietGiven : Prog := ⟨[{ body := .call 1 [] (.name 2) (.num 0) }, takes, quiet], [], []⟩
+/-- A function hands the parameter on, directly or in a closure that it calls, and its caller pays for what it gave. -/
+def passed (to : Fn) (mine : List Need) (inClosure : Bool) (gave : Fn) (pays : List Need) : Prog :=
+  let pass (x : Nat) : E := .call 2 [] (.var x) (.num 0)
+  ⟨[{ needs := pays, body := .call 1 [] (.name 3) (.num 0) },
+    { p := to.p, needs := mine, body := if inClosure then .run (.clos .int .int none (pass 2)) else pass 0 }, to, gave], [], []⟩
+example : Good quietGiven 9 = true := by decide
+example : [false, true].all (fun k =>
+    Good (passed takes [.par 0 false] k loud says) 9 && Good (passed takes [.par 0 false] k quiet []) 9          -- under `g`
+    && Good (passed awaits [.atom pause, .par 0 true] k loud both) 9                                          -- under `await g`
+    && Good (passed awaits [.atom pause, .par 0 true] k quiet [.atom pause]) 9
+    && Good (passed takes [.par 0 true] k loud says) 9                                                        -- `await g` to `g`
+    && !(passed takes [.par 0 false] k loud []).ok real) = true := by decide
+
+/-- After `let g = p`, calling `g` counts as `p`. -/
+def throughLet : Prog := ⟨[{ body := .call 1 [] (.name 2) (.num 0) }, { takes with body := .bind none (.var 0) (.run (.var 0)) }, quiet], [], []⟩
+example : Good throughLet 9 = true := by decide
+
+/-- Whether it may pause is up to the limit, and then the function says `suspend`. A caller pays for the pause of what it gives. -/
+def paused (mine : List Need) (pays : List Need) : Prog :=
+  ⟨[{ needs := pays, body := .call 1 [] (.name 2) (.num 0) }, { p := { ty := f0 both }, needs := mine, body := .run (.var 0) }, pausing], [], []⟩
+example : Good (paused [.atom pause, .par 0 false] [.atom pause]) 9 = true := by decide
+example : !(paused [.par 0 false] [.atom pause]).ok real = true := by decide
+example : !(paused [.atom pause, .par 0 false] []).ok real = true := by decide
+
+/-- Without the name in the clause the whole limit counts, whatever is given. -/
+def whole : Prog := ⟨[{ body := .call 1 [] (.name 2) (.num 0) }, { takes with needs := says }, quiet], [], []⟩
+example : !whole.ok real = true := by decide
+
+/-- A parameter that only says it pauses does not take along what `await g` does besides: `quiet` says `suspend` and prints
+otherwise. `tests/reject/effect_under_pause.wave`. -/
+def underPause : Prog := ⟨[{ needs := both, body := .call 1 [] (.clos .int .int none (.act term)) (.num 0) },
+  { p := { ty := f0 both }, needs := [.atom pause, .par 0 true],
+    body := .call 2 [] (.clos .int .int none (.call 3 [] (.var 2) (.num 0))) (.num 0) },
+  { p := { ty := f0 [.atom pause] }, needs := [.atom pause], body := .run (.var 0) },
+  { p := { ty := f0 both }, needs := [.atom pause, .par 0 false], body := .run (.var 0) }], [], []⟩
+example : Shown underPause { kept := false } 12 = true := by decide
+
 /-! ### Programs that are right -/
 
 /-- `fn both[p, q](f: fn() fails p, g: fn() fails q) fails p | q needs { f, await g }`, with one error for both, `disk`. What
@@ -989,21 +1101,107 @@ theorem Ty.errs_errs {t : Ty} : ∀ x ∈ t.errs, x.errs = [x] := by
 theorem Need.covers_refl (n : Need) : n.covers n = true := by cases n <;> simp [Need.covers]
 theorem Need.covers_trans {a b c : Need} : a.covers b = true → b.covers c = true → a.covers c = true := by
   cases a <;> cases b <;> cases c <;> simp_all [Need.covers] <;> grind
-theorem within_iff {a b : List Need} : within a b = true ↔ ∀ n ∈ a, ∃ m ∈ b, m.covers n = true := by simp [within]
-theorem within_refl (a : List Need) : within a a = true := within_iff.2 fun n h => ⟨n, h, n.covers_refl⟩
+theorem atom_covers {ms : List Need} {a} : (ms.any fun m => m.covers (.atom a)) = true ↔ .atom a ∈ ms := by
+  refine ⟨fun h => ?_, fun h => List.any_eq_true.2 ⟨_, h, Need.covers_refl _⟩⟩
+  obtain ⟨m, hm, e⟩ := List.any_eq_true.1 h
+  cases m <;> simp_all [Need.covers]
+theorem under_iff {n : Need} {ms} : n.under ms = true ↔ ∃ p w l, n = .lim p w l ∧ ∀ x ∈ l, .atom x ∈ ms := by
+  cases n with
+  | lim p w l =>
+    simp only [Need.under, List.all_eq_true, atom_covers]
+    exact ⟨fun h => ⟨p, w, l, rfl, h⟩, fun ⟨_, _, _, e, h⟩ => by cases e; exact h⟩
+  | _ => simp [Need.under]
+theorem within_iff {a b : List Need} : within a b = true ↔ ∀ n ∈ a, (∃ m ∈ b, m.covers n = true) ∨ ∃ p w l, n = .lim p w l ∧ ∀ x ∈ l, .atom x ∈ b := by
+  simp only [within, List.all_eq_true, Bool.or_eq_true, under_iff, List.any_eq_true]
+theorem within_of {a b : List Need} (h : ∀ n ∈ a, ∃ m ∈ b, m.covers n = true) : within a b = true := within_iff.2 fun n hn => .inl (h n hn)
+theorem within_refl (a : List Need) : within a a = true := within_of fun n h => ⟨n, h, n.covers_refl⟩
+theorem within_atom {a b : List Need} {x} (h : within a b = true) (k : .atom x ∈ a) : .atom x ∈ b := by
+  rcases within_iff.1 h _ k with ⟨m, hm, e⟩ | ⟨_, _, _, e, _⟩
+  · cases m <;> simp_all [Need.covers]
+  · cases e
+theorem within_par {a b : List Need} {p w} (h : within a b = true) (k : .par p w ∈ a) : ∃ w', .par p w' ∈ b ∧ (w = true → w' = true) := by
+  rcases within_iff.1 h _ k with ⟨m, hm, e⟩ | ⟨_, _, _, e, _⟩
+  · cases m <;> simp [Need.covers] at e
+    obtain ⟨rfl, e⟩ := e
+    exact ⟨_, hm, fun x => by simpa [x] using e⟩
+  · cases e
+theorem within_meth {a b : List Need} {s n w} (h : within a b = true) (k : .meth s n w ∈ a) : ∃ w', .meth s n w' ∈ b ∧ (w = true → w' = true) := by
+  rcases within_iff.1 h _ k with ⟨m, hm, e⟩ | ⟨_, _, _, e, _⟩
+  · cases m <;> simp [Need.covers] at e
+    obtain ⟨⟨rfl, rfl⟩, e⟩ := e
+    exact ⟨_, hm, fun x => by simpa [x] using e⟩
+  · cases e
+theorem within_lim {a b : List Need} {p w l} (h : within a b = true) (k : .lim p w l ∈ a) :
+    (∃ w', .par p w' ∈ b ∧ (w = true → w' = true)) ∨ (∃ w', .lim p w' l ∈ b ∧ (w = true → w' = true)) ∨ ∀ x ∈ l, .atom x ∈ b := by
+  rcases within_iff.1 h _ k with ⟨m, hm, e⟩ | ⟨_, _, _, e, x⟩
+  · cases m <;> simp [Need.covers] at e
+    · obtain ⟨rfl, e⟩ := e
+      exact .inl ⟨_, hm, fun x => by simpa [x] using e⟩
+    · obtain ⟨⟨rfl, e⟩, rfl⟩ := e
+      exact .inr (.inl ⟨_, hm, fun x => by simpa [x] using e⟩)
+  · cases e; exact .inr (.inr x)
+/-- A name that covers what a parameter with a limit does goes on as what covers that name. -/
+theorem within_named {a b : List Need} {m : Need} {p w l} (h : within a b = true) (hm : m ∈ a) (e : m.covers (.lim p w l) = true) :
+    (∃ m' ∈ b, m'.covers (.lim p w l) = true) ∨ ∀ x ∈ l, .atom x ∈ b := by
+  rcases within_iff.1 h _ hm with ⟨m', hm', e'⟩ | ⟨p', w', l', rfl, x⟩
+  · exact .inl ⟨m', hm', Need.covers_trans e' e⟩
+  · simp [Need.covers] at e
+    obtain ⟨_, rfl⟩ := e
+    exact .inr x
 theorem within_trans {a b c : List Need} (h : within a b = true) (k : within b c = true) : within a c = true := by
-  rw [within_iff] at *
+  refine within_iff.2 fun n hn => ?_
+  rcases within_iff.1 h n hn with ⟨m, hm, e⟩ | ⟨p, w, l, rfl, x⟩
+  · rcases within_iff.1 k m hm with ⟨o, ho, e'⟩ | ⟨p, w, l, rfl, x⟩
+    · exact .inl ⟨o, ho, Need.covers_trans e' e⟩
+    · cases n <;> simp [Need.covers] at e
+      obtain ⟨_, rfl⟩ := e
+      exact .inr ⟨_, _, _, rfl, x⟩
+  · exact .inr ⟨p, w, l, rfl, fun y hy => within_atom k (x y hy)⟩
+/-- What is within a list that never waits never waits. -/
+theorem within_still {a b : List Need} (h : within a b = true) (k : ∀ m ∈ b, m.waits = false) : ∀ n ∈ a, n.waits = false := by
   intro n hn
-  obtain ⟨m, hm, e⟩ := h n hn
-  obtain ⟨o, ho, e'⟩ := k m hm
-  exact ⟨o, ho, Need.covers_trans e' e⟩
-theorem within_sub {a b : List Need} (h : ∀ n ∈ a, n ∈ b) : within a b = true := within_iff.2 fun n hn => ⟨n, h n hn, n.covers_refl⟩
+  rcases within_iff.1 h n hn with ⟨m, hm, e⟩ | ⟨p, w, l, rfl, x⟩
+  · cases q : n.waits
+    · rfl
+    · have y : m.waits = true := by cases m <;> cases n <;> simp_all [Need.covers, Need.waits] <;> grind
+      simp [k m hm] at y
+  · have : pause ∉ l := fun z => by simpa [Need.waits] using k _ (x _ z)
+    simp [Need.waits, this]
+theorem within_sub {a b : List Need} (h : ∀ n ∈ a, n ∈ b) : within a b = true := within_of fun n hn => ⟨n, h n hn, n.covers_refl⟩
 theorem within_append {a b a' b' : List Need} (h : within a b = true) (k : within a' b' = true) : within (a ++ a') (b ++ b') = true := by
-  simp only [within_iff, List.mem_append] at *; grind
+  have l : within a (b ++ b') = true := within_trans h (within_sub fun n hn => List.mem_append_left _ hn)
+  have r : within a' (b ++ b') = true := within_trans k (within_sub fun n hn => List.mem_append_right _ hn)
+  refine within_iff.2 fun n hn => ?_
+  rcases List.mem_append.1 hn with hn | hn
+  · exact within_iff.1 l n hn
+  · exact within_iff.1 r n hn
+/-- What holds no name, or only names of which the limit is in `ms`: it says the same about a run in every call. -/
+def Free (ns ms : List Need) : Prop := ∀ n ∈ ns, n.isAtom = true ∨ ∃ p w l, n = .lim p w l ∧ ∀ x ∈ l, .atom x ∈ ms
+theorem Free.atoms {ns ms : List Need} (h : ∀ n ∈ ns, n.isAtom = true) : Free ns ms := fun n hn => .inl (h n hn)
+theorem Free.of_within {a b : List Need} (h : within a b = true) (hb : ∀ m ∈ b, m.isAtom = true) : Free a b := by
+  intro n hn
+  rcases within_iff.1 h n hn with ⟨m, hm, e⟩ | x
+  · have := hb m hm
+    cases m <;> cases n <;> simp_all [Need.covers, Need.isAtom]
+  · exact .inr x
+theorem Free.trans {a b c : List Need} (h : Free a b) (k : within b c = true) : Free a c := fun n hn =>
+  (h n hn).imp_right fun ⟨p, w, l, e, x⟩ => ⟨p, w, l, e, fun y hy => within_atom k (x y hy)⟩
+theorem mem_atoms {x} {ns : List Need} : x ∈ atoms ns ↔ .atom x ∈ ns := by
+  simp only [atoms, List.mem_filterMap]
+  constructor
+  · rintro ⟨n, hn, e⟩; cases n <;> simp at e; exact e ▸ hn
+  · intro h; exact ⟨_, h, rfl⟩
+theorem atoms_eq {ns : List Need} (h : ∀ n ∈ ns, n.isAtom = true) : (atoms ns).map .atom = ns := by
+  induction ns with
+  | nil => rfl
+  | cons n l ih =>
+    have hl : ∀ m ∈ l, m.isAtom = true := fun m hm => h m (List.mem_cons_of_mem _ hm)
+    have hn := h n (.head _)
+    cases n <;> simp [Need.isAtom] at hn
+    simp only [atoms, List.filterMap_cons] at ih ⊢
+    simp [ih hl]
 theorem Need.atom_of {m : Need} {a} : m.covers (.atom a) = true → m = .atom a := by cases m <;> simp [Need.covers]
 theorem Need.par_of {m : Need} {p w} : m.covers (.par p w) = true → ∃ w', m = .par p w' ∧ (w = true → w' = true) := by
-  cases m <;> simp [Need.covers] <;> grind
-theorem Need.meth_of {m : Need} {s n w} : m.covers (.meth s n w) = true → ∃ w', m = .meth s n w' ∧ (w = true → w' = true) := by
   cases m <;> simp [Need.covers] <;> grind
 theorem Need.isAtom_iff {n : Need} : n.isAtom = true ↔ ∃ a, n = .atom a := by cases n <;> simp [Need.isAtom]
 theorem Need.covers_waits {m n : Need} : m.covers n = true → n.waits = true → m.waits = true := by
@@ -1012,6 +1210,13 @@ theorem Need.covers_waits {m n : Need} : m.covers n = true → n.waits = true �
 theorem fewer_iff {a b : List Ty} : fewer a b = true ↔ ∀ t ∈ a, t ∈ b := by simp [fewer]
 theorem Ty.le_refl : ∀ t : Ty, t.le true t = true := by
   intro t; cases t <;> simp [Ty.le, fewer_iff, within_refl]
+theorem Ty.le_forget (t : Ty) : t.le true t.forget = true := by
+  cases t <;> try exact Ty.le_refl _
+  simp only [Ty.forget, Ty.le, beq_self_eq_true, Bool.and_true, Bool.not_true, Bool.false_or, Bool.and_eq_true, fewer_iff, Bool.or_not_self, Bool.true_and]
+  refine ⟨fun _ h => h, within_iff.2 fun n hn => ?_⟩
+  cases n with
+  | lim p w l => exact .inr ⟨p, w, l, rfl, fun x hx => List.mem_flatMap.2 ⟨_, hn, List.mem_map.2 ⟨x, hx, rfl⟩⟩⟩
+  | _ => exact .inl ⟨_, List.mem_flatMap.2 ⟨_, hn, List.mem_singleton.2 rfl⟩, Need.covers_refl _⟩
 theorem Ty.le_sub (d : List Ty) : ∀ (t u : Ty), t.le true u = true → (t.sub d).le true (u.sub d) = true := by
   have eqc : ∀ t u : Ty, t = u → (t.sub d).le true (u.sub d) = true := fun t u h => h ▸ Ty.le_refl _
   intro t u
@@ -1077,10 +1282,13 @@ theorem Grows.length {H H'} (h : Grows H H') : H.length ≤ H'.length := by
   · have := h _ _ (List.getElem?_eq_getElem k); simp at this
   · exact k
 
-/-- What the types of a function in its own call `c0` say, in the call `c`. -/
-def Link (c0 : Ctx) (ns0 : List Need) (fs0 : List Ty) (c : Ctx) (ns : List Need) (fs : List Ty) (v : Val) : Prop :=
-  (((c0 = c ∨ ∀ n ∈ ns0, n.isAtom = true) ∧ within ns0 ns = true)
-    ∨ ∃ p w, .par p w ∈ ns ∧ c.arg p = v ∧ (w = true ∨ ∀ n ∈ ns0, n.waits = false))
+/-- What the types of a function in its own call `c0` say, in the call `c`. It does what `ns` says by itself; or it is what an
+open parameter was given; or what one with a limit was given, which a name in `ns` covers, and then it stays within that. -/
+def Link (P : Prog) (c0 : Ctx) (ns0 : List Need) (fs0 : List Ty) (c : Ctx) (ns : List Need) (fs : List Ty) (v : Val) : Prop :=
+  (((c0 = c ∨ Free ns0 ns) ∧ within ns0 ns = true)
+    ∨ (∃ p w, .par p w ∈ ns ∧ c.arg p = v ∧ (w = true ∨ ∀ n ∈ ns0, n.waits = false))
+    ∨ ∃ p w l, (∃ m ∈ ns, m.covers (.lim p w l) = true) ∧ c.arg p = v ∧ P.limit c p = some l
+        ∧ (pause ∈ l → w = true ∨ (∀ n ∈ ns0, n.waits = false) ∨ .atom pause ∈ ns) ∧ within ns0 (l.map .atom) = true)
   ∧ (((c0 = c ∨ ∀ t ∈ fs0, t.known = true) ∧ ∀ t ∈ fs0, t ∈ fs) ∨ ∃ p, .lk p ∈ fs ∧ c.arg p = v)
 
 /-- What stands for a type parameter keeps its bounds. -/
@@ -1100,7 +1308,7 @@ inductive Has (P : Prog) (H : List Ty) : Ctx → Val → Ty → Prop where
   | box {c v t} : Has P H c v t → Has P H c v (.box t)
   | orl {c v t u} : Has P H c v t → Has P H c v (.or t u)
   | orr {c v t u} : Has P H c v u → Has P H c v (.or t u)
-  | name {c g G k fs ns} : P.fns[g]? = some G → G.plain = true → Link ⟨g, [], .num 0, .num 0⟩ G.needs (close [] G.fails) c ns fs.errs (.name g) →
+  | name {c g G k fs ns} : P.fns[g]? = some G → G.plain = true → Link P ⟨g, [], .num 0, .num 0⟩ G.needs (close [] G.fails) c ns fs.errs (.name g) →
       Has P H c (.name g) (.fn k G.p.ty G.q.ty G.ret fs ns)
   | clos {c F f D a b g env p q u o e t d fs ns} : Frame P ⟨f, D, a, b⟩ F → env.upTo H.length = true →
       infer real P F ((false, p) :: (false, q) :: g) e = some (t, d) → p.known = true → q.known = true → u.stored = true →
@@ -1108,7 +1316,7 @@ inductive Has (P : Prog) (H : List Ty) : Ctx → Val → Ty → Prop where
       (∀ x t, g[x]? = some (true, t) → t.stored = true ∧ ∃ l, env.get x = some (.loc l) ∧ H[l]? = some (t.sub D)) →
       (∀ x t, g[x]? = some (false, t) → ∃ v, env.get x = some (.val v)) →
       (∀ x t v, g[x]? = some (false, t) → env.get x = some (.val v) → Has P H ⟨f, D, a, b⟩ v (t.sub D)) →
-      Link ⟨f, D, a, b⟩ d.ns (close D d.fs) c ns fs.errs (.clos f D a b env p q o e) →
+      Link P ⟨f, D, a, b⟩ d.ns (close D d.fs) c ns fs.errs (.clos f D a b env p q o e) →
       Has P H c (.clos f D a b env p q o e) (.fn false (p.sub D) (q.sub D) (u.sub D) fs ns)
 
 /-- `v` is of the type `t` wherever it goes. -/
@@ -1150,27 +1358,30 @@ theorem Has.back {P} {H H' : List Ty} {c v t} (h : Has P H' c v t) (k : Grows H 
     exact ⟨s, l, a, by rw [List.getElem?_eq_getElem (Env.upTo_loc b' a)]; exact this.symm.trans b⟩
 
 /-- The same function, under a type that says more. -/
-theorem Link.wider {c0 ns0 fs0 c ns fs ns' fs' v} (h : Link c0 ns0 fs0 c ns fs v) (hn : within ns ns' = true) (hf : ∀ t ∈ fs, t ∈ fs') :
-    Link c0 ns0 fs0 c ns' fs' v := by
+theorem Link.wider {P c0 ns0 fs0 c ns fs ns' fs' v} (h : Link P c0 ns0 fs0 c ns fs v) (hn : within ns ns' = true) (hf : ∀ t ∈ fs, t ∈ fs') :
+    Link P c0 ns0 fs0 c ns' fs' v := by
   refine ⟨?_, ?_⟩
-  · rcases h.1 with ⟨a, b⟩ | ⟨p, w, a, b, d⟩
-    · exact .inl ⟨a, within_trans b hn⟩
-    · obtain ⟨m, hm, e⟩ := within_iff.1 hn _ a
-      obtain ⟨w', rfl, hw⟩ := Need.par_of e
-      exact .inr ⟨p, w', hm, b, d.imp_left hw⟩
+  · rcases h.1 with ⟨a, b⟩ | ⟨p, w, a, b, d⟩ | ⟨p, w, l, ⟨m, hm, e⟩, b, hl, d, x⟩
+    · exact .inl ⟨a.imp_right fun a => a.trans hn, within_trans b hn⟩
+    · obtain ⟨w', a, hw⟩ := within_par hn a
+      exact .inr (.inl ⟨p, w', a, b, d.imp_left hw⟩)
+    · rcases within_named hn hm e with k | k
+      · exact .inr (.inr ⟨p, w, l, k, b, hl, fun y => (d y).imp_right (·.imp_right (within_atom hn)), x⟩)
+      · have y : within (l.map .atom) ns' = true := within_sub fun n hn => by
+          obtain ⟨z, hz, rfl⟩ := List.mem_map.1 hn; exact k z hz
+        exact .inl ⟨.inr ((Free.of_within x (by simp [Need.isAtom])).trans y), within_trans x y⟩
   · rcases h.2 with ⟨a, b⟩ | ⟨p, a, b⟩
     · exact .inl ⟨a, fun t ht => hf t (b t ht)⟩
     · exact .inr ⟨p, hf _ a, b⟩
 /-- A type that names no parameter says the same in every call. -/
-theorem Link.move {c0 ns0 fs0 c ns fs v c'} (h : Link c0 ns0 fs0 c ns fs v) (hn : ∀ n ∈ ns, n.isAtom = true) (hf : ∀ t ∈ fs, t.known = true) :
-    Link c0 ns0 fs0 c' ns fs v := by
+theorem Link.move {P c0 ns0 fs0 c ns fs v c'} (h : Link P c0 ns0 fs0 c ns fs v) (hn : ∀ n ∈ ns, n.isAtom = true) (hf : ∀ t ∈ fs, t.known = true) :
+    Link P c0 ns0 fs0 c' ns fs v := by
   refine ⟨?_, ?_⟩
-  · rcases h.1 with ⟨_, b⟩ | ⟨p, w, a, _⟩
-    · refine .inl ⟨.inr fun n hm => ?_, b⟩
-      obtain ⟨m, hm, e⟩ := within_iff.1 b n hm
-      obtain ⟨a, rfl⟩ := Need.isAtom_iff.1 (hn m hm)
-      cases n <;> simp_all [Need.covers, Need.isAtom]
+  · rcases h.1 with ⟨_, b⟩ | ⟨p, w, a, _⟩ | ⟨p, w, l, ⟨m, hm, e⟩, _⟩
+    · exact .inl ⟨.inr (Free.of_within b hn), b⟩
     · exact absurd (hn _ a) (by simp [Need.isAtom])
+    · have := hn _ hm
+      cases m <;> simp_all [Need.covers, Need.isAtom]
   · rcases h.2 with ⟨_, b⟩ | ⟨p, a, _⟩
     · exact .inl ⟨.inr fun t ht => hf t (b t ht), b⟩
     · exact absurd (hf _ a) (by simp [Ty.known])
@@ -1274,24 +1485,59 @@ theorem Allowed.app {P c} : ∀ {t u ns}, Allowed P c ns t → Allowed P c ns u 
   | .act _ _, _, _, h, k => ⟨h.1, Allowed.app h.2 k⟩
   | .call _ _ _ _, _, _, h, k => ⟨h.1, Allowed.app h.2 k⟩
 
-theorem Allowed.move {P c c'} : ∀ {t ns ms}, (c = c' ∨ ∀ n ∈ ns, n.isAtom = true) → within ns ms = true → Allowed P c ns t → Allowed P c' ms t
+theorem Allowed.move {P c c'} : ∀ {t ns ms}, (c = c' ∨ Free ns ms) → within ns ms = true → Allowed P c ns t → Allowed P c' ms t
   | .nil, _, _, _, _, _ => trivial
-  | .act a t, ns, ms, hc, hw, h => by
-    refine ⟨?_, Allowed.move hc hw h.2⟩
-    obtain ⟨m, hm, e⟩ := within_iff.1 hw _ h.1
-    exact Need.atom_of e ▸ hm
+  | .act a t, ns, ms, hc, hw, h => ⟨within_atom hw h.1, Allowed.move hc hw h.2⟩
   | .call w o i t, ns, ms, hc, hw, h => by
     refine ⟨?_, Allowed.move hc hw h.2⟩
-    rcases h.1 with h | ⟨p, b, h, e, k⟩ | ⟨s, m, b, j, v, g, h, e, k, l⟩
+    have same : ∀ n ∈ ns, n.isAtom = false → (∀ p w l, n ≠ .lim p w l) → c = c' := fun n hn a b =>
+      hc.elim id fun f => (f n hn).elim (fun x => absurd x (by simp [a])) fun ⟨p, w, l, e, _⟩ => absurd e (b p w l)
+    rcases h.1 with h | ⟨p, b, h, e, k⟩ | ⟨p, b, l, h, e, hl, k, inner⟩ | ⟨s, m, b, j, v, g, h, e, k, l⟩
     · exact .inl (Allowed.move hc hw h)
-    · obtain rfl := hc.resolve_right fun x => absurd (x _ h) (by simp [Need.isAtom])
-      obtain ⟨m, hm, e'⟩ := within_iff.1 hw _ h
-      obtain ⟨b', rfl, hb⟩ := Need.par_of e'
-      exact .inr (.inl ⟨p, b', hm, e, k.imp_left hb⟩)
-    · obtain rfl := hc.resolve_right fun x => absurd (x _ h) (by simp [Need.isAtom])
-      obtain ⟨n, hm, e'⟩ := within_iff.1 hw _ h
-      obtain ⟨b', rfl, hb⟩ := Need.meth_of e'
-      exact .inr (.inr ⟨s, m, b', j, v, g, hm, e, k, Allowed.move (.inl rfl) (within_append hw (within_sub (byItself_mono hb))) l⟩)
+    · obtain rfl := same _ h rfl (by simp)
+      obtain ⟨b', hm, hb⟩ := within_par hw h
+      exact .inr (.inl ⟨p, b', hm, e, k.imp hb (·.imp_right fun x => ⟨within_atom hw x.1, x.2⟩)⟩)
+    · have wide : (∀ x ∈ l, .atom x ∈ ms) → Allowed P c' ms i := fun x => by
+        have y : within (l.map .atom) ms = true := within_sub fun n hn => by
+          obtain ⟨z, hz, rfl⟩ := List.mem_map.1 hn; exact x z hz
+        exact Allowed.move (.inr (.atoms (by simp [Need.isAtom]))) y inner
+      by_cases q : c = c'
+      · subst q
+        rcases within_lim hw h with ⟨b', hm, hb⟩ | ⟨b', hm, hb⟩ | x
+        · refine .inr (.inl ⟨p, b', hm, e, ?_⟩)
+          rcases k with k | k | k
+          · exact .inl (hb k)
+          · exact .inr (.inl k)
+          · by_cases y : pause ∈ l
+            · exact .inr (.inr ⟨within_atom hw k, l, hl, y⟩)
+            · exact .inr (.inl (Allowed.still (atoms_still y) inner))
+        · exact .inr (.inr (.inl ⟨p, b', l, hm, e, hl, k.imp hb (·.imp_right (within_atom hw)), inner⟩))
+        · exact .inl (wide x)
+      · refine .inl (wide ?_)
+        rcases hc.resolve_left q _ h with x | ⟨_, _, _, x, y⟩
+        · simp [Need.isAtom] at x
+        · cases x; exact y
+    · obtain rfl := same _ h rfl (by simp)
+      obtain ⟨b', hm, hb⟩ := within_meth hw h
+      exact .inr (.inr (.inr ⟨s, m, b', j, v, g, hm, e, k, Allowed.move (.inl rfl) (within_append hw (within_sub (byItself_mono hb))) l⟩))
+
+/-- A run that never waits needs no `suspend`. -/
+theorem Allowed.drop {P c} : ∀ {t ns}, t.still → Allowed P c ns t → Allowed P c (ns.filter (· != .atom pause)) t
+  | .nil, _, _, _ => trivial
+  | .act a t, ns, s, h => ⟨List.mem_filter.2 ⟨h.1, by simpa using s.1⟩, Allowed.drop s.2 h.2⟩
+  | .call w o i t, ns, s, h => by
+    refine ⟨?_, Allowed.drop s.2 h.2⟩
+    have keep : ∀ n ∈ ns, n.isAtom = false → n ∈ ns.filter (· != .atom pause) := fun n hn a =>
+      List.mem_filter.2 ⟨hn, by cases n <;> simp_all [Need.isAtom]⟩
+    rcases h.1 with h | ⟨p, b, h, e, _⟩ | ⟨p, b, l, h, e, hl, _, inner⟩ | ⟨y, m, b, j, v, g, h, e, k, l⟩
+    · exact .inl (Allowed.drop s.1 h)
+    · exact .inr (.inl ⟨p, b, keep _ h rfl, e, .inr (.inl s.1)⟩)
+    · exact .inr (.inr (.inl ⟨p, b, l, keep _ h rfl, e, hl, .inr (.inl s.1), inner⟩))
+    · refine .inr (.inr (.inr ⟨y, m, b, j, v, g, keep _ h rfl, e, k, Allowed.move (.inl rfl) (within_sub fun n hn => ?_) (Allowed.drop s.1 l)⟩))
+      obtain ⟨hn, x⟩ := List.mem_filter.1 hn
+      rcases List.mem_append.1 hn with hn | hn
+      · exact List.mem_append_left _ (List.mem_filter.2 ⟨hn, x⟩)
+      · exact List.mem_append_right _ hn
 
 /-- What a failure of the types `fs` is, seen from the call `c`. The types are what they stand for there. -/
 def Fail (P : Prog) (c : Ctx) (fs : List Ty) (run : Tr) (v : Val) : Prop :=
@@ -1344,17 +1590,21 @@ theorem Faithful.more {P} {H H' : List Ty} (hk : Grows H H') : ∀ {t}, Faithful
 /-- How the names in the clauses `ms` of the call `c'` are filled in, seen from the call `c` that may do `ns`. -/
 structure Fills (P : Prog) (H : List Ty) (c' : Ctx) (ms : List Need) (c : Ctx) (ns : List Need) : Prop where
   atom : ∀ a, .atom a ∈ ms → .atom a ∈ ns
-  par : ∀ p b, .par p b ∈ ms → ∃ k t u r fs xs, Has P H c (c'.arg p) (.fn k t u r fs xs) ∧ within xs ns = true
+  lim : ∀ p b l, .lim p b l ∉ ms
+  par : ∀ p b, .par p b ∈ ms → ∃ k t u r fs xs, Has P H c (c'.arg p) (.fn k t u r fs xs) ∧ within (charge real b xs) ns = true
   meth : ∀ s m b, .meth s m b ∈ ms → ∀ i v g, Means P c' s m i v g →
     within (byItself P b g) ns = true ∨ ∃ s' b', .meth s' m b' ∈ ns ∧ Means P c s' m i v g ∧ ∀ n ∈ byItself P b g, n ∈ byItself P b' g
 
 theorem Fills.and {P H c' ms c ns} (h : Fills P H c' ms c ns) {xs ys : List Need} (hx : ∀ n ∈ xs, n.isAtom = true) (hy : ∀ n ∈ xs, n ∈ ns ++ ys) :
     Fills P H c' (ms ++ xs) c (ns ++ ys) := by
   have wl : ∀ zs, within zs ns = true → within zs (ns ++ ys) = true := fun zs h => within_trans h (within_sub fun n hn => List.mem_append_left _ hn)
-  refine ⟨fun a ha => ?_, fun p b hp => ?_, fun s m b hp i v g k => ?_⟩
+  refine ⟨fun a ha => ?_, fun p b l hp => ?_, fun p b hp => ?_, fun s m b hp i v g k => ?_⟩
   · rcases List.mem_append.1 ha with ha | ha
     · exact List.mem_append_left _ (h.atom a ha)
     · exact hy _ ha
+  · rcases List.mem_append.1 hp with hp | hp
+    · exact h.lim p b l hp
+    · exact absurd (hx _ hp) (by simp [Need.isAtom])
   · rcases List.mem_append.1 hp with hp | hp
     · obtain ⟨k, t, u, r, fs, zs, a, b⟩ := h.par p b hp
       exact ⟨k, t, u, r, fs, zs, a, wl _ b⟩
@@ -1371,22 +1621,38 @@ theorem Allowed.through {P H c' c} : ∀ {t ms ns}, Fills P H c' ms c ns → Fai
   | .act a t, _, _, f, k, h => ⟨f.atom a h.1, Allowed.through f (t := t) k h.2⟩
   | .call w o i t, ms, ns, f, k, h => by
     refine ⟨?_, Allowed.through f k.2.1 h.2⟩
-    rcases h.1 with h | ⟨p, b, x, rfl, _⟩ | ⟨s, m, b, j, v, g, x, rfl, mn, l⟩
+    rcases h.1 with h | ⟨p, b, x, rfl, cond⟩ | ⟨p, b, l, x, _⟩ | ⟨s, m, b, j, v, g, x, rfl, mn, l⟩
     · exact .inl (Allowed.through f k.1 h)
     · obtain ⟨kk, t, u, r, fs, xs, a, e⟩ := f.par p b x
-      exact ((k.2.2.2 _ _ _ _ _ _ _ a).1.move (.inl rfl) e).1
+      have all := (k.2.2.2 _ _ _ _ _ _ _ a).1
+      cases b with
+      | true =>
+        have : charge real true xs = xs := by simp [charge]
+        exact (all.move (.inl rfl) (this ▸ e)).1
+      | false =>
+        have e : within (xs.filter (· != .atom pause)) ns = true := by simpa [charge, real] using e
+        rcases cond with cond | cond | ⟨cond, _⟩
+        · cases cond
+        · have s : (Tr.call (.val (c'.arg p)) o i .nil).still := ⟨cond, trivial⟩
+          exact ((all.drop s).move (.inl rfl) e).1
+        · have y := f.atom _ cond
+          refine (all.move (.inl rfl) (within_iff.2 fun n hn => ?_)).1
+          by_cases q : n = .atom pause
+          · exact .inl ⟨n, q ▸ y, Need.covers_refl _⟩
+          · exact within_iff.1 e n (List.mem_filter.2 ⟨hn, by simpa using q⟩)
+    · exact absurd x (f.lim p b l)
     · rcases f.meth s m b x j v g mn with a | ⟨s', b', a, mn', hb⟩
       · refine .inl (Allowed.through ?_ k.1 l)
         have := f.and (xs := byItself P b g) (ys := byItself P b g) byItself_atoms (fun n hn => List.mem_append_right _ hn)
-        refine ⟨fun x hx => ?_, fun p b hp => ?_, fun s m b hp i v g k => ?_⟩
+        refine ⟨fun x hx => ?_, fun p b l hp => ?_, fun p b hp => ?_, fun s m b hp i v g k => ?_⟩
         · rcases List.mem_append.1 hx with hx | hx
           · exact f.atom x hx
-          · obtain ⟨m, hm, e⟩ := within_iff.1 a _ hx
-            exact Need.atom_of e ▸ hm
+          · exact within_atom a hx
+        · exact f.lim p b l ((List.mem_append.1 hp).resolve_right fun x => absurd (byItself_atoms _ x) (by simp [Need.isAtom]))
         · exact f.par p b ((List.mem_append.1 hp).resolve_right fun x => absurd (byItself_atoms _ x) (by simp [Need.isAtom]))
         · exact f.meth s m b ((List.mem_append.1 hp).resolve_right fun x => absurd (byItself_atoms _ x) (by simp [Need.isAtom])) i v g k
-      · exact .inr (.inr ⟨s', m, b', j, v, g, a, rfl, mn', Allowed.through
-          (f.and byItself_atoms fun n hn => List.mem_append_right _ (hb n hn)) k.1 l⟩)
+      · exact .inr (.inr (.inr ⟨s', m, b', j, v, g, a, rfl, mn', Allowed.through
+          (f.and byItself_atoms fun n hn => List.mem_append_right _ (hb n hn)) k.1 l⟩))
 
 /-- The same for failures: what a parameter failed with is of a type that it may fail with. -/
 theorem Faithful.failed {P H c u k p q r fs ns v} (hv : Has P H c u (.fn k p q r fs ns)) : ∀ {t}, Faithful P H t → t.failed (· = .val u) v →
@@ -1424,6 +1690,7 @@ structure FnOk (P : Prog) (F : Fn) : Prop where
   p : F.p.fine = true
   q : F.q.fine = true
   ret : F.ret.stored = true
+  lim : ∀ p w l, .lim p w l ∉ F.needs
   par : ∀ p w, .par p w ∈ F.needs → p < 2 ∧ (F.par p).isFn = true
   meth : ∀ s m w, .meth s m w ∈ F.needs → (P.having (F.bound s) m).length = 1
   fails : ∀ t ∈ F.fails, (∃ p, t = .lk p ∧ p < 2 ∧ (F.par p).isFn = true) ∨ (∃ s m, t = .lm s m ∧ (P.having (F.bound s) m).length = 1) ∨ t.stored = true
@@ -1435,7 +1702,7 @@ theorem ok_fn {P : Prog} (hP : P.ok real = true) {f : Nat} {F} (h : P.fns[f]? = 
   have h := hP.1.1 F (List.mem_of_getElem? h)
   simp only [Fn.ok, Bool.and_eq_true, List.all_eq_true] at h
   obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ := h
-  refine ⟨h1, h2, h3, fun p w hp => ?_, fun s m w hp => ?_, fun t ht => ?_, ?_⟩
+  refine ⟨h1, h2, h3, fun p w l hp => by simpa using h4 _ hp, fun p w hp => ?_, fun s m w hp => ?_, fun t ht => ?_, ?_⟩
   · simpa using h4 _ hp
   · simpa [real] using h4 _ hp
   · have := h5 t ht
@@ -1504,8 +1771,7 @@ theorem own_within {a b : List Need} (h : within a b = true) : ∀ n ∈ ownNs a
   intro n hn
   obtain ⟨hn, ha⟩ := mem_own.1 hn
   obtain ⟨x, rfl⟩ := Need.isAtom_iff.1 ha
-  obtain ⟨m, hm, e⟩ := within_iff.1 h _ hn
-  exact mem_own.2 ⟨Need.atom_of e ▸ hm, rfl⟩
+  exact mem_own.2 ⟨within_atom h hn, rfl⟩
 theorem ownFs_fewer {a b : List Ty} (h : fewer a b = true) : ∀ t ∈ ownFs a, t ∈ ownFs b := by
   intro t ht
   simp only [ownFs, List.mem_filter] at *
@@ -1558,46 +1824,69 @@ theorem typesOk_meets {P} {C F : Fn} {ts : List Ty} {s : Nat} {t i} (h : typesOk
 
 /-- A value of a function type under another one, with another way to say what it does. -/
 theorem Has.relink {P H c c' v k p q r fs ns fs' ns'} (h : Has P H c v (.fn k p q r fs ns))
-    (l : ∀ c0 ns0 fs0, Link c0 ns0 fs0 c ns fs.errs v → Link c0 ns0 fs0 c' ns' fs'.errs v) : Has P H c' v (.fn k p q r fs' ns') := by
+    (l : ∀ c0 ns0 fs0, Link P c0 ns0 fs0 c ns fs.errs v → Link P c0 ns0 fs0 c' ns' fs'.errs v) : Has P H c' v (.fn k p q r fs' ns') := by
   cases h with
   | name a b x => exact .name a b (l _ _ _ x)
   | clos fr i a b s x r o e1 e2 e3 lk => exact .clos fr i a b s x r o e1 e2 e3 (l _ _ _ lk)
 
 /-- What is given is a function, seen from the one that gets it. -/
-theorem Has.inside {P H c c' v} {a : Param} {p : Nat} {k t u r fs ns fs1 ns1 d w l} (hf : a.fine = true) (e : a.ty = .fn k t u r fs ns)
+theorem Has.inside {P H c c' v} {F : Fn} {a : Param} {p : Nat} {k t u r fs ns fs1 ns1 d w l} (hf : a.fine = true) (e : a.ty = .fn k t u r fs ns)
     (hd : ∀ x ∈ d, Ty.known x = true) (h : Has P H c v (.fn k (t.sub d) (u.sub d) (r.sub d) fs1 ns1))
     (ho : a.open_ = true → w = true ∨ ∀ n ∈ ns1, n.waits = false) (hn : a.open_ = false → ns1 = ns)
+    (hm : a.open_ = false → (F.needs.contains (.par p false) || F.needs.contains (.par p true)) = true → P.limit c' p = some (atoms ns))
     (hl : l = false → fs1.errs = (fs.sub d).errs) (hv : c'.arg p = v) :
-    Has P H c' v (Ty.sub d (.fn k t u r (if l then .or fs (.lk p) else fs) (if a.open_ then [.par p w] else ns))) := by
+    Has P H c' v (Ty.sub d (.fn k t u r (if l then .or fs (.lk p) else fs) (if a.open_ then [.par p w] else limited F p ns))) := by
   simp only [Param.fine, Bool.and_eq_true, e, Ty.known, List.all_eq_true] at hf
   obtain ⟨⟨⟨⟨_, kf⟩, kn⟩, _⟩, _⟩ := hf
   refine (Has.relink h (c' := c') fun c0 ns0 fs0 lk => ⟨?_, ?_⟩)
   · cases o : a.open_ with
-    | false => exact ((Link.move (c' := c') (fs := []) (fs0 := []) ⟨lk.1, .inl ⟨.inr (by simp),
-        by simp⟩⟩ (hn o ▸ kn) (by simp)).1 |> fun x => by simpa [hn o] using x)
+    | false =>
+      have y := ((Link.move (P := P) (c' := c') (fs := []) (fs0 := []) ⟨lk.1, .inl ⟨.inr (by simp), by simp⟩⟩ (hn o ▸ kn) (by simp)).1)
+      simp only [Bool.false_eq_true, ite_false, limited]
+      split
+      · rename_i named
+        have x : within ns0 ns = true := by
+          rcases lk.1 with ⟨_, b⟩ | ⟨_, _, a', _⟩ | ⟨_, _, _, ⟨m, m', e'⟩, _⟩
+          · exact hn o ▸ b
+          · exact absurd (kn _ (hn o ▸ a')) (by simp [Need.isAtom])
+          · have := kn _ (hn o ▸ m')
+            cases m <;> simp_all [Need.covers, Need.isAtom]
+        refine .inr (.inr ⟨p, _, atoms ns, ⟨_, List.mem_append_right _ (List.mem_singleton.2 rfl), Need.covers_refl _⟩, hv, hm o named, fun z => .inr (.inr ?_),
+          by rw [atoms_eq kn]; exact x⟩)
+        rw [ite_eq_left (List.contains_iff_mem.2 z)]
+        exact List.mem_append_left _ (List.mem_singleton.2 rfl)
+      · simpa [hn o] using y
     | true =>
-      refine .inr ⟨p, w, by simp, hv, (ho o).imp id fun q n hn => ?_⟩
-      rcases lk.1 with ⟨_, b⟩ | ⟨p', w', a, _, b⟩
-      · obtain ⟨m, hm, e⟩ := within_iff.1 b n hn
-        have := mt (Need.covers_waits e); simp [q m hm] at this; exact this
+      refine .inr (.inl ⟨p, w, by simp, hv, (ho o).imp id fun q => ?_⟩)
+      rcases lk.1 with ⟨_, b⟩ | ⟨p', w', a, _, b⟩ | ⟨p', w', l', ⟨m, hm, e⟩, _, _, b, x⟩
+      · exact within_still b q
       · rcases b with rfl | b
-        · simpa [Need.waits] using q _ a
-        · exact b n hn
+        · exact absurd (q _ a) (by simp [Need.waits])
+        · exact b
+      · by_cases z : pause ∈ l'
+        · rcases b z with rfl | b | b
+          · have y : m.waits = true := by cases m <;> simp_all [Need.covers, Need.waits] <;> grind
+            simp [q m hm] at y
+          · exact b
+          · exact absurd (q _ b) (by simp [Need.waits])
+        · exact within_still x (atoms_still z)
   · cases l with
     | true => exact .inr ⟨p, by simp [Ty.sub, Ty.errs], hv⟩
     | false =>
-      have := (Link.move (c' := c') (ns := []) (ns0 := []) ⟨.inl ⟨.inr (by simp), by simp [within]⟩, lk.2⟩ (by simp)
+      have := (Link.move (P := P) (c' := c') (ns := []) (ns0 := []) ⟨.inl ⟨.inr (.atoms (by simp)), by simp [within]⟩, lk.2⟩ (by simp)
         (by rw [hl rfl]; exact Ty.errs_known (Ty.sub_known hd kf))).2
       simpa [hl rfl] using this
 
 /-- An argument that may be handed over, seen from the function that gets it. -/
-theorem takes_inside {P H C c c' v} {a : Param} {p : Nat} {t : Ty} {ts gf : List Ty} {fails : List Ty} {needs gn : List Need} (hf : a.fine = true)
+theorem takes_inside {P H C c c' v} {G : Fn} {a : Param} {p : Nat} {t : Ty} {ts gf : List Ty} {fails : List Ty} {needs : List Need} (hf : a.fine = true)
+    (hG : P.fns[c'.f]? = some G) (ha : G.par p = a)
     (hn : (∃ w, Need.par p w ∈ needs) → a.isFn = true) (hk : Ty.lk p ∈ fails → a.isFn = true)
     (hs : ∀ x ∈ ts, x.stored = true) (fr : Frame P c C) (hd : c'.d = ts.map (·.sub c.d)) (he : c'.arg p = v)
-    (gw : .par p true ∈ needs → Need.par p true ∈ gn) (gl : .lk p ∈ fails → Ty.lk p ∈ gf)
+    (gw : .par p true ∈ needs → Need.par p true ∈ G.needs) (gl : .lk p ∈ fails → Ty.lk p ∈ gf)
     (hp : passes real a p fails needs ts t = true) (h : Has P H c v (t.sub c.d)) :
     Has P H c' v (Ty.sub c'.d (match a.ty with
-      | .fn k t u r fs ns => .fn k t u r (if gf.contains (.lk p) then .or fs (.lk p) else fs) (if a.open_ then [.par p (gn.contains (.par p true))] else ns)
+      | .fn k t u r fs ns => .fn k t u r (if gf.contains (.lk p) then .or fs (.lk p) else fs)
+          (if a.open_ then [.par p (G.needs.contains (.par p true))] else limited G p ns)
       | t => t)) := by
   have h := h.le (Ty.le_sub c.d _ _ (show t.le true (a.takes real p fails needs ts t) = true from hp))
   have hd' : ∀ x ∈ c'.d, Ty.known x = true := by
@@ -1627,7 +1916,9 @@ theorem takes_inside {P H C c c' v} {a : Param} {p : Nat} {t : Ty} {ts gf : List
     rw [e1] at h
     simp only [Ty.sub, Ty.sub_comp, ← hd] at h
     simp only [e]
-    refine Has.inside hf e hd' h (fun o => (h1 o).imp_left fun x => ?_) h2 (fun hl => ?_) he
+    have lim : a.open_ = false → P.limit c' p = some (atoms ns) := fun o => by
+      simp only [Prog.limit, hG, Option.bind_some, Fn.limit, ha, o, e, Bool.false_eq_true, ite_false]
+    refine Has.inside (F := G) hf e hd' h (fun o => (h1 o).imp_left fun x => ?_) h2 (fun o _ => lim o) (fun hl => ?_) he
     · simp only [List.contains_eq_mem, decide_eq_true_eq] at *; exact gw x
     · rw [h3 (by simp only [List.contains_eq_mem, decide_eq_false_iff_not] at *; exact fun x => hl (gl x)), Ty.sub_comp, ← hd]
   · have nf : a.isFn = false := by
@@ -1644,8 +1935,8 @@ theorem takes_inside {P H C c c' v} {a : Param} {p : Nat} {t : Ty} {ts gf : List
       simp only [Param.takes, x1, x2]; split <;> simp_all
     rw [e1, Ty.sub_comp, ← hd] at h
     have : (match a.ty with
-      | .fn k t u r fs ns => Ty.fn k t u r (if gf.contains (.lk p) then .or fs (.lk p) else fs) (if a.open_ then [.par p (gn.contains (.par p true))] else
-          ns)
+      | .fn k t u r fs ns => Ty.fn k t u r (if gf.contains (.lk p) then .or fs (.lk p) else fs)
+          (if a.open_ then [.par p (G.needs.contains (.par p true))] else limited G p ns)
       | t => t) = a.ty := by split; · rename_i e; exact absurd ⟨_, _, _, _, _, _, e⟩ hfn
                              · rfl
     rw [this]
@@ -1797,12 +2088,30 @@ theorem Fn.plain_iff {F : Fn} (h : F.plain = true) : F.bounds = [] ∧ F.p.lent 
   simpa [Fn.plain, and_assoc] using h
 
 /-- What a function value did by its own body, seen under a type that it has. -/
-theorem Link.uses {P c0 ns0 fs0 c ns fs u o i} (lk : Link c0 ns0 fs0 c ns fs u) (ha : Allowed P c0 ns0 i) (hf : ∀ v, o = .err v → Fail P c0 fs0 i v) :
+theorem Link.uses {P c0 ns0 fs0 c ns fs u o i} (lk : Link P c0 ns0 fs0 c ns fs u) (ha : Allowed P c0 ns0 i) (hf : ∀ v, o = .err v → Fail P c0 fs0 i v) :
     Allowed P c ns (.call (.val u) o i .nil) ∧ ∀ v, o = .err v → Fail P c fs (.call (.val u) o i .nil) v := by
   refine ⟨⟨?_, trivial⟩, fun v hv => ?_⟩
-  · rcases lk.1 with ⟨a, b⟩ | ⟨p, w, a, b, d⟩
+  · rcases lk.1 with ⟨a, b⟩ | ⟨p, w, a, b, d⟩ | ⟨p, w, l, ⟨m, hm, e⟩, b, hl, d, x⟩
     · exact .inl (ha.move a b)
-    · exact .inr (.inl ⟨p, w, a, by rw [b], d.imp_right fun x => ha.still x⟩)
+    · exact .inr (.inl ⟨p, w, a, by rw [b], d.imp_right fun x => .inl (ha.still x)⟩)
+    · have inner : Allowed P c (l.map .atom) i := ha.move (.inr (Free.of_within x (by simp [Need.isAtom]))) x
+      have cond : w = true ∨ i.still ∨ .atom pause ∈ ns := by
+        by_cases z : pause ∈ l
+        · exact (d z).imp_right (·.imp_left fun y => ha.still y)
+        · exact .inr (.inl (inner.still (atoms_still z)))
+      cases m <;> simp [Need.covers] at e
+      · rename_i q w'
+        obtain ⟨rfl, e⟩ := e
+        refine .inr (.inl ⟨q, w', hm, by rw [b], ?_⟩)
+        rcases cond with c1 | c1 | c1
+        · exact .inl (by simpa [c1] using e)
+        · exact .inr (.inl c1)
+        · by_cases z : pause ∈ l
+          · exact .inr (.inr ⟨c1, l, hl, z⟩)
+          · exact .inr (.inl (inner.still (atoms_still z)))
+      · rename_i q w' k
+        obtain ⟨⟨rfl, e⟩, rfl⟩ := e
+        exact .inr (.inr (.inl ⟨q, w', k, hm, by rw [b], hl, cond.imp_left (fun c1 => by simpa [c1] using e), inner⟩))
   · rcases lk.2 with ⟨a, b⟩ | ⟨p, a, b⟩
     · rcases a with rfl | a
       · exact (hf v hv).mono b fun _ h => .inr (.inl h)
@@ -1827,8 +2136,11 @@ theorem plain_inside {P H c c' v} {F : Fn} {p : Nat} (hF : F.plain = true) (hf :
     rw [e] at h hc
     simp only [Ty.closed, Bool.and_eq_true] at hc
     have y : ∀ {t : Ty}, t.closed = true → t.sub [] = t := Ty.sub_closed
-    refine Has.inside (fs1 := fs) (ns1 := ns) (d := []) hf e (by simp) (by rw [y hc.1.1.1, y hc.1.1.2, y hc.1.2]; exact h) (fun o => .inr ?_) (fun _ => rfl)
-      (fun _ => by rw [y hc.2]) hv
+    have un : (F.needs.contains (.par p false) || F.needs.contains (.par p true)) = false := by
+      simp only [Bool.or_eq_false_iff, List.contains_eq_mem, decide_eq_false_iff_not]
+      exact ⟨fun x => by simpa [Need.isAtom] using n _ x, fun x => by simpa [Need.isAtom] using n _ x⟩
+    refine Has.inside (fs1 := fs) (ns1 := ns) (d := []) (F := F) hf e (by simp) (by rw [y hc.1.1.1, y hc.1.1.2, y hc.1.2]; exact h) (fun o => .inr ?_)
+      (fun _ => rfl) (fun _ x => by rw [un] at x; cases x) (fun _ => by rw [y hc.2]) hv
     simp only [Param.fine, Bool.and_eq_true, e, o, Bool.not_true, Bool.false_or] at hf
     have := hf.2; split at this <;> simp_all
   · rw [Ty.sub_closed hc]
@@ -1854,7 +2166,7 @@ theorem Has.known {P : Prog} (hP : P.ok real = true) {H c u k p q r fs ns} (h : 
 theorem seen {P : Prog} (hP : P.ok real = true) {n} (ih : Sound P n) {c H h u v w k p q r fs ns} (hh : Heap P H h) (hu : Has P H c u (.fn k p q r fs ns))
     (hv : Has P H c v p) (hw : Has P H c w q) :
     ∃ H' h' i o c0 ns0 fs0, apply P (eval P n) u v w h = ⟨.call (.val u) o i .nil, o, h'⟩ ∧ Grows H H' ∧ Heap P H' h' ∧ Faithful P H' i
-      ∧ Allowed P c0 ns0 i ∧ Left P r (Fail P c0 fs0 i) o ∧ Link c0 ns0 fs0 c ns fs.errs u := by
+      ∧ Allowed P c0 ns0 i ∧ Left P r (Fail P c0 fs0 i) o ∧ Link P c0 ns0 fs0 c ns fs.errs u := by
   have kn := hu.known hP
   cases hu with
   | @name _ g G k fs ns a b lk =>
@@ -1867,7 +2179,7 @@ theorem seen {P : Prog} (hP : P.ok real = true) {n} (ih : Sound P n) {c H h u v 
     refine ⟨H', h', _, o, ⟨g, [], v, w⟩, G.needs, close [] G.fails, ?_, x1, x2, x3, ⟨.inl x4, trivial⟩,
         x5.imp fun _ _ y => y.mono (fun _ h => h) fun _ h => .inr (.inl h), ?_⟩
     · simp only [apply, e, Res.in, x5.leave]
-    · refine ⟨lk.1.imp_left fun y => ⟨.inr pn, y.2⟩, lk.2.imp_left fun y => ⟨.inr fun t ht => ?_, y.2⟩⟩
+    · refine ⟨lk.1.imp_left fun y => ⟨.inr (.atoms pn), y.2⟩, lk.2.imp_left fun y => ⟨.inr fun t ht => ?_, y.2⟩⟩
       simp only [close, List.mem_flatMap] at ht
       obtain ⟨x, hx, ht⟩ := ht
       exact Ty.stored_known (Ty.errs_stored (Ty.sub_stored (by simp) (pf x hx)) _ ht)
@@ -1982,7 +2294,7 @@ theorem call_fills {P : Prog} (hP : P.ok real = true) {H c C c'} {G : Fn} {ts} {
     (·.sub c.d))
     (ht : typesOk real P C ts G.bounds = true) (ha : G.p.lent = false → passes real G.p 0 G.fails G.needs ts ta = true ∧ Has P H c c'.a (ta.sub c.d))
     (hb : G.q.lent = false → passes real G.q 1 G.fails G.needs ts tb = true ∧ Has P H c c'.b (tb.sub c.d)) :
-    Fills P H c' G.needs c (needsOf P C G ts ta tb) ∧ FillsF P H c' (close c'.d G.fails) c (close c.d (failsOf P C G ts ta tb)) := by
+    Fills P H c' G.needs c (needsOf real P C G ts ta tb) ∧ FillsF P H c' (close c'.d G.fails) c (close c.d (failsOf P C G ts ta tb)) := by
   have ok := ok_fn hP fr'.fn
   have arg : ∀ p < 2, (G.par p).isFn = true → ∃ k x u r fs, Has P H c (c'.arg p) (.fn k x u r fs (if p = 0 then ta else tb).does.1)
       ∧ fs.errs = close c.d (if p = 0 then ta else tb).does.2 := by
@@ -1991,9 +2303,13 @@ theorem call_fills {P : Prog} (hP : P.ok real = true) {H c C c'} {G : Fn} {ts} {
     match p, hp with
     | 0, _ => obtain ⟨x, y⟩ := ha hl; exact arg_does hf x y
     | 1, _ => obtain ⟨x, y⟩ := hb hl; exact arg_does hf x y
-  have mem : ∀ n ∈ G.needs, ∀ m ∈ ((match n with | .atom x => [.atom x] | .par p _ => (if p = 0 then ta else tb).does.1 | .meth s m _ => (behind P C
-      (G.bound s) ((Ty.tv s).sub ts) m).1) : List Need), m ∈ needsOf P C G ts ta tb :=
-    fun n hn m hm => List.mem_flatMap.2 ⟨n, hn, by cases n <;> exact hm⟩
+  have mem : ∀ n ∈ G.needs, ∀ m ∈ needsOf real P C { G with needs := [n] } ts ta tb, m ∈ needsOf real P C G ts ta tb := fun n hn m hm => by
+    simp only [needsOf, List.flatMap_cons, List.flatMap_nil, List.append_nil] at hm
+    exact List.mem_flatMap.2 ⟨n, hn, hm⟩
+  have memP : ∀ p w, .par p w ∈ G.needs → ∀ m ∈ charge real w (if p = 0 then ta else tb).does.1, m ∈ needsOf real P C G ts ta tb :=
+    fun p w hp m hm => mem _ hp m (by simpa [needsOf] using hm)
+  have memM : ∀ s n w, .meth s n w ∈ G.needs → ∀ m ∈ (behind P C (G.bound s) ((Ty.tv s).sub ts) n).1, m ∈ needsOf real P C G ts ta tb :=
+    fun s n w hp m hm => mem _ hp m (by simpa [needsOf, Fn.bound] using hm)
   have back : ∀ x ∈ close c'.d G.fails, (∃ p, x = .lk p ∧ .lk p ∈ G.fails ∧ p < 2 ∧ (G.par p).isFn = true)
       ∨ (∃ s m, x = .lm s m ∧ .lm s m ∈ G.fails ∧ (P.having (G.bound s) m).length = 1) ∨ (x.stored = true ∧ ∃ t ∈ G.fails, t.stored = true
           ∧ x ∈ (t.sub c'.d).errs) := by
@@ -2010,14 +2326,14 @@ theorem call_fills {P : Prog} (hP : P.ok real = true) {H c C c'} {G : Fn} {ts} {
       | t => (t.sub ts).errs) : List Ty),
       ∀ x ∈ (y.sub c.d).errs, x ∈ close c.d (failsOf P C G ts ta tb) :=
     fun t ht y hy x hx => List.mem_flatMap.2 ⟨y, List.mem_flatMap.2 ⟨t, ht, by cases t <;> exact hy⟩, hx⟩
-  refine ⟨⟨fun a ha => mem _ ha _ (by simp), fun p b hp => ?_, fun s m b hp i v g mn => ?_⟩, ⟨fun x hx hs => ?_, fun p hp => ?_,
+  refine ⟨⟨fun a ha => mem _ ha _ (by simp [needsOf]), ok.lim, fun p b hp => ?_, fun s m b hp i v g mn => ?_⟩, ⟨fun x hx hs => ?_, fun p hp => ?_,
       fun s m hp i v g mn K hK => ?_⟩⟩
   · obtain ⟨x, y⟩ := ok.par p b hp
     obtain ⟨k, x, u, r, fs, hv, _⟩ := arg p x y
-    exact ⟨k, x, u, r, fs, _, hv, within_sub fun n hn => mem _ hp n hn⟩
+    exact ⟨k, x, u, r, fs, _, hv, within_sub fun n hn => memP p b hp n hn⟩
   · obtain ⟨K, hK, ⟨x, _⟩ | ⟨s', w, x, y, z⟩⟩ := behind_ok hP fr fr' hd ht (ok.meth s m b hp) mn
-    · exact .inl (within_sub fun n hn => mem _ hp n (x n ((byItself_eq hK b n).1 hn).1))
-    · refine .inr ⟨s', w, mem _ hp _ (by simp [x]), y, fun n hn => ?_⟩
+    · exact .inl (within_sub fun n hn => memM s m b hp n (x n ((byItself_eq hK b n).1 hn).1))
+    · refine .inr ⟨s', w, memM s m b hp _ (by simp [x]), y, fun n hn => ?_⟩
       have := ((byItself_eq hK b n).1 hn).1
       refine (byItself_eq hK w n).2 ⟨this, ?_⟩
       cases e : n.waits
@@ -2124,7 +2440,8 @@ theorem meth_ok {P : Prog} (hP : P.ok real = true) {n} (ih : Sound P n) {H c C i
     (hl : ts.length = I.tvs) (hs : ∀ t ∈ ts, t.stored = true) (hp : passes real I.q 1 I.fails I.needs ts tb = true) :
     Fine P c H (I.ret.sub ts) {
         fs := fs ++ (if I.fails.contains (.lk 1) then tb.does.2 else [])
-        ns := ns ++ (if (I.needs.any fun n => n.covers (.par 1 false)) && real.handedM then tb.does.1 else []) }
+        ns := ns ++ (if (I.needs.any fun n => n.covers (.par 1 false)) && real.handedM
+          then charge real (I.needs.any fun n => n.covers (.par 1 true)) tb.does.1 else []) }
       (match P.find i v with
       | some g => (enter P (eval P n) ⟨g, ts.map (·.sub c.d), v.self i, w⟩ (.val (v.self i)) (.val w) h).in (.meth i v g)
       | none => ⟨.nil, .stuck, h⟩) := by
@@ -2151,26 +2468,34 @@ theorem meth_ok {P : Prog} (hP : P.ok real = true) {n} (ih : Sound P n) {H c C i
   have s1 : Fits P H ⟨g, ts.map (·.sub c.d), .data m, w⟩ (K.inside 1) (.val w) := by
     have e : K.par 1 = I.q := io.q
     simp only [Fn.inside, e, il]
-    exact ⟨w, rfl, takes_inside iq ifn ilk hs fr rfl rfl io.waits io.raises hp hw⟩
+    exact ⟨w, rfl, takes_inside iq io.fn e ifn ilk hs fr rfl rfl io.waits io.raises hp hw⟩
   obtain ⟨H', h', j, o, e, x1, x2, x3, x4, x5⟩ := enter_ok hP ih fr' hh s0 s1
   simp only [e, Res.in, x5.leave]
-  have fills : ∀ U : List Need, (∀ n ∈ ownNs K.needs, n ∈ U) → (∀ n ∈ (if (I.needs.any fun n => n.covers (.par 1 false)) && real.handedM then tb.does.1
-      else []), n ∈ U) →
+  have fills : ∀ U : List Need, (∀ n ∈ ownNs K.needs, n ∈ U) → (∀ n ∈ (if (I.needs.any fun n => n.covers (.par 1 false)) && real.handedM
+      then charge real (I.needs.any fun n => n.covers (.par 1 true)) tb.does.1 else []), n ∈ U) →
       Fills P H' ⟨g, ts.map (·.sub c.d), .data m, w⟩ K.needs c U := by
     intro U u1 u2
-    refine ⟨fun a ha => u1 _ (mem_own.2 ⟨ha, rfl⟩), fun p b hb => ?_, fun s m b hb => ?_⟩
-    · obtain ⟨y, hy, k⟩ := within_iff.1 io.needs _ hb
-      obtain ⟨b', rfl, _⟩ := Need.par_of k
+    refine ⟨fun a ha => u1 _ (mem_own.2 ⟨ha, rfl⟩), (ok_fn hP io.fn).lim, fun p b hb => ?_, fun s m b hb => ?_⟩
+    · obtain ⟨b', hy, hw'⟩ := within_par io.needs hb
       rcases inn _ hy with x | ⟨⟨_, x⟩, q⟩
       · simp [Need.isAtom] at x
       · cases x
         obtain ⟨k, x, u, r, fs, z, _⟩ := arg_does q hp hw
         refine ⟨k, x, u, r, fs, _, z.more x1, within_sub fun n hn => u2 n ?_⟩
         rw [ite_eq_left]
-        · exact hn
+        · obtain ⟨hn, f⟩ := List.mem_filter.1 hn
+          refine List.mem_filter.2 ⟨hn, ?_⟩
+          cases b with
+          | false =>
+            cases h : (I.needs.any fun n => n.covers (.par 1 true))
+            · exact f
+            · rfl
+          | true =>
+            have : (I.needs.any fun n => n.covers (.par 1 true)) = true :=
+              List.any_eq_true.2 ⟨_, hy, by simp [Need.covers, hw' rfl]⟩
+            simp [this]
         · simp only [real, Bool.and_true, List.any_eq_true]; exact ⟨_, hy, by simp [Need.covers]⟩
-    · obtain ⟨y, hy, k⟩ := within_iff.1 io.needs _ hb
-      obtain ⟨b', rfl, _⟩ := Need.meth_of k
+    · obtain ⟨b', hy, _⟩ := within_meth io.needs hb
       rcases inn _ hy with x | ⟨⟨_, x⟩, _⟩
       · simp [Need.isAtom] at x
       · cases x
@@ -2179,7 +2504,7 @@ theorem meth_ok {P : Prog} (hP : P.ok real = true) {n} (ih : Sound P n) {H c C i
   · have inner := Allowed.move (c' := ⟨g, ts.map (·.sub c.d), .data m, w⟩) (.inl rfl) (within_refl _) x4
     rcases hn with rfl | ⟨s, b, rfl, mn, hb⟩
     · exact .inl ⟨.inl (Allowed.through (fills _ (fun n hn => List.mem_append_left _ (xn n hn)) fun n hn => List.mem_append_right _ hn) x3.1 x4), trivial⟩
-    · refine .inr (.inr ⟨s, I.name, b, i, v, g, by simp, rfl, mn, ⟨.inl (Allowed.through (fills _ (fun n hn => ?_) fun n hn => ?_) x3.1 x4), trivial⟩⟩)
+    · refine .inr (.inr (.inr ⟨s, I.name, b, i, v, g, by simp, rfl, mn, ⟨.inl (Allowed.through (fills _ (fun n hn => ?_) fun n hn => ?_) x3.1 x4), trivial⟩⟩))
       · refine List.mem_append_right _ ((byItself_eq io.fn b n).2 ⟨hn, ?_⟩)
         cases e : n.waits
         · exact .inr rfl
@@ -2360,7 +2685,7 @@ theorem given_ok {P : Prog} {n} (ih : Sound P n) {c F g env H h lent a t d T0} (
       · simp at hi
     · simp at hi
 
-theorem slot_ok {P : Prog} {H H' c c' C} {G : Fn} {p : Nat} {ts t t0 env a v} (ok : FnOk P G) (hp : p < 2) (fr : Frame P c C) (hd : c'.d = ts.map (·.sub
+theorem slot_ok {P : Prog} {H H' c c' C} {G : Fn} {p : Nat} {ts t t0 env a v} (ok : FnOk P G) (hG : P.fns[c'.f]? = some G) (hp : p < 2) (fr : Frame P c C) (hd : c'.d = ts.map (·.sub
     c.d))
     (hs : ∀ x ∈ ts, x.stored = true) (he : c'.arg p = v) (g : Grows H H') (hv : Has P H' c v (t0.sub c.d)) (h1 : (G.par p).lent = false → t0 = t)
     (h2 : (G.par p).lent = true → ((G.par p).ty.sub ts).stored = true ∧ ∃ x l, a = .var x ∧ env.get x = some (.loc l)
@@ -2378,12 +2703,15 @@ theorem slot_ok {P : Prog} {H H' c c' C} {G : Fn} {p : Nat} {ts t t0 env a v} (o
   | false =>
     have : place false env a = none := by cases a <;> rfl
     simp only [this, Option.getD_none, Fn.inside, l]
-    exact ⟨v, rfl, takes_inside hf x1 x2 hs fr hd he id id hps (h1 l ▸ hv)⟩
+    exact ⟨v, rfl, takes_inside hf hG rfl x1 x2 hs fr hd he id id hps (h1 l ▸ hv)⟩
   | true =>
     obtain ⟨st, x, l', rfl, a2, a3⟩ := h2 l
     have nf : (G.par p).isFn = false := by simp [Param.isFn, l]
     have x3 : G.fails.contains (.lk p) = false := by simp only [List.contains_eq_mem, decide_eq_false_iff_not]; intro x; simp [x2 x] at nf
     simp only [Param.fine, Bool.and_eq_true, l, Bool.not_true, Bool.false_or] at hf
+    have nn : (G.needs.contains (.par p false) || G.needs.contains (.par p true)) = false := by
+      simp only [Bool.or_eq_false_iff, List.contains_eq_mem, decide_eq_false_iff_not]
+      exact ⟨fun h => by simp [x1 ⟨_, h⟩] at nf, fun h => by simp [x1 ⟨_, h⟩] at nf⟩
     have : G.inside p = (true, (G.par p).ty) := by
       simp only [Fn.inside, l, x3]
       split
@@ -2394,7 +2722,7 @@ theorem slot_ok {P : Prog} {H H' c c' C} {G : Fn} {p : Nat} {ts t t0 env a v} (o
           cases k
           · simp [Ty.stored] at a
           · cases o : (G.par p).open_ <;> simp [o] at b ⊢
-        simp [this, e]
+        simp only [this, e, limited, nn, Bool.false_eq_true, ite_false]
       · rfl
     simp only [this, place, a2, ite_true, Option.getD_some]
     exact ⟨hf.1.2, l', rfl, g _ _ (by rw [hd, ← Ty.sub_comp]; exact a3)⟩
@@ -2434,7 +2762,8 @@ theorem sound {P : Prog} (hP : P.ok real = true) : ∀ n, Sound P n := by
       split at hi
       · simp only [Option.some.injEq, Prod.mk.injEq] at hi; obtain ⟨rfl, rfl⟩ := hi
         simp only [eval]
-        exact ((IH he hh e1).andThen (T' := .tag k t) (d' := {}) fun v H' h' _ hh hv => .done hh (.tag hv)).same (Ty.le_refl _) (by simp [Did.with])
+        exact ((IH he hh e1).andThen (T' := .tag k t.forget) (d' := {}) fun v H' h' _ hh hv =>
+          .done hh (.tag (hv.le (Ty.le_sub _ _ _ (Ty.le_forget t))))).same (Ty.le_refl _) (by simp [Did.with])
       · simp at hi
     · simp at hi
   | pair a b =>
@@ -2447,8 +2776,8 @@ theorem sound {P : Prog} (hP : P.ok real = true) : ∀ n, Sound P n := by
         simp only [Option.some.injEq, Prod.mk.injEq] at hi; obtain ⟨rfl, rfl⟩ := hi
         simp only [eval]
         refine (IH he hh e1).andThen fun v H1 h1 k1 hh1 hv => ?_
-        exact ((IH (he.more k1) hh1 e2).andThen (T' := .pair t u) (d' := {}) fun w H' h' k hh hw => .done hh (.pair (hv.more k) hw)).same (Ty.le_refl _)
-            (by simp [Did.with])
+        exact ((IH (he.more k1) hh1 e2).andThen (T' := .pair t.forget u.forget) (d' := {}) fun w H' h' k hh hw =>
+          .done hh (.pair ((hv.le (Ty.le_sub _ _ _ (Ty.le_forget t))).more k) (hw.le (Ty.le_sub _ _ _ (Ty.le_forget u))))).same (Ty.le_refl _) (by simp [Did.with])
       · simp at hi
     · simp at hi
   | fst e =>
@@ -2475,7 +2804,7 @@ theorem sound {P : Prog} (hP : P.ok real = true) : ∀ n, Sound P n := by
     · rename_i t d' e1
       simp only [Option.some.injEq, Prod.mk.injEq] at hi; obtain ⟨rfl, rfl⟩ := hi
       simp only [eval]
-      obtain ⟨H', a, b, e, f, g⟩ := (IH he hh e1).wider (Ty.le_refl t) (d' := d'.with { ns := [.atom 1] }) (by simp [Did.with]) (by simp [Did.with]; grind)
+      obtain ⟨H', a, b, e, f, g⟩ := (IH he hh e1).wider (Ty.le_forget t) (d' := d'.with { ns := [.atom 1] }) (by simp [Did.with]) (by simp [Did.with]; grind)
           (by simp [Did.with])
       refine ⟨H', a, b, e, f, ?_⟩
       unfold Ends at *
@@ -2511,7 +2840,7 @@ theorem sound {P : Prog} (hP : P.ok real = true) : ∀ n, Sound P n := by
           refine (IH he hh e1).andThen fun v H1 h1 k1 hh1 hv => ?_
           have st := Ty.sub_stored fr.st hle.2
           have hv := (hv.le (Ty.le_sub _ _ _ hle.1)).stays st
-          have := IH (((he.more k1).more (Grows.push H1 _)).put (x := (true, t.getD u)) (s := .loc h1.length) ⟨hle.2, _, rfl,
+          have := IH (((he.more k1).more (Grows.push H1 _)).put (x := (true, (t.getD u).forget)) (s := .loc h1.length) ⟨hle.2, _, rfl,
               by simp [← hh1.len]⟩) (hh1.push st hv) e2
           obtain ⟨H2, a, b⟩ := this
           exact ⟨H2, (Grows.push H1 _).trans a, b⟩
@@ -2569,7 +2898,7 @@ theorem sound {P : Prog} (hP : P.ok real = true) : ∀ n, Sound P n := by
           exact this _ c4
         refine .done hh ?_
         simp only [Ty.sub, Ty.sub_closed c1, Ty.sub_closed c2, Ty.sub_closed c3]
-        refine .name e1 pl ⟨.inl ⟨.inr pn, within_refl _⟩, .inl ⟨.inr fun t ht => ?_, fun t ht => by rw [close_all, cf]; exact ht⟩⟩
+        refine .name e1 pl ⟨.inl ⟨.inr (.atoms pn), within_refl _⟩, .inl ⟨.inr fun t ht => ?_, fun t ht => by rw [close_all, cf]; exact ht⟩⟩
         obtain ⟨x, hx, ht⟩ := List.mem_flatMap.1 ht
         exact Ty.stored_known (Ty.errs_stored (Ty.sub_stored (by simp) (pf x hx)) _ ht)
       · simp at hi
@@ -2637,13 +2966,13 @@ theorem sound {P : Prog} (hP : P.ok real = true) : ∀ n, Sound P n := by
           simp only [eval, eG]
           obtain ⟨t0, g1, q1, l1⟩ := given_ok ih fr he hh e1
           refine (g1.andThen (T' := G.ret.sub ts)
-            (d' := d2.with { fs := failsOf P F G ts t u, ns := needsOf P F G ts t u }) fun v H1 h1 k1 hh1 hv => ?_).same (Ty.le_refl _) (by simp [Did.with])
+            (d' := d2.with { fs := failsOf P F G ts t u, ns := needsOf real P F G ts t u }) fun v H1 h1 k1 hh1 hv => ?_).same (Ty.le_refl _) (by simp [Did.with])
           obtain ⟨u0, g2, q2, l2⟩ := given_ok ih fr (he.more k1) hh1 e2
           refine g2.andThen fun w H2 h2 k2 hh2 hw => ?_
           have fr' : Frame P ⟨f, ts.map (·.sub c.d), v, w⟩ G := typesOk_frame ht fr eG v w
-          have s0 := slot_ok (p := 0) (c' := ⟨f, ts.map (·.sub c.d), v, w⟩) (a := a) (env := env) ok (by decide) fr rfl hs rfl (k1.trans k2) (hv.more k2)
+          have s0 := slot_ok (p := 0) (c' := ⟨f, ts.map (·.sub c.d), v, w⟩) (a := a) (env := env) ok eG (by decide) fr rfl hs rfl (k1.trans k2) (hv.more k2)
               q1 l1 hp1
-          have s1 := slot_ok (p := 1) (c' := ⟨f, ts.map (·.sub c.d), v, w⟩) (a := b) (env := env) ok (by decide) fr rfl hs rfl k2 hw q2 l2 hp2
+          have s1 := slot_ok (p := 1) (c' := ⟨f, ts.map (·.sub c.d), v, w⟩) (a := b) (env := env) ok eG (by decide) fr rfl hs rfl k2 hw q2 l2 hp2
           obtain ⟨H3, h3, i, o, x1, x2, x3, x4, x5, x6⟩ := enter_ok hP ih fr' hh2 s0 s1
           rw [show enter P (eval P n) ⟨f, ts.map (·.sub c.d), v, w⟩ ((place G.p.lent env a).getD (.val v)) ((place G.q.lent env b).getD (.val w)) h2 = _
               from x1]
@@ -2697,7 +3026,7 @@ theorem sound {P : Prog} (hP : P.ok real = true) : ∀ n, Sound P n := by
         simp only [Option.some.injEq, Prod.mk.injEq] at hi; obtain ⟨rfl, rfl⟩ := hi
         simp only [eval]
         refine (IH he hh e1).andThen fun v H' h' _ hh hv => ⟨H', .refl _, hh, trivial, trivial, ?_⟩
-        obtain ⟨x, hx, hv⟩ := hv.errs
+        obtain ⟨x, hx, hv⟩ := (hv.le (Ty.le_sub _ _ _ (Ty.le_forget _))).errs
         have := Ty.errs_stored (Ty.sub_stored fr.st st) x hx
         exact .inl ⟨x, by rw [← Ty.errs_sub]; exact hx, this, hv.stays this⟩
       · simp at hi
