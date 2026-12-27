@@ -314,6 +314,8 @@ class Parser:
         e = self.bin(l + 1)
         while self.at(*ops):
             o = self.adv()[1]; e = (o, e, self.bin(l + 1)); self.grown()
+            if l == 3 and any(o in w and self.at(*w) for w in (("<", "<="), (">", ">="))):
+                o = self.adv()[1]; e = ("between", e, o, self.bin(l + 1)); self.grown()
             if l in (3, 4):
                 if self.at(*ops): self.err("parentheses: comparisons and ranges do not chain")
                 break

@@ -34,7 +34,7 @@ const ASSIGN: &[(&str, Option<BinOp>)] = &[
 ];
 
 /// `if v is p { a } else { b }`, which is `match v { p => { a }, _ => { b } }`.
-fn one_pattern(at: Span, lent: bool, value: Expr, pattern: Pattern, then: Block, other: Option<Box<Expr>>) -> ExprKind {
+fn one_pattern(lent: bool, value: Expr, pattern: Pattern, then: Block, other: Option<Box<Expr>>) -> ExprKind {
     let (mode, value) = match value.kind {
         ExprKind::Unary(UnOp::Move, taken) => (Mode::Move, *taken),
         kind => (if lent { Mode::Mut } else { Mode::Read }, Expr { kind, ..value }),
@@ -699,12 +699,29 @@ impl Parser<'_> {
         while let Some(op) = self.pick(ops) {
             let right = self.binary(level + 1)?;
             self.grown()?;
-            left = self.node(at, ExprKind::Binary(op, Box::new(left), Box::new(right)));
+            let between = !chains && ops.iter().any(|(s, _)| self.is(s));
+            left = match self.second_bound(between, op, ops) {
+                Some(second) => {
+                    let last = self.binary(level + 1)?;
+                    self.grown()?;
+                    self.node(at, ExprKind::Between(Box::new(left), op, Box::new(right), second, Box::new(last)))
+                }
+                None => self.node(at, ExprKind::Binary(op, Box::new(left), Box::new(right))),
+            };
             if !chains && ops.iter().any(|(s, _)| self.is(s)) {
-                return self.fail("parentheses: comparisons and ranges do not chain");
+                return self.fail("parentheses: comparisons and ranges do not chain, but for `a <= x < b`");
             }
         }
         Ok(left)
+    }
+
+    /// The second comparison of `a <= x < b`, if it goes the way of the first one.
+    fn second_bound(&mut self, follows: bool, first: BinOp, ops: &[(&str, BinOp)]) -> Option<BinOp> {
+        const WAYS: [[BinOp; 2]; 2] = [[BinOp::Lt, BinOp::Le], [BinOp::Gt, BinOp::Ge]];
+        let way = WAYS.iter().find(|w| follows && w.contains(&first))?;
+        let second = ops.iter().find(|(s, op)| self.is(s) && way.contains(op))?.1;
+        self.i += 1;
+        Some(second)
     }
 
     fn unary(&mut self) -> Res<Expr> {
@@ -802,7 +819,7 @@ impl Parser<'_> {
                 Some(Box::new(self.node(at, ExprKind::Block(block))))
             };
             match pattern {
-                Some(pattern) => one_pattern(at, lent, *cond, pattern, then, other),
+                Some(pattern) => one_pattern(lent, *cond, pattern, then, other),
                 None => ExprKind::If(cond, then, other),
             }
         } else if self.opt("with") {

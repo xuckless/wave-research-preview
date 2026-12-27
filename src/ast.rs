@@ -346,6 +346,8 @@ pub enum ExprKind {
     Call(Box<Expr>, Vec<Arg>),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// `a <= x < b`, with `x` worked out once.
+    Between(Box<Expr>, BinOp, Box<Expr>, BinOp, Box<Expr>),
     Catch(Box<Expr>, Name, Block),
     /// `f() else { … }`: what the call gives, or the block where it fails or gives `none`.
     Else(Box<Expr>, Block),

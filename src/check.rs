@@ -1730,6 +1730,7 @@ impl Cx<'_> {
             ExprKind::Call(callee, args) => self.call(callee, args, want, at, Marks { handled: false, wait: Wait::No, front: at }),
             ExprKind::Unary(op, inner) => self.unary(*op, e, inner, want, at),
             ExprKind::Binary(op, a, b) => self.binary(*op, a, b, want, at),
+            ExprKind::Between(a, first, x, second, b) => self.between((a, *first), x, (*second, b), at),
             ExprKind::Catch(inner, name, body) => {
                 let (mut wait, mut call) = awaited(inner);
                 if let ExprKind::Unary(UnOp::Try, rest) = &call.kind {
@@ -2361,6 +2362,45 @@ impl Cx<'_> {
             let d = self.say("E0113", at, format!("a `{ty}` does not work with this operator"));
             derive.map(|note| d.hint(note));
         }
+    }
+
+    /// `a <= x < b` is `a <= x and x < b`. A variable, a constant, a number or a field of one is read again, which nothing
+    /// can tell from reading it once. What else stands in the middle is held, as an arm of a `match` holds it, and `a` before it.
+    fn between(&mut self, (a, first): (&Expr, BinOp), x: &Expr, (second, b): (BinOp, &Expr), at: Span) -> Ex {
+        let bool = Ty::named("bool");
+        let left = self.binary(first, a, x, None, at);
+        let ExKind::Binary(_, a, middle) = left.kind else { return left };
+        let both = |l: Ex, r: Ex| Ex { at, ty: Ty::named("bool"), kind: ExKind::Binary(BinOp::And, Box::new(l), Box::new(r)) };
+        let compared = |l: Ex, r: Ex| Ex { at, ty: Ty::named("bool"), kind: ExKind::Binary(first, Box::new(l), Box::new(r)) };
+        if read_again(x) {
+            let right = self.binary(second, x, b, Some(&bool), at);
+            return both(compared(*a, *middle), right);
+        }
+        self.once(*a, |cx, l| {
+            cx.once(*middle, |cx, m| {
+                // A word of the language, so no program has this name.
+                cx.scopes.push(vec![("in".into(), m)]);
+                let held = Expr { at: x.at, kind: ExprKind::Name("in".into()) };
+                let right = cx.binary(second, &held, b, Some(&bool), at);
+                cx.scopes.pop();
+                let read = |cx: &Self, i: usize| Ex { at, ty: cx.locals[i].ty.clone(), kind: ExKind::Local(i) };
+                both(compared(read(cx, l), read(cx, m)), right)
+            })
+        })
+    }
+
+    /// `match value { held => body }`, with a local that no program names.
+    fn once(&mut self, mut value: Ex, body: impl FnOnce(&mut Self, usize) -> Ex) -> Ex {
+        let (mode, origin) = if value.fresh(self.w) && self.w.class(&value.ty) != Class::Copy {
+            self.own(&mut value, false);
+            (Mode::Move, Origin::Owned { mutable: false })
+        } else {
+            (Mode::Read, Origin::Ref { mutable: false })
+        };
+        let local = self.hidden(peel(&value.ty).clone(), origin, value.at);
+        let body = body(self, local);
+        let arms = vec![hir::Arm { patterns: vec![Pat::Bind(local)], body }];
+        Ex { at: value.at, ty: Ty::named("bool"), kind: ExKind::Match { mode, value: Box::new(value), arms } }
     }
 
     fn binary(&mut self, op: BinOp, a: &Expr, b: &Expr, want: Option<&Ty>, at: Span) -> Ex {
@@ -3935,6 +3975,15 @@ fn widest(needs: Vec<String>) -> Vec<String> {
 
 /// What may stand beside a `ty` on another side of an `if`, a `match`, a `with` or a `catch`. Functions of one shape all go
 /// together, whichever is written first, and `chosen` says what the whole is then.
+/// Whether reading it a second time is the same: nothing is called, made or given away there.
+fn read_again(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Char(_) | ExprKind::Name(_) => true,
+        ExprKind::Field(of, _) => read_again(of),
+        _ => false,
+    }
+}
+
 fn beside(ty: &Ty) -> Ty {
     match ty {
         Ty::Fn(f) => Ty::Fn(Arc::new(FnTy { pointer: false, mode: Mode::Move, ..(**f).clone() })),

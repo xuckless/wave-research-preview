@@ -151,6 +151,8 @@ So `append(mut s, trim(s))` is an error because `s` is held twice, and `for word
 
 Once an operand has moved or produced a linear value, no later operand of that expression may contain `try`, `await` or a statement that leaves. Otherwise the value would be lost between its old owner and the callee.
 
+4. `a <= x < b` is `a <= x and x < b` with `x` worked out once: `a`, then `x`, then `b`, and `b` only where the first comparison holds. Only two comparisons chain, and both go one way, with `<` or `<=`, or with `>` or `>=`. Any other row of them is refused (`E0002`).
+
 So `push(mut v, len(v))` is fine, and in `f(mut v[0], clear(mut v))` the bounds check sees the cleared vector and traps.
 
 ### Returned references
@@ -1741,7 +1743,9 @@ expr     = or [ "catch" name block | "else" block ]  (* a clause has neither out
 or       = and { "or" and }
 and      = not { "and" not }
 not      = "not" not | cmp
-cmp      = range [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) range ]
+cmp      = range [ ( "==" | "!=" ) range
+                 | ( "<" | "<=" ) range [ ( "<" | "<=" ) range ]
+                 | ( ">" | ">=" ) range [ ( ">" | ">=" ) range ] ]
 range    = sum [ ".." sum ]
 sum      = term { ( "+" | "-" | "+%" | "-%" | "|" | "^" ) term }
 term     = unary { ( "*" | "/" | "%" | "*%" | "&" | "<<" | ">>" ) unary }
