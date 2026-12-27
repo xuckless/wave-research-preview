@@ -297,7 +297,7 @@ fn tried_out(cases: usize) -> String {
 }
 
 fn wanted(kind: Made, out: String) -> Build {
-    Build { out, cpu: None, sanitize: kind == Made::Tests, kind, lowering: emit::Lowering::Machines, cut: emit::Cut::Usual }
+    Build { out, cpu: None, sanitize: kind == Made::Tests, audit: false, kind, lowering: emit::Lowering::Machines, cut: emit::Cut::Usual }
 }
 
 fn compiled(work: &mut Work) -> (String, Vec<Finding>) {

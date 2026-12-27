@@ -1182,6 +1182,18 @@ const C_TRAPS: &[(&str, &str)] = &[
     ("invariant", "`memset` left a `div_t` that breaks this invariant"),
 ];
 
+/// `--audit` has the `audit` clauses run in what is built, and without it they rest. One build follows the other at one
+/// path, so that nothing kept of the first serves the second.
+#[test]
+fn audit_clauses_run_where_they_are_asked_for() {
+    let path = wave("tests/run/audit_release");
+    let ways: [(&[&str], bool, &str); 3] = [(&["--pieces"], true, "-1\n"), (&["--pieces", "--audit"], false, "trap: this `requires` of `first` is false"), (&["--pieces"], true, "-1\n")];
+    for (extra, ends_well, says) in ways {
+        let (ok, text) = output(&mut Command::new(build(&path, "audited", extra).unwrap()));
+        assert!(ok == ends_well && text.contains(says), "{extra:?}: {text}");
+    }
+}
+
 fn wrong_output(command: &mut Command, (program, args, prints, code): &(&str, &[&str], &str, i32)) -> Option<String> {
     let out = command.args(*args).output().unwrap();
     let printed = String::from_utf8_lossy(&out.stdout);
@@ -1239,7 +1251,7 @@ fn the_compiler_in_wave_agrees_with_this_one() {
     wave_files(root, &mut files);
     let mut files: Vec<&Path> = files.iter().map(|p| p.strip_prefix(root).unwrap()).collect();
     files.sort();
-    let program = build(&root.join("self/self.wave"), "judged", &[]).unwrap();
+    let program = build(&root.join("self/self.wave"), "judged", &["--audit"]).unwrap();
     let said = |mut command: Command| {
         let (ok, text) = output(command.args(&files).current_dir(root));
         assert!(ok, "{text}");

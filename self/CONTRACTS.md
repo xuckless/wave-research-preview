@@ -1,7 +1,7 @@
 # The contracts that matter most
 
 Nothing here is proved. Each is checked while running: the plain ones in every build, the `audit` ones in `check`, in
-tests, and through `self verify`, which calls the same functions on every file of the repository.
+tests, and in a `wave build --audit`, where `self verify` runs the passes on every file of the repository.
 
 | Contract | What breaks if it does not hold | What a prover would need |
 |---|---|---|

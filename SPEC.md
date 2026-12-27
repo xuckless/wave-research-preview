@@ -1087,7 +1087,7 @@ fn insert_sorted(v: mut vec[i64], x: i64) needs { alloc }
 ```
 
 - `requires` is checked on entry and `ensures` on return. `result` is the returned value and `old(e)` is `e` on entry, for any type that is not linear.
-- A plain clause must run in constant time and is checked in every build. A clause that loops, recurses or copies must be marked `audit`; it runs in `check`, tests, fuzzing and audit builds. The split is visible, so nobody drops a contract to save a loop.
+- A plain clause must run in constant time and is checked in every build. A clause that loops, recurses or copies must be marked `audit`; it runs in `check`, tests, fuzzing and audit builds, which `wave build --audit` makes, with `--lib` too. Without it nothing of such a clause is in what is built. The split is visible, so nobody drops a contract to save a loop.
 - A clause that runs is evaluated once, and a false one traps. No build flag turns it into a warning, repeats it, or lets the optimiser assume it.
 - `all` and `any` quantify over a range, in audit clauses only.
 - `changes a.balance` lists all that a function may change in its `mut` parameters. The compiler checks it against the body, so it costs nothing at run time. Without it, any part of a `mut` parameter may change. For a public function, `check` then lists each field that the body changes and no clause mentions.
