@@ -1,0 +1,300 @@
+// Closures, the names of functions as values, calls of what is held, and the room that calls which wait need.
+import bodies
+import constructors
+import context
+import convert
+import doing
+import fit
+import hir
+import kinds
+import lookup
+import program
+import requirements
+import solving
+import span
+import through
+import tree
+import world
+
+pub fn closure(p: program, c: mut context.cx, captures: slice[tree.capture], params: slice[tree.param], body: tree.block_id, want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
+    var wanted: option[kinds.fn_ty] = none
+    if want is some(w) {
+        if copy c.w.kinds.types[w] is y_fn(f) { wanted = some(copy f) }
+    }
+    let f = context.opt(wanted) else { return context.bad(mut c, "E0116", at) }
+    var listed: vec[hir.captured] = []
+    for x in captures {
+        let name = program.text(p, c.part, x.name)
+        let found = context.find(c, name)
+        if found is some(i) {
+            if context.is_a(c, c.body.locals[i].ty, "nursery") {
+                context.missing(mut c, "nursery")
+            } else {
+                push(mut listed, hir.captured(mode: x.mode, local: i))
+            }
+        } else {
+            context.say(mut c, "E0101", x.name.at)
+        }
+    }
+    let open = solving.unsolved(c.w.kinds, f.ret)
+    var ret = context.returns.r_value(f.ret)
+    if open {
+        let outline = solving.outline(mut c, f.ret)
+        _ = replace(mut ret, context.returns.r_undecided(outline))
+    }
+    var mine = context.a_frame(move ret, [])
+    mine.gathers = g_everything
+    push(mut c.frames, move mine)
+    context.push_scope(mut c)
+    let first = len(c.body.locals)
+    let named_before = len(c.named)
+    var locals: vec[i64] = []
+    for x in params {
+        let r = convert.reading(part: c.part, generics: world.copied(c.generics))
+        let read = convert.ty(p, mut c.w, r, x.ty)
+        let ty = kinds.passed(mut c.w.kinds, read, x.mode)
+        let origin = match x.mode {
+            m_read => hir.origin.o_ref(false),
+            m_mut => hir.origin.o_ref(true),
+            m_move => hir.origin.o_owned(true),
+        }
+        push(mut locals, context.declare(mut c, program.text(p, c.part, x.name), x.name.at, ty, origin))
+    }
+    // What is moved in belongs to the closure, under the same name.
+    for x in listed { if x.mode == m_move { push(mut locals, take_along(mut c, x.local)) } }
+    let before = len(c.w.found)
+    let written = p.parts[c.part].tree.blocks[body]
+    let made = bodies.closure_body(p, mut c, body)
+    var given = c.body.blocks[made].ty
+    let top = context.top(c)
+    if c.frames[top].ret is r_value(t) { given = t }
+    var value: option[hir.ex_id] = none
+    if c.body.blocks[made].value is some(v) { value = some(v) }
+    if open {
+        // A `return` inside the final value came too late for it.
+        var refused = len(c.w.found) > before
+        if not refused {
+            var end = written.end
+            if value is some(v) { end = context.at_of(c, v) }
+            let got = c.body.blocks[made].ty
+            refused = not fit.fit(mut c, got, given, end)
+        }
+        // What was refused may have been meant to decide it.
+        if refused { given = c.usual.never }
+    }
+    if value is some(v) { doing.only(mut c, v, given) }
+    fit.own_block(mut c, made)
+    if value is some(v) { fit.leaves_by_arms(mut c, v) }
+    context.pop_scope(mut c)
+    let frame = pop(mut c.frames)
+    var moves = false
+    var changed = false
+    for x in listed {
+        if x.mode == m_move { moves = true }
+        if x.mode == m_mut { changed = true }
+    }
+    var taken: vec[kinds.moded] = []
+    for i, x in params { push(mut taken, kinds.moded(mode: x.mode, ty: c.body.locals[locals[i]].ty)) }
+    let mode = if moves { tree.mode.m_move } else if changed { tree.mode.m_mut } else { tree.mode.m_read }
+    let ty = kinds.intern(mut c.w.kinds, y_fn(kinds.fn_ty(
+        pointer: false, mode: mode, params: move taken, ret: given, failing: copy frame.failing, open: false, needed: copy frame.needed,
+    )))
+    // What it names of what is around it, after what it changes there.
+    var outside: vec[i64] = []
+    for x in listed { if x.mode == m_mut { push(mut outside, x.local) } }
+    for k in named_before..len(c.named) { push(mut outside, c.named[k]) }
+    var around: vec[i64] = []
+    for i in outside {
+        var had = false
+        for x in around { if x == i { had = true } }
+        if i < first and not had { push(mut around, i) }
+    }
+    let end = len(c.body.locals)
+    context.add(mut c, at, ty, x_closure(hir.closure(captures: move listed, params: move locals, first: first, end: end, body: made, outside: move around)))
+}
+
+// The local `i` as one of the closure that takes it by `move`.
+fn take_along(c: mut context.cx, i: i64) -> i64 needs { alloc } {
+    let ty = c.body.locals[i].ty
+    let at = c.body.locals[i].at
+    if context.class(c, ty) == k_view {
+        context.say(mut c, "E0201", at)
+    } else if c.body.locals[i].origin is o_ref(_) {
+        context.say(mut c, "E0213", at)
+    }
+    let name = copy c.body.locals[i].name
+    push(mut c.body.locals, hir.local(name: copy name, at: at, ty: ty, origin: hir.origin.o_owned(true)))
+    let made = len(c.body.locals) - 1
+    let top = len(c.scopes) - 1
+    push(mut c.scopes[top], context.binding(name: move name, local: made))
+    made
+}
+
+// The function `n` of the program's `module` as a value, or why it is none.
+pub fn function(c: mut context.cx, module: str, n: str, at: span) -> option[hir.ex_id] needs { alloc } {
+    let sig = lookup.sig_of(c, module, n) else { return none }
+    match sig.kind {
+        fn_plain | fn_access | fn_iter => { },
+        fn_interrupt | fn_extern | fn_callback | fn_handler | fn_c => { return some(context.unbuilt(mut c, "c", at)) },
+    }
+    let opens = sig.kind == fn_access or sig.kind == fn_iter
+    var lends = false
+    if sig.lends is some(_) { lends = true }
+    if len(sig.generics) > 0 or opens or lends or len(sig.failing_like) > 0 { return some(context.bad(mut c, "E0116", at)) }
+    var params: vec[kinds.moded] = []
+    for x in sig.params { push(mut params, kinds.moded(mode: x.mode, ty: x.ty)) }
+    // Its parameters have no names there, and one here may have the same.
+    var needed: vec[string] = []
+    for need in sig.needed {
+        var under: vec[string] = []
+        var limited = false
+        for x in sig.params {
+            if x.name != convert.waited(need) { continue }
+            if copy c.w.kinds.types[x.ty] is y_fn(f) {
+                if not f.open {
+                    append(mut under, copy f.needed)
+                    limited = true
+                }
+            }
+            break
+        }
+        if not limited { push(mut under, copy need) }
+        for one in under { if not kinds.holds(needed, one) { push(mut needed, copy one) } }
+    }
+    let ty = kinds.intern(mut c.w.kinds, y_fn(kinds.fn_ty(
+        pointer: true, mode: m_read, params: move params, ret: sig.ret, failing: copy sig.failing, open: false, needed: doing.widest(needed),
+    )))
+    let whole = program.joined(module, n)
+    some(context.add(mut c, at, ty, x_fn_name(move whole)))
+}
+
+// Calls a function held in a variable.
+pub fn call_value(p: program, c: mut context.cx, i: i64, args: slice[tree.arg], name_at: span, at: span, marks: context.marks) -> hir.ex_id needs { alloc } {
+    let ty = c.body.locals[i].ty
+    var held: option[kinds.fn_ty] = none
+    if copy c.w.kinds.types[ty] is y_fn(f) { held = some(copy f) }
+    let f = context.opt(held) else {
+        if ty == c.usual.never { return lookup.nothing(mut c, at) }
+        return context.bad(mut c, "E0105", name_at)
+    }
+    var params: vec[world.param] = []
+    for x in f.params { push(mut params, world.param(name: "", mode: x.mode, ty: x.ty)) }
+    var needed: vec[string] = []
+    if f.open {
+        if i < c.params { push(mut needed, doing.as_allowed(c, c.body.locals[i].name)) } else { push(mut needed, "{doing.OPEN}") }
+    } else {
+        _ = replace(mut needed, doing.asks_for(c, i, f))
+    }
+    let sig = world.sig(
+        kind: fn_plain, name: copy c.body.locals[i].name, generics: [], params: move params, ret: f.ret, lends: none, from: [],
+        failing: copy f.failing, failing_like: [], needed: move needed,
+    )
+    let handled = context.marks(handled: true, wait: marks.wait, front: marks.front)
+    let no_types: vec[kinds.ty_id] = []
+    let call = through.through(p, mut c, constructors.made(sig: move sig, make: constructors.make.mk_fn("")), move no_types, args, none, at, handled)
+    // A frame of unknown size cannot lie inside the caller's.
+    if f.pointer and marks.wait == w_inside { context.say(mut c, "E0703", at) }
+    var made: option[hir.call] = none
+    if copy c.body.exprs[call].kind is x_call(x) { made = some(copy x) }
+    let inner = context.opt(made) else { return call }
+    var callee = context.add(mut c, name_at, ty, x_local(i))
+    push(mut c.named, i)
+    // The one call uses it up.
+    if fit.is_once(c, ty) { callee = context.add(mut c, name_at, ty, x_move(callee)) }
+    var failing = copy inner.failing
+    if kinds.holds(c.fails_like, c.body.locals[i].name) {
+        let standing = kinds.param(mut c.w.kinds, c.body.locals[i].name)
+        push(mut failing, standing)
+    }
+    if not marks.handled and len(failing) > 0 { context.say(mut c, "E0119", at) }
+    // What it is given may lead back to it.
+    var heap = false
+    if waits(c, i) and f.mode == m_read {
+        var back = false
+        for a in inner.args {
+            let h = holding(c, a.value)
+            if len(h.names) > 0 or len(h.inside) > 0 { back = true }
+        }
+        if back {
+            heap = true
+            context.need(mut c, "alloc", at)
+            var given: vec[hir.ex_id] = [callee]
+            for a in inner.args { push(mut given, a.value) }
+            room_for_each(mut c, given)
+        }
+    }
+    var args_out: vec[hir.arg] = []
+    for a in inner.args { push(mut args_out, hir.arg(mode: a.mode, value: a.value)) }
+    c.body.exprs[call].kind = hir.ex_kind.x_call(hir.call(
+        callee: hir.callee.to_value(callee), types: [], args: move args_out, failing: move failing, wait: inner.wait, heap: heap,
+    ))
+    call
+}
+
+// Whether the local `i` is a function that may pause when it is called.
+fn waits(c: context.cx, i: i64) -> bool needs { alloc } {
+    if copy c.w.kinds.types[c.body.locals[i].ty] is y_fn(f) {
+        if f.pointer { return false }
+        if f.open { return requirements.pauses(doing.as_allowed(c, c.body.locals[i].name)) }
+        for n in f.needed { if requirements.pauses(n) { return true } }
+    }
+    false
+}
+
+fn known(c: context.cx, i: i64) -> context.holds needs { alloc } {
+    var out = context.holds(names: [i], inside: [])
+    with h = lookup(c.held, i) { _ = replace(mut out, context.holds(names: copy h.names, inside: copy h.inside)) } else { }
+    out
+}
+
+// What the value of `e` goes by and took along, of the functions that wait.
+pub fn holding(c: context.cx, e: hir.ex_id) -> context.holds needs { alloc } {
+    var out = context.holds(names: [], inside: [])
+    for from in doing.origins(c, e) {
+        if doing.local_of(c, from) is some(i) {
+            if waits(c, i) {
+                let of = known(c, i)
+                append(mut out.names, copy of.names)
+                append(mut out.inside, copy of.inside)
+            }
+        }
+        var around: vec[i64] = []
+        if c.body.exprs[from].kind is x_closure(x) { _ = replace(mut around, copy x.outside) }
+        for i in around {
+            if not waits(c, i) { continue }
+            let of = known(c, i)
+            append(mut out.inside, copy of.names)
+            append(mut out.inside, copy of.inside)
+        }
+    }
+    out
+}
+
+// Checks functions that go to where tasks may call them at the same time, or that may lead back to each other. Whoever calls
+// one of these by its name must know that its frame may come from the heap.
+pub fn room_for_each(c: mut context.cx, given: slice[hir.ex_id]) needs { alloc } {
+    var seen: vec[i64] = []
+    for e in given {
+        let h = holding(c, e)
+        var twice: vec[i64] = []
+        for i in h.names { if contains_number(seen, i) { push(mut twice, i) } }
+        append(mut twice, copy h.inside)
+        append(mut seen, copy h.names)
+        var told: vec[i64] = []
+        for i in twice {
+            if contains_number(told, i) { continue }
+            push(mut told, i)
+            if copy c.w.kinds.types[c.body.locals[i].ty] is y_fn(f) {
+                // One that changes something is called once at a time. One with an open type does what this function's
+                // caller lets it, and this function has `alloc`.
+                if f.mode != m_read or f.open or kinds.holds(f.needed, "alloc") { continue }
+                context.say(mut c, "E0503", context.at_of(c, e))
+            }
+        }
+    }
+}
+
+fn contains_number(every: slice[i64], one: i64) -> bool {
+    for x in every { if x == one { return true } }
+    false
+}

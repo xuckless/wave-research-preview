@@ -1,5 +1,6 @@
 // Calls: what a name in front of brackets means.
 import literals
+import closures
 import constructors
 import context
 import convert
@@ -292,7 +293,7 @@ fn bare(
     at: span,
     marks: context.marks,
 ) -> hir.ex_id needs { alloc } {
-    if context.find(c, n) is some(i) { return namespaces.call_value(p, mut c, i, head_at, at) }
+    if context.find(c, n) is some(i) { return closures.call_value(p, mut c, i, args, head_at, at, marks) }
     let here = "{program.module_of(p, c.part)}"
     // A function of the program's own may have the name too, but takes no nursery.
     var nursery_first = false

@@ -1,5 +1,6 @@
 // Fitting a value to the type that is wanted, taking it from where it is, and changing it in place.
 import context
+import doing
 import infer
 import facts
 import hir
@@ -124,7 +125,7 @@ pub fn stored_as(p: program, c: mut context.cx, e: tree.expr_id, want: kinds.ty_
     if differs and context.class(c, want) != k_view and not context.is_a(c, want, "one_of") {
         context.say(mut c, "E0110", context.at_of(c, made))
     } else {
-        only(mut c, made, want)
+        doing.only(mut c, made, want)
     }
     made
 }
@@ -145,11 +146,6 @@ pub fn pointers(c: context.cx, got: kinds.ty_id, want: kinds.ty_id) -> bool {
 }
 
 // Checks that the function that `e` gives does no more than the type under which it goes on says.
-pub fn only(c: mut context.cx, e: hir.ex_id, ty: kinds.ty_id) needs { alloc } {
-    let is_fn = if c.w.kinds.types[ty] is y_fn(_) { true } else { false }
-    if is_fn { context.missing(mut c, "function value") }
-}
-
 pub fn is_once(c: context.cx, t: kinds.ty_id) -> bool {
     if c.w.kinds.types[t] is y_fn(f) { f.mode == m_move and not f.pointer } else { false }
 }

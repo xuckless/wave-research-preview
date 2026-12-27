@@ -2,6 +2,7 @@
 import literals
 import bodies
 import context
+import doing
 import coverage
 import facts
 import fit
@@ -160,6 +161,7 @@ pub fn take(c: mut context.cx, mode: tree.mode, value: hir.ex_id, at: span) -> t
     match how {
         m_read => { },
         m_mut => {
+            doing.held_place(mut c, value)
             fit.writable(mut c, value)
             origin = hir.origin.o_ref(true)
         },
@@ -219,7 +221,7 @@ fn matched(p: program, c: mut context.cx, mode: tree.mode, value: hir.ex_id, arm
         if made == c.usual.never { made = context.ty_of(c, a.body) }
     }
     let whole = context.add(mut c, at, made, x_match(held.mode, held.value, move out))
-    infer.chosen(mut c, whole)
+    doing.chosen(mut c, whole)
     whole
 }
 
@@ -243,8 +245,12 @@ pub fn for_next(c: mut context.cx, want: option[kinds.ty_id], first: kinds.ty_id
 
 // What may stand beside a `first` on another side of an `if`, a `match`, a `with` or a `catch`.
 pub fn beside(c: mut context.cx, t: kinds.ty_id) -> kinds.ty_id needs { alloc } {
-    let is_fn = if c.w.kinds.types[t] is y_fn(_) { true } else { false }
-    if is_fn { context.missing(mut c, "function value") }
+    // Functions of one shape all go together, whichever is written first, and `doing.chosen` says what the whole is then.
+    if copy c.w.kinds.types[t] is y_fn(f) {
+        return kinds.intern(mut c.w.kinds, y_fn(kinds.fn_ty(
+            pointer: false, mode: m_move, params: copy f.params, ret: f.ret, failing: copy f.failing, open: f.open, needed: copy f.needed,
+        )))
+    }
     t
 }
 

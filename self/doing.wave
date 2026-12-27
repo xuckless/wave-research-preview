@@ -1,0 +1,251 @@
+// What a function that is held or handed on does: how it may fail, what it needs, and under which type it may go on.
+import context
+import convert
+import fit
+import hir
+import kinds
+import requirements
+import tree
+
+// What stands for the effects of a function whose type leaves them open, and nobody can write.
+pub const OPEN: string = "what its type leaves open"
+
+// The expressions that the value may come from, also behind what passes a value on.
+pub fn origins(c: context.cx, e: hir.ex_id) -> vec[hir.ex_id] needs { alloc } {
+    var out: vec[hir.ex_id] = []
+    add_origins(c, e, mut out)
+    out
+}
+
+fn add_origins(c: context.cx, e: hir.ex_id, out: mut vec[hir.ex_id]) needs { alloc } {
+    for t in fit.tails(c, e) {
+        match c.body.exprs[t].kind {
+            x_move(x) | x_copy(x) | x_try(x) => add_origins(c, x, mut out),
+            x_catch_block(x, _, b) => {
+                add_origins(c, x, mut out)
+                if c.body.blocks[b].value is some(v) { add_origins(c, v, mut out) }
+            },
+            _ => push(mut out, t),
+        }
+    }
+}
+
+// The function type of a value, also of one in a box.
+pub fn fn_of(c: context.cx, e: hir.ex_id) -> option[kinds.fn_ty] needs { alloc } {
+    let t = context.peel(c, context.ty_of(c, e))
+    if copy c.w.kinds.types[t] is y_fn(f) { return some(copy f) }
+    none
+}
+
+pub fn local_of(c: context.cx, e: hir.ex_id) -> option[i64] {
+    if c.body.exprs[e].kind is x_local(i) { return some(i) }
+    none
+}
+
+fn pauses_any(needed: slice[string]) -> bool {
+    for n in needed { if requirements.pauses(n) { return true } }
+    false
+}
+
+// What a function passed to this one may do here: `await f` if the signature lets it pause.
+pub fn as_allowed(c: context.cx, name: str) -> string needs { alloc } {
+    let waits = "await {name}"
+    if kinds.holds(c.frames[0].needed, waits) { return waits }
+    "{name}"
+}
+
+// What a call of the function in the local `i` needs. An open type stands for whatever the caller passes in, which only a
+// parameter can be named for, and so does one with a limit if the signature names the parameter. Whether that pauses is
+// then up to the limit, since a pointer is called in one way whatever it leads to.
+pub fn asks_for(c: context.cx, i: i64, f: kinds.fn_ty) -> vec[string] needs { alloc } {
+    let own = as_allowed(c, c.body.locals[i].name)
+    var out: vec[string] = []
+    if f.open {
+        if i < c.params { push(mut out, copy own) } else { push(mut out, "{OPEN}") }
+        return out
+    }
+    if i >= c.params or not kinds.holds(c.frames[0].needed, own) { return copy f.needed }
+    for n in f.needed { if requirements.pauses(n) { push(mut out, copy n) } }
+    if len(out) == 0 { push(mut out, "{convert.waited(own)}") } else { push(mut out, copy own) }
+    out
+}
+
+// How the function that `e` gives may fail, and what it needs.
+pub fn does(c: mut context.cx, e: hir.ex_id) -> requirements.stood needs { alloc } {
+    var out = requirements.stood(failing: [], needed: [])
+    for from in origins(c, e) {
+        let f = fn_of(c, from) else { continue }
+        let local = local_of(c, from)
+        var failing = copy f.failing
+        var needed: vec[string] = []
+        if local is some(i) {
+            if kinds.holds(c.fails_like, c.body.locals[i].name) {
+                let standing = kinds.param(mut c.w.kinds, c.body.locals[i].name)
+                push(mut failing, standing)
+            }
+            _ = replace(mut needed, asks_for(c, i, f))
+        } else {
+            if f.open { push(mut needed, "{OPEN}") } else { append(mut needed, copy f.needed) }
+        }
+        for x in failing { if not has(out.failing, x) { push(mut out.failing, x) } }
+        for n in needed { if not kinds.holds(out.needed, n) { push(mut out.needed, copy n) } }
+    }
+    out
+}
+
+pub fn has(every: slice[kinds.ty_id], one: kinds.ty_id) -> bool {
+    for x in every { if x == one { return true } }
+    false
+}
+
+// What a parameter that `need` names may do at most, if its type says so.
+fn limit(c: context.cx, need: str) -> option[vec[string]] needs { alloc } {
+    let name = convert.waited(need)
+    for i, local in c.body.locals {
+        if i >= c.params { break }
+        if local.name != name { continue }
+        if copy c.w.kinds.types[local.ty] is y_fn(f) {
+            if not f.open { return some(copy f.needed) }
+        }
+        break
+    }
+    none
+}
+
+fn covered(allowed: slice[string], need: str) -> bool needs { alloc } {
+    for a in allowed { if convert.covers(a, need) { return true } }
+    false
+}
+
+// What of `needed` a type that allows only `allowed` leaves out.
+pub fn beyond(c: context.cx, needed: slice[string], allowed: slice[string]) -> vec[string] needs { alloc } {
+    var out: vec[string] = []
+    for n in needed {
+        if covered(allowed, n) { continue }
+        var under: vec[string] = []
+        if limit(c, n) is some(l) { append_moved(mut under, move l) } else { push(mut under, copy n) }
+        for x in under { if not covered(allowed, x) { push(mut out, copy x) } }
+    }
+    out
+}
+
+// What several functions need together: `io` of one says `io.term` of another as well.
+pub fn widest(needed: slice[string]) -> vec[string] needs { alloc } {
+    var out: vec[string] = []
+    for n in needed {
+        var under = false
+        for a in needed { if a != n and convert.covers(a, n) { under = true } }
+        if not under { push(mut out, copy n) }
+    }
+    out
+}
+
+// Reports a `fnptr` that waits and goes on as an `fn`. Nobody lends it room, so its frame comes from the heap. With
+// `open` that is the business of whoever calls the function, and else of the type `to`. The answer is whether it was the
+// caller's.
+pub fn no_room(c: mut context.cx, e: hir.ex_id, to: kinds.ty_id, open: bool) -> bool needs { alloc } {
+    if copy c.w.kinds.types[to] is y_fn(into) {
+        var bare = false
+        for o in origins(c, e) {
+            let f = fn_of(c, o) else { continue }
+            if f.pointer and pauses_any(f.needed) { bare = true }
+        }
+        if into.pointer or not bare { return false }
+        let at = context.at_of(c, e)
+        if open {
+            context.need(mut c, "alloc", at)
+        } else if not kinds.holds(into.needed, "alloc") {
+            context.say(mut c, "E0503", at)
+        }
+        return open
+    }
+    false
+}
+
+// A pointer holds nothing but which function it is. To go on as one that may fail or pause in another way, it would need
+// code that knows which one it was. There is some for a function that is named here, and none for a value.
+pub fn no_step(c: mut context.cx, e: hir.ex_id, to: kinds.fn_ty) needs { alloc } {
+    // An open type is that of whatever is given.
+    if not to.pointer or to.open { return }
+    for o in origins(c, e) {
+        let f = fn_of(c, o) else { continue }
+        let named = if c.body.exprs[o].kind is x_fn_name(_) { true } else { false }
+        if not f.pointer or named { continue }
+        var alike = len(f.failing) == len(to.failing) and pauses_any(f.needed) == pauses_any(to.needed)
+        for x in f.failing { if not has(to.failing, x) { alike = false } }
+        if not alike { context.say(mut c, "E0110", context.at_of(c, o)) }
+    }
+}
+
+// Checks that the function that `e` gives does no more than the type under which it goes on says.
+pub fn only(c: mut context.cx, e: hir.ex_id, ty: kinds.ty_id) needs { alloc } {
+    var to: option[kinds.fn_ty] = none
+    if copy c.w.kinds.types[ty] is y_fn(f) { to = some(copy f) }
+    let into = context.opt(to) else { return }
+    let done = does(mut c, e)
+    _ = no_room(mut c, e, ty, false)
+    no_step(mut c, e, into)
+    if into.open { return }
+    let at = context.at_of(c, e)
+    for f in done.failing { if not has(into.failing, f) { context.say(mut c, "E0122", at) } }
+    for _ in beyond(c, done.needed, into.needed) { context.say(mut c, "E0503", at) }
+}
+
+// A function that one of several branches gives does what any of them may do, and is held and called like the strictest.
+pub fn chosen(c: mut context.cx, e: hir.ex_id) needs { alloc } {
+    var own: option[kinds.fn_ty] = none
+    if copy c.w.kinds.types[context.ty_of(c, e)] is y_fn(f) { own = some(copy f) }
+    let f = context.opt(own) else { return }
+    let done = does(mut c, e)
+    var pointer = true
+    var moves = false
+    var changed = false
+    for o in origins(c, e) {
+        let other = fn_of(c, o) else { continue }
+        if not other.pointer { pointer = false }
+        if other.mode == m_move { moves = true }
+        if other.mode == m_mut { changed = true }
+    }
+    var needed = widest(done.needed)
+    let open = kinds.holds(needed, OPEN)
+    if open { clear(mut needed) }
+    let mode = if moves { tree.mode.m_move } else if changed { tree.mode.m_mut } else { tree.mode.m_read }
+    let made = kinds.intern(mut c.w.kinds, y_fn(kinds.fn_ty(
+        pointer: pointer, mode: mode, params: copy f.params, ret: f.ret, failing: copy done.failing, open: open, needed: move needed,
+    )))
+    c.body.exprs[e].ty = made
+}
+
+// A parameter that `needs` or `fails` names, as a place that changes: it has the type of a variable that holds it. A
+// caller is charged for what it gave, so only what was got from that may be put there.
+pub fn held_place(c: mut context.cx, e: hir.ex_id) needs { alloc } {
+    let i = local_of(c, e) else { return }
+    if i >= c.params { return }
+    var named = kinds.holds(c.fails_like, c.body.locals[i].name)
+    for n in c.frames[0].needed { if convert.waited(n) == c.body.locals[i].name { named = true } }
+    if named { chosen(mut c, e) }
+}
+
+// A function passed down may do what its parameter's type says. Where that leaves the effects open, it may do anything the
+// callee takes on as its own.
+pub fn closure_allowed(c: mut context.cx, failing_like: slice[string], needed: slice[string], param: str, e: hir.ex_id, declared: kinds.fn_ty) needs { alloc } {
+    let done = does(mut c, e)
+    let at = context.at_of(c, e)
+    if not kinds.holds(failing_like, param) {
+        for f in done.failing { if not has(declared.failing, f) { context.say(mut c, "E0122", at) } }
+    }
+    var own = ""
+    var named = false
+    for n in needed {
+        if convert.waited(n) == param {
+            _ = replace(mut own, copy n)
+            named = true
+            break
+        }
+    }
+    if named and declared.open {
+        if own == param and pauses_any(done.needed) { context.say(mut c, "E0503", at) }
+        return
+    }
+    for _ in beyond(c, done.needed, declared.needed) { context.say(mut c, "E0503", at) }
+}

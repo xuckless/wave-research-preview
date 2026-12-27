@@ -1,6 +1,7 @@
 // Expressions: literals, names, fields and indexing. Operators are in `operators.wave`, what has blocks in `forms.wave`.
 import calls
 import constructors
+import closures
 import context
 import convert
 import facts
@@ -101,7 +102,7 @@ fn expression(p: program, c: mut context.cx, id: tree.expr_id, want: option[kind
         e_if(cond, then, other) => forms.when(p, mut c, cond, then, other, want, at),
         e_with(binds, value, body, other) => forms.with_block(p, mut c, binds, value, body, other, want, at),
         e_match(mode, value, arms) => matches.matching(p, mut c, mode, value, arms, want, at),
-        e_closure(_, _, _) => context.unbuilt(mut c, "closure", at),
+        e_closure(captures, params, body) => closures.closure(p, mut c, captures, params, body, want, at),
         e_array(items) => forms.array_of(p, mut c, items, want, at),
         e_quant(every, bind, range, body) => forms.quant(p, mut c, every, bind, range, body, at),
         e_nursery(_, _, _, _) => context.unbuilt(mut c, "nursery", at),
@@ -112,6 +113,7 @@ fn name(p: program, c: mut context.cx, n: str, want: option[kinds.ty_id], at: sp
     if context.find(c, n) is some(i) {
         let ty = c.body.locals[i].ty
         if context.is_a(c, ty, "nursery") { return context.unbuilt(mut c, "nursery", at) }
+        push(mut c.named, i)
         return context.add(mut c, at, ty, x_local(i))
     }
     let module = program.module_of(p, c.part)
@@ -121,7 +123,7 @@ fn name(p: program, c: mut context.cx, n: str, want: option[kinds.ty_id], at: sp
         if want is some(w) { if context.is_a(c, w, "maybe") { return context.add(mut c, at, w, x_no_ref) } }
     }
     if constructors.plain_variant(p, mut c, none, n, want, at) is some(e) { return e }
-    if contains(c.w.fns, world.key(module, n)) { return context.unbuilt(mut c, "function value", at) }
+    if closures.function(mut c, module, n, at) is some(e) { return e }
     context.bad(mut c, "E0101", at)
 }
 
@@ -296,7 +298,7 @@ fn member(p: program, c: mut context.cx, module: str, name: str, name_at: span, 
         return context.add(mut c, name_at, never, x_bad)
     }
     if constant(mut c, full, at) is some(e) { return e }
-    if contains(c.w.fns, world.key(module, name)) { return context.unbuilt(mut c, "function value", at) }
+    if closures.function(mut c, module, name, at) is some(e) { return e }
     context.bad(mut c, "E0101", name_at)
 }
 
@@ -401,12 +403,6 @@ pub fn present(c: mut context.cx, e: hir.ex_id) needs { alloc } {
 }
 
 // A function that one of several branches gives does what any of them may do, and is held and called like the strictest.
-pub fn chosen(c: mut context.cx, e: hir.ex_id) needs { alloc } {
-    let ty = context.ty_of(c, e)
-    let is_fn = if c.w.kinds.types[ty] is y_fn(_) { true } else { false }
-    if is_fn { context.missing(mut c, "function value") }
-}
-
 // Whether this calls an `access fn` or an `iter fn`.
 pub fn opens(c: context.cx, e: hir.ex_id) -> bool needs { alloc } {
     match c.body.exprs[e].kind {

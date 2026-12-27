@@ -2,6 +2,7 @@
 import literals
 import calls
 import context
+import doing
 import infer
 import facts
 import fit
@@ -83,7 +84,7 @@ fn marked_unary(p: program, c: mut context.cx, catching: bool, inner: tree.expr_
         let local = context.hidden(mut c, "shared", at, error, hir.origin.o_owned(false))
         let ends = context.test_ends(mut c, local, at)
         let whole = context.add(mut c, at, ty, x_catch_block(e, local, ends))
-        infer.chosen(mut c, whole)
+        doing.chosen(mut c, whole)
         return whole
     }
     let failing = failures_of(c, e)
@@ -335,6 +336,8 @@ pub fn between(p: program, c: mut context.cx, a: tree.expr_id, first: tree.bin_o
     let outer = hold(mut c, low)
     let inner = hold(mut c, middle)
     let ty = c.body.locals[inner.local].ty
+    push(mut c.named, inner.local)
+    push(mut c.named, outer.local)
     let again = context.add(mut c, p.parts[c.part].tree.exprs[x].at, ty, x_local(inner.local))
     var told: option[kinds.ty_id] = none
     if ty != c.usual.never { told = some(ty) }

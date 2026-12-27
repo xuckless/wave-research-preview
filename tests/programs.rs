@@ -1450,12 +1450,10 @@ const UNBUILT: &[(&str, &[&str])] = &[
     ("embed", &["self/"]),
     ("yield", &[]),
     ("c", &["self/"]),
-    ("function value", &[]),
     ("nursery", &["self/"]),
     ("par for", &["self/"]),
     ("isolate", &[]),
     ("invariant", &["self/"]),
-    ("closure", &["self/"]),
     ("channel", &["self/"]),
     ("for in move", &["self/"]),
 ];

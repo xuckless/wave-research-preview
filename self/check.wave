@@ -1,5 +1,6 @@
 // The check of bodies: every definition of every part, in the order they are written.
 import context
+import doing
 import facts
 import fit
 import names
@@ -263,6 +264,7 @@ fn lower(p: program, c: mut context.cx, module: move string, f: tree.fn_def, id:
     if yields { mine.yields = some(ret) }
     context.open(mut c, given, move mine)
     _ = replace(mut c.fails_like, copy likes)
+    c.params = len(f.head.params)
     c.in_function = true
     for i, x in f.head.params {
         let mode = c.w.sigs[id].params[i].mode
@@ -282,7 +284,7 @@ fn lower(p: program, c: mut context.cx, module: move string, f: tree.fn_def, id:
     let b = bodies.block(p, mut c, f.body, some(if yields { nothing } else { ret }))
     let declared = c.w.sigs[id].ret
     if not yields {
-        if c.body.blocks[b].value is some(v) { fit.only(mut c, v, declared) }
+        if c.body.blocks[b].value is some(v) { doing.only(mut c, v, declared) }
     }
     var mutably = false
     var lent = false

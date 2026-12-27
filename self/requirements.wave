@@ -80,9 +80,7 @@ pub fn borrowed(c: mut context.cx, sig: world.sig, like: str, solved: map[string
     let parts = collect(split(like, "."))
     let of = "{parts[0]}"
     let method = "{parts[1]}"
-    var real: option[kinds.ty_id] = none
-    with t = lookup(solved, "${of}") { real = some(copy t) } else { }
-    let ty = context.opt(real) else { return out }
+    let ty = solving.found_in(solved, "${of}") else { return out }
     if copy c.w.kinds.types[ty] is y_param(p) {
         let open = kinds.param(mut c.w.kinds, "{p}.{method}")
         push(mut out.failing, open)
