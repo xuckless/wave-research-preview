@@ -2,8 +2,8 @@
 
 So far it lexes, parses, formats, loads a program of several files, collects its names, types and signatures, and checks
 and checks
-bodies, generic calls and methods too. Closures, function values, contracts and tasks, then ownership and effects come
-next, then the C backend. The compiler in Rust stays the one that people use, and the judge of
+bodies, with generic calls, methods, closures and function values. Contracts and tasks, then ownership and the flow of
+effects come next, then the C backend. The compiler in Rust stays the one that people use, and the judge of
 this one.
 
 ## Layout
@@ -34,6 +34,7 @@ Each file imports only files above it, but for `statements`, `expressions` and `
 | `fit.wave` | Whether a type fits, and how a value is taken or changed |
 | `calls.wave`, `namespaces.wave`, `constructors.wave`, `through.wave`, `lookup.wave` | Which function a call means, and its arguments |
 | `solving.wave`, `requirements.wave` | Type parameters, their bounds, and what a call does through one |
+| `doing.wave`, `closures.wave`, `handed.wave` | What a function that is held or handed on does, and what a call does through it |
 | `matches.wave`, `coverage.wave` | `match`, and whether its arms cover every case |
 | `typedump.wave` | The typed tree, in the form that `wave dump --typed` prints too |
 
@@ -70,10 +71,9 @@ that no file needs any more fails it: programs that use dependencies of a packag
 place, or the codes and places of the mistakes. What `self/` does not check yet has a reason, and each reason a row of
 `UNBUILT`, with the folders where it must not come up. `WHOLE` names the folders whose files the Rust compiler refuses
 only when it looks at the program as a whole.
-The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,537 definitions in 2,148 files, 6,311 were
-checked and agreed, and 3,226 were not checked, by the first reason met: a contract 941, C 722, a function value 694, a
-nursery 340, `par for` 160, `yield` 140, `isolate` 86, an invariant 60, a closure 42, a channel 16, a file that `embed`
-would read 16, `for in move` 9.
+The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,570 definitions in 2,148 files, 7,026 were
+checked and agreed, and 2,544 were not checked, by the first reason met: a contract 941, C 757, a nursery 348, `par for`
+162, `yield` 145, `isolate` 89, an invariant 60, a channel 17, a file that `embed` would read 16, `for in move` 9.
 
 Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`).
 At the end `self/` is built once more, under the sanitizers, and run over `self/self.wave`, which takes in all of `self/`,
