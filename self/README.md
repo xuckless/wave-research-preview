@@ -36,6 +36,7 @@ Each file imports only files above it, but for `statements`, `expressions` and `
 | `solving.wave`, `requirements.wave` | Type parameters, their bounds, and what a call does through one |
 | `doing.wave`, `closures.wave`, `handed.wave` | What a function that is held or handed on does, and what a call does through it |
 | `clauses.wave` | Contracts and invariants |
+| `sizes.wave`, `growth.wave` | The limits on the size of types and on copies of generic functions, said of a program as a whole |
 | `matches.wave`, `coverage.wave` | `match`, and whether its arms cover every case |
 | `typedump.wave` | The typed tree, in the form that `wave dump --typed` prints too |
 
@@ -72,7 +73,7 @@ that no file needs any more fails it: programs that use dependencies of a packag
 place, or the codes and places of the mistakes. What `self/` does not check yet has a reason, and each reason a row of
 `UNBUILT`, with the folders where it must not come up. `WHOLE` names the folders whose files the Rust compiler refuses
 only when it looks at the program as a whole.
-The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,577 definitions in 2,151 files, 7,966 were
+The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,613 definitions in 2,153 files, 8,002 were
 checked and agreed, and 1,611 were not checked, by the first reason met: C 785, a nursery 362, `par for` 166, `yield`
 163, `isolate` 93, a channel 17, a file that `embed` would read 16, `for in move` 9.
 
