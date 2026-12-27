@@ -34,7 +34,8 @@ fn place_of(s: world.sig, r: world.reach) -> i64 {
 // Whether each place that `s` may lend from is one that `want` names, or lies in one.
 fn lends_within(s: world.sig, want: world.sig) -> bool {
     for r in s.from {
-        var named = false
+        // What lasts as long as the program is less than any place.
+        var named = r.param == "const"
         for over in want.from {
             if place_of(want, over) == place_of(s, r) and len(over.fields) <= len(r.fields) and r.fields[..len(over.fields)] == over.fields { named = true }
         }

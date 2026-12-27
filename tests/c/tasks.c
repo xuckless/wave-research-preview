@@ -50,7 +50,7 @@ typedef struct {
   int count, notes;
 } world;
 /// What a task takes along: a sender for each channel or none, and the nurseries around it.
-typedef struct { world *w; const node *body; nursery *around[DEEP]; int depth; wave_sender *senders[CHANNELS]; } captures;
+typedef struct { world *w; const node *body; nursery *around[DEEP]; bool sized[DEEP]; int depth; wave_sender *senders[CHANNELS]; } captures;
 
 static void note(task *t, int id, const char *what) {
   if (((captures *)t->frame)->w->notes++ < MOST_NOTES) printf("%llu.%d%s@%llu ", (unsigned long long)t->id, id, what, (unsigned long long)wave_now(t->x) / 1000000);
@@ -70,10 +70,19 @@ static void note_taken(task *t, const node *s, int *item) {
   note(t, s->id, text);
   wave_free(item, 1, sizeof *item);
 }
-/// A task whose frame begins as zero.
-static void *spawn(task *t, nursery *n, step (*run)(task *, void *), wave_at at) {
-  void *frame = wave_spawn(t, n, run, at);
+/// A task whose frame begins as zero, in that slot if the nursery has so many.
+static void *spawn_in(task *t, nursery *n, task *slot, step (*run)(task *, void *), wave_at at) {
+  void *frame = slot ? wave_spawn_in(t, n, slot, run, at) : wave_spawn(t, n, run, at);
   return n->room ? memset(frame, 0, n->room) : frame;
+}
+static void *spawn(task *t, nursery *n, step (*run)(task *, void *), wave_at at) { return spawn_in(t, n, NULL, run, at); }
+/// The places of a nursery of a fixed size, which the compiler puts into a frame. Nothing if it grows.
+static char *places(nursery *n, int count) {
+  if (!count) return NULL;
+  char *slots = aligned_alloc(16, (size_t)count * (sizeof(task) + n->room));
+  CHECK(slots);
+  wave_add_slots(n, slots, count);
+  return slots;
 }
 /// Statements that need no wait. The rest are written once for each lowering.
 static void at_once(task *t, captures *c, const node *s) {
@@ -84,12 +93,12 @@ static void at_once(task *t, captures *c, const node *s) {
     case 'X': wave_sender_drop(c->senders[s->a]), c->senders[s->a] = NULL; break;
   }
 }
-static captures *start_task(task *t, captures *c, const node *s, step (*run)(task *, void *)) {
-  if (c->w->count++ >= MOST_TASKS) return NULL;
-  captures *k = spawn(t, c->around[c->depth - 1 - s->a], run, place(s));
+static captures *start_task(task *t, captures *c, const node *s, task *slot, step (*run)(task *, void *)) {
+  captures *k = spawn_in(t, c->around[c->depth - 1 - s->a], slot, run, place(s));
   // Lexically, what is around the task is what is around the nursery it belongs to.
   *k = (captures){.w = c->w, .body = s->body, .depth = c->depth - s->a};
   memcpy(k->around, c->around, sizeof k->around);
+  memcpy(k->sized, c->sized, sizeof k->sized);
   for (int i = 0; i < CHANNELS; i++) {
     if (!c->senders[i]) continue;
     if (s->b >> i & 1) k->senders[i] = wave_sender_copy(c->senders[i]);
@@ -108,7 +117,7 @@ static void finish(task *t, captures *c, ending how) {
 static ending joined(task *t, const node *s, nursery *n, step how) {
   if (how == GONE) return CUT;
   note(t, s->id, (const char *[]){"over", "failed", "late"}[n->end]);
-  return n->end != OPEN && s->b ? FAILS : FINE;
+  return n->end != OPEN && s->b & 1 ? FAILS : FINE;
 }
 
 // ---- with a thread for each task: as a compiler would write it for a stack
@@ -164,13 +173,27 @@ static ending statement(task *t, captures *c, const node *s) {
     case 'Y': {
       nursery n;
       wave_nursery_open(t, &n, sizeof(captures), at);
+      char *slots = places(&n, s->b >> 1);
       if (s->a >= 0) wave_within(&n, MS(s->a));
+      c->sized[c->depth] = slots;
       c->around[c->depth++] = &n;
       if (block(t, c, s->body) == FAILS) wave_fail(&n);
       c->depth--;
-      return joined(t, s, &n, wave_await(&w, wave_join(t, &w, &n, at)));
+      step ended = wave_await(&w, wave_join(t, &w, &n, at));
+      free(slots);
+      return joined(t, s, &n, ended);
     }
-    case 'P': start_task(t, c, s, task_on_thread); return FINE;
+    case 'P': {
+      if (c->w->count++ >= MOST_TASKS) return FINE;
+      task *slot = NULL;
+      if (c->sized[c->depth - 1 - s->a]) {
+        wave_await(&w, wave_take_place(t, &w, c->around[c->depth - 1 - s->a], at));
+        slot = w.into;
+      }
+      start_task(t, c, s, slot, task_on_thread);
+      // It has started, and now the cancel counts.
+      return slot && t->scope->cancelled ? CUT : FINE;
+    }
     case 'L': for (int i = 0; i < s->a; i++) { ending how = block(t, c, s->body); if (how != FINE) return how; } return FINE;
     case 'E': return FAILS;
     default: at_once(t, c, s); return FINE;
@@ -194,7 +217,7 @@ static ending block(task *t, captures *c, const node *s) {
 // ---- as state machines: the same statements, with all that lives across a pause in the frame
 
 /// One block that is under way, and the statement in it. `at` counts the pauses that the statement has passed.
-typedef struct { const node *s, *later[DEFERS]; int n, at, round; ending how; bool in_defer; wave_wait w; nursery nursery; scope shield; wave_slot slot; int *item; } level;
+typedef struct { const node *s, *later[DEFERS]; int n, at, round; ending how; bool in_defer; wave_wait w; nursery nursery; char *places; scope shield; wave_slot slot; int *item; } level;
 /// The captures come first, so that both lowerings start a task alike.
 typedef struct { captures c; int top; bool begun; level levels[LEVELS]; } machine;
 
@@ -279,7 +302,9 @@ static step task_as_machine(task *t, void *frame) {
       case 'Y':
         if (l->at == 0) {
           wave_nursery_open(t, &l->nursery, sizeof(machine), place(s));
+          l->places = places(&l->nursery, s->b >> 1);
           if (s->a >= 0) wave_within(&l->nursery, MS(s->a));
+          c->sized[c->depth] = l->places;
           c->around[c->depth++] = &l->nursery;
           l->at = 2;
           push(m, s->body);
@@ -291,10 +316,18 @@ static step task_as_machine(task *t, void *frame) {
           l->at = 0;
         }
         WAIT(wave_join(t, &l->w, &l->nursery, place(s)))
+        free(l->places);
         l->round = joined(t, s, &l->nursery, how);
         if (l->round != FINE) LEAVE(l->round)
         NEXT
-      case 'P': start_task(t, c, s, task_as_machine); NEXT
+      case 'P': {
+        bool sized = c->sized[c->depth - 1 - s->a];
+        if (l->at == 0 && c->w->count++ >= MOST_TASKS) NEXT
+        if (sized) { WAIT(wave_take_place(t, &l->w, c->around[c->depth - 1 - s->a], place(s))) }
+        start_task(t, c, s, sized ? l->w.into : NULL, task_as_machine);
+        if (sized && t->scope->cancelled) LEAVE(CUT)
+        NEXT
+      }
       case 'L':
         if (l->at == 0) l->round = 0, l->at = 1;
         if (l->round++ == s->a) NEXT

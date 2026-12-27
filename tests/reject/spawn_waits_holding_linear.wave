@@ -1,0 +1,12 @@
+// E0402 `await spawn` waits, so it is where a task is cancelled
+type token = linear struct { at: i64 }
+
+fn end(t: move token) { let token(_) = move t }
+
+fn f() fails timed_out needs { suspend, io.clock } {
+    try await nursery[1] n within ms(5) {
+        let held = token(at: 1)
+        await spawn(n, fn() { })
+        end(move held)
+    }
+}

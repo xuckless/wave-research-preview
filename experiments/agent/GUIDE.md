@@ -434,6 +434,9 @@ fn load_both(a: str, b: str) -> string fails fs_err needs { suspend, io.fs.read,
 - A queue still fills up when one task puts in lines and another writes each to a socket, which takes far longer. Decide who waits then: `send` holds up
   whoever puts them in, and `offer` says that there is no room.
 - Cancelled tasks still run their `defer`s, which may wait.
+- `nursery[4] n` runs at most four tasks and needs no `alloc` for them: `await spawn(n, …)` waits for a free place. If its tasks wait for something
+  that the block does only after its `spawn`s, such as a `recv` of what they send, nothing goes on (`deadlock`): do that in a task, started first in
+  a nursery around this one.
 
 ### Channels and signals
 

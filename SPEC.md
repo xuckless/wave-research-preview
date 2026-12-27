@@ -180,11 +180,13 @@ fn tally_line(counts: mut map[string, u32], line: str) needs { alloc } {
 ```
 
 - `from` is always written, and may name several read or `mut` parameters: `from a, b` holds both. It may not name a `move` parameter, which dies with the call.
+- `from const` says that the result lives as long as the program, so the caller holds nothing for it: `fn word(k: kind) -> str from const { match k { a => "one", b => "two" } }`. What may be given is a literal, a constant or a part of one, and what another `from const` function gives. Anything that leads back to a parameter, to a local of the function or to a value without a name is refused (`E0306`). A small value that is copied is no reference, so under `from const` as under `from a` it may be computed. A table of texts is returned by no function, as before (see Compile-time evaluation).
+- `const` stands alone and takes no `mut`. `from a, const` is refused (`E0306`): what comes from `a` may be a literal as it is. An `access fn` and an `iter fn` lend while their body runs, so neither takes it.
 - A read-only result leaves its source readable, even one passed by `mut`: after `let w = word(mut r)`, `len(r.text)` is fine and `skip(mut r)` is not. The function that changed `r` is over, and nothing can change through `w`. The shared types, which do change through a read reference, lend what they hold only in a `lock` block.
 - `from` may also name a place inside a parameter, by a path of fields: `fn text_at(p: parser, i: i64) -> str from p.tree.src`. Then only that place is held, by the rules for disjoint parts, so `p.i += 1` is fine while the text is in use, and changing, moving or lending as `mut` `p`, `p.tree` or `p.tree.src` is not. A path has no index and no call (`E0002`), and goes through the fields of structs, also of one in a `box` (`E0117`). Several may each be a path, as in `from p.a, p.b`.
 - What a function gives back lies in the place that `from` names, and nowhere wider (`E0306`). Where it passes on what another function gave, the two paths are put together: `inner(p.tree)` with `from t.src` gives `p.tree.src`. That holds where the argument is a place, such as a variable, a field of it or a `let` that names one. What a call gave, passed straight on, lies only somewhere in what it came from, and no path is added. The same holds for a `let` of a range, whose items are counted anew.
 - On a `pub` function, and on a method of a `pub` interface and its `impl`, each field on the path is one that callers can see, so that no private field becomes a promise (`E0305`).
-- A method in an `impl` may promise what its interface does or less: each place it names is one that the interface names, or lies in one (`E0108`).
+- A method in an `impl` may promise what its interface does or less: each place it names is one that the interface names, or lies in one (`E0108`). `from const` names no place, so it may stand where the interface says `from x`, and not the other way round.
 - The result of an `access fn` or `iter fn` is lent while its body runs, so a caller holds all of its arguments as before. A path says there what it may yield.
 - The path is part of the signature: `spec.lock` and `context` show it.
 - The body is checked against its own clause. The caller sees only the clause.
@@ -637,14 +639,17 @@ This is about frames. The runtime keeps its timers, and the operations of the sy
 ### Nurseries
 
 - The tasks of a nursery take turns on the thread that opened it, so `spawn` does not need `par`. Only `par for` uses other cores.
-- `nursery n` grows on the heap, so its `spawn` needs `alloc`. Not built yet (`E0001`): `nursery[4] n`, which has four slots and needs no heap, and whose `await spawn(…)` waits for a free one.
+- `nursery n` grows on the heap, so its `spawn` needs `alloc`. `nursery[4] n` has four slots and needs no heap; `await spawn(…)` waits for a free one.
+- The slots of `nursery[k] n` lie in the frame of the function that opens it, each as large as the largest of its tasks' frames, and `facts` shows what that makes the frame. So `k` is a number that is written there, from 1 to 1024 (`E0106`). Every frame has a known size: one that leads back to the function needs `box` (`E0703`), and then that frame comes from the heap, which needs `alloc` as ever.
+- `spawn` without `await` is refused there (`E0701`), since it may wait. A task gives its place back when it ends, however it ends: done, failed or cancelled, and after its cleanup. The place goes to the `spawn` that waits for it.
+- No task can name its own nursery, so the one that waits is the block of the nursery, or of a nursery written within that block. If the tasks wait for something that it does only after its `spawn`, that is a deadlock, and the trap lists it as waiting in `spawn` for a place.
 - A task may capture by reference only variables declared outside the nursery block. Anything else is moved in.
 - A captured variable stays held until the nursery ends, for the parent and its `defer`s too. A captured view must have been bound outside the nursery block.
 - `spawn` takes a closure written on the spot, not a function's name or a closure held in a variable. It may name an outer nursery, but not from a `defer`.
 - A task spawned inside a loop may not capture by `mut`. Its read captures are held for the whole loop, including the condition and the statements before the `spawn`.
 - A nursery's name is not a value. It cannot be passed, stored or captured by a closure.
 - A nursery's value may not be linear, and a linear value may not be returned from inside one.
-- Every spawned task starts, even under cancellation, so moved-in linear values reach their cleanup. A cancelled `await spawn` still waits for its slot and starts the task.
+- Every spawned task starts, even under cancellation, so moved-in linear values reach their cleanup. A cancelled `await spawn` still waits for its slot and starts the task, and then the one that called it ends. So what a task takes along is always dropped or used up by that task. A cancel of the caller alone, such as by a `within` of a nursery around it, does not shorten the wait for a place.
 - Leaving the block waits for the tasks, also by `return` or `break`. The block's own `defer`s run before that wait.
 - When a task ends in a failure, its siblings are cancelled and waited for, and the nursery fails with the first error. The block counts as a task here. A failure also wins over a `return` or `break` with which the block ended.
 - The block's `defer`s and `errdefer`s run when the block ends, before the wait for the tasks. A task that fails after that sets off no `errdefer` of the block.
@@ -668,7 +673,7 @@ This is about frames. The runtime keeps its timers, and the operations of the sy
 The tasks of a thread share one queue, and each runs until it must wait or ends.
 
 - `spawn` puts the new task at the end of the queue, and the parent goes on. A task whose wait is over goes to the end too.
-- An awaited operation that need not wait goes on at once, and counts as a turn, as does going on after a wait. `put`, `offer`, `poll`, `notify` and `spawn` are not turns. At the 64th turn the runtime looks at io and timers, and then a task that is still running goes to the end.
+- An awaited operation that need not wait goes on at once, and counts as a turn, as does going on after a wait. `put`, `offer`, `poll`, `notify` and `spawn` in a nursery that grows are not turns; `await spawn` is one, taken before the new task joins the queue. At the 64th turn the runtime looks at io and timers, and then a task that is still running goes to the end.
 - Timers fire by due time, and by age when that is the same. All that are due fire before any task goes on. A task that ends at the moment its nursery's `within` fires is too late.
 - Items and room in a channel go to whoever has waited longest. An item put after the receiver is gone is dropped.
 - A signal remembers one `notify`, and each `notify` ends one `wait`.
@@ -1901,7 +1906,8 @@ method   = head { clause } block
 head     = "fn" name [ generics ] "(" [ param { "," param } ] ")" [ "->" ret ]
            [ "fails" fail { "|" fail } ] [ needs ]
 param    = name ":" [ "mut" | "move" ] type
-ret      = [ "mut" ] type [ "?" ] [ "from" path { "," path } ]
+ret      = [ "mut" ] type [ "?" ] [ "from" lender { "," lender } ]
+lender   = path | "const"
 fail     = path
 needs    = "needs" "{" [ effect { "," effect } ] "}"
 effect   = [ "await" ] path | "par"

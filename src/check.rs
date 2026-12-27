@@ -64,6 +64,8 @@ const STAYS: &str = "a deferred statement cannot leave, declare or defer";
 pub(crate) const IN_TESTS: &[(&str, &str)] = &[("env", "pretend"), ("proc", "pretend"), ("proc", "pretend_asked"), ("clock", "pretend")];
 
 /// How a task is started, for whoever wrote it another way.
+/// The most that a nursery of a fixed size has room for. Its tasks lie in the frame of one function.
+const PLACES: i128 = 1024;
 const SPAWN: &str = "`await nursery n { spawn(n, fn[…]() { … }) }`";
 
 /// Library functions whose time grows with their input. The rest take the same time whatever they are given.
@@ -2657,9 +2659,12 @@ impl Cx<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn nursery(&mut self, name: &Name, size: Option<i128>, within: Option<Box<Ex>>, body: &ast::Block, want: Option<&Ty>, at: Span, marks: Marks) -> Ex {
-        if size == Some(0) {
-            self.say("E0106", at, "a nursery has room for at least one task".into());
-        }
+        let size = size.map(|n| {
+            if !(1..=PLACES).contains(&n) {
+                self.say("E0106", at, format!("a nursery of a fixed size has room for 1 to {PLACES} tasks, and not {n}")).hint("its tasks lie in the frame of the function; for any number of them write `nursery n`, which needs `alloc`");
+            }
+            n.clamp(1, PLACES) as usize
+        });
         self.scopes.push(Vec::new());
         let local = self.declare(name, Ty::named("nursery"), Origin::Ref { mutable: false });
         self.nurseries.push(Nursery { local, grows: size.is_none(), fails: Vec::new() });
@@ -2689,10 +2694,7 @@ impl Cx<'_> {
             let why = fails.iter().map(Ty::to_string).collect::<Vec<_>>().join(" | ");
             self.unhandled(at, marks.front, format!("this nursery can fail with `{why}`"));
         }
-        if size.is_some() {
-            self.diags.push(Diag::unbuilt(at, "a nursery of a fixed size"));
-        }
-        let e = Ex { at, ty: body.ty.clone(), kind: ExKind::Nursery { name: local, within, body, fails } };
+        let e = Ex { at, ty: body.ty.clone(), kind: ExKind::Nursery { name: local, size, within, body, fails } };
         self.kept(&e);
         e
     }
