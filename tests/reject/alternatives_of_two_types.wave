@@ -1,0 +1,8 @@
+// E0110 one name stands for one value, and these are not of one type
+type either = enum { a(i64), b(string) }
+
+fn f(e: either) -> i64 {
+    match e {
+        a(n) | b(n) => 1,
+    }
+}

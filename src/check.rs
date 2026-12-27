@@ -3988,6 +3988,9 @@ impl Cx<'_> {
                     return Pat::Any;
                 }
                 let known = self.scopes.last().unwrap().iter().find(|s| s.0 == *n).map(|s| s.1).filter(|_| again);
+                if let Some(first) = known.map(|i| self.locals[i].ty.clone()).filter(|first| first != ty && ![first, ty].contains(&&Ty::Never)) {
+                    self.say("E0110", p.at, format!("`{n}` is a `{first}` in the first alternative and a `{ty}` here")).hint("give each its own arm");
+                }
                 Pat::Bind(known.unwrap_or_else(|| self.declare(&Name { at: p.at, text: n.clone() }, ty.clone(), origin)))
             }
             PatternKind::Variant(path, parts) => {
