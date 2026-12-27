@@ -213,3 +213,8 @@ bits there; texts with values in them; slices, closures, `with`, `catch`, `dyn` 
   of its stack is left, so that count is a guess with a margin.
 - **A dump that has no ownership check computes what must not be computed.** The Rust dump first ran its interpreter on
   a constant that moves a value twice, and it panicked. So the dump now runs that check before it computes.
+
+## `else` behind a value
+
+The rule that came with the second join took away a workaround: `else` now stands behind anything that gives an option.
+A helper that existed only to be a call, `context.opt`, is gone. Where the option is only lent, `copy` stands in front.

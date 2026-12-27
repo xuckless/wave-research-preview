@@ -75,7 +75,7 @@ that no file needs any more fails it: programs that use dependencies of a packag
 place, or the codes and places of the mistakes. What `self/` does not check yet has a reason, and each reason a row of
 `UNBUILT`, with the folders where it must not come up. `WHOLE` names the folders whose files the Rust compiler refuses
 only when it looks at the program as a whole.
-The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,676 definitions in 2,156 files, 8,065 were
+The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,748 definitions in 2,179 files, 8,136 were
 checked and agreed, and 1,611 were not checked, by the first reason met: C 785, a nursery 362, `par for` 166, `yield`
 163, `isolate` 93, a channel 17, a file that `embed` would read 16, `for in move` 9. The values of 18 more are not
 computed: a number of a C type 12, a call 4, a library function 2.
