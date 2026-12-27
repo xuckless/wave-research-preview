@@ -202,7 +202,7 @@ static wave_tried wave_net_try(wave_tasks *x, wave_net *n) {
 #endif
       break;
   }
-  __builtin_unreachable();
+  __builtin_trap();
 }
 /// Tries every operation once, in the order in which they began, and says whether anything came of it.
 static bool wave_try_all(wave_tasks *x) {

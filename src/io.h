@@ -371,7 +371,7 @@ static void wave_net_next(wave_net *n, int result) {
 #ifdef WAVE_AWAY
     case IN_WORK:
 #endif
-      __builtin_unreachable();
+      __builtin_trap();
   }
   wave_net_over(n, result);
 }
@@ -510,7 +510,7 @@ static void wave_net_begin(wave_net *n) {
 #ifdef WAVE_AWAY
     case IN_WORK:
 #endif
-      __builtin_unreachable();
+      __builtin_trap();
   }
 }
 
