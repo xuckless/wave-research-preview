@@ -86,6 +86,9 @@ and `__builtin_unreachable` in `tasks.h`. One pointer twice into an export is C'
 | `i < limit` in a `while` (`under`) | The condition calls nothing but `len` | Read in the code |
 | `len <= 2^62 / size` | No list is longer | Elements of size zero |
 
+- A mutex taken again while one is held: directly, in a `par for`, a function that does, a closure, a `defer`, an
+  `access fn`, an `iter fn`, a `show` and a function asked from an isolate are each refused. 2026-12-27.
+
 ## Every kind of expression, and where the roots of a view of that kind come from
 
 Since 2026-12-27 the class of the type decides: what is a view refers into all that its parts do. Every build stops
