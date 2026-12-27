@@ -610,7 +610,11 @@ impl World {
         let Some(part) = self.source.part(at) else { return Some(name.into()) };
         let Some((module, own)) = name.split_once('.') else {
             let mine = whole(&part.module, name);
-            return Some(if self.home(&mine).is_some() { mine } else { self.led(name, at).unwrap_or_else(|| name.into()) });
+            if self.home(&mine).is_some() {
+                return Some(mine);
+            }
+            // Nobody imports the first file, so another one that says a bare name never means what that file calls so.
+            return self.led(name, at).or_else(|| Some(name.into()).filter(|_| part.module.is_empty() || self.home(name) != Some("")));
         };
         match part.names.get(module) {
             Some(m) => Some(whole(m, own)).filter(|_| !leads(module, own)),

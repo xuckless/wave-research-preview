@@ -1,0 +1,15 @@
+// What the first file calls something says nothing about the same name in another file, which nobody else sees.
+import names_helper
+import term
+
+type open = struct { list: bool }
+
+const limit: i64 = 100
+
+fn main() needs { alloc, io.term } {
+    term.print("{open(list: true).list} {limit} {names_helper.opened()}")
+}
+
+test "each file has its own" {
+    assert open(list: true).list and limit == 100 and names_helper.opened() == 2
+}
