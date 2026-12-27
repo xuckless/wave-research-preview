@@ -18,7 +18,7 @@ mod longer;
 mod par;
 
 /// Where `f(x)` is looked up, by the type of `x`. The file's own functions and `core` come on top.
-const NAMESPACES: &[(&str, &[&str])] = &[
+pub(crate) const NAMESPACES: &[(&str, &[&str])] = &[
     ("string", &["string", "str"]),
     ("str", &["str"]),
     ("vec", &["vec", "slice"]),
@@ -53,13 +53,13 @@ const NAMESPACES: &[(&str, &[&str])] = &[
     ("proc.child", &["proc"]),
 ];
 /// These hold types and need no import.
-const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "ringbuf", "blob", "items", "channel", "signal", "atomic", "hook", "mutex"];
+pub(crate) const ALWAYS: &[&str] = &["core", "option", "vec", "slice", "map", "store", "pool", "str", "string", "array", "buf", "ringbuf", "blob", "items", "channel", "signal", "atomic", "hook", "mutex"];
 
 /// A `defer` runs while its block is already being left.
 const STAYS: &str = "a deferred statement cannot leave, declare or defer";
 
 /// Library functions that say what a `test` finds, so that nothing outside of its own block can call them.
-const IN_TESTS: &[(&str, &str)] = &[("env", "pretend"), ("proc", "pretend"), ("proc", "pretend_asked"), ("clock", "pretend")];
+pub(crate) const IN_TESTS: &[(&str, &str)] = &[("env", "pretend"), ("proc", "pretend"), ("proc", "pretend_asked"), ("clock", "pretend")];
 
 /// How a task is started, for whoever wrote it another way.
 const SPAWN: &str = "`await nursery n { spawn(n, fn[…]() { … }) }`";
@@ -490,6 +490,7 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
             ItemKind::Interface(..) => {}
         }
     }
+    p.said_in_items = cx.diags.len();
     let shapes = Shapes::new(&p);
     for f in &p.fns {
         cx.def = f.name.clone();

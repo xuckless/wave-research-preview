@@ -207,6 +207,8 @@ pub enum Pat {
 
 #[derive(Debug, Default, Clone)]
 pub struct Program {
+    /// How many of the findings of `check` were made item by item, before it looks at the program as a whole.
+    pub said_in_items: usize,
     pub fns: Vec<Func>,
     /// Where each of them stands, by module and name.
     places: Table<String, Table<String, usize>>,

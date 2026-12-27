@@ -9,6 +9,7 @@ mod check;
 mod ci;
 mod clause;
 mod collected;
+mod typed;
 mod content;
 mod context;
 mod cpu;
@@ -161,6 +162,12 @@ fn command() -> ExitCode {
     // Nor are these, which are there for the names and types of `self/`.
     if let ["dump", "--tables"] = words[..] {
         print!("{}", collected::tables());
+        return ExitCode::SUCCESS;
+    }
+    if let ["dump", "--typed", paths @ ..] = &words[..] {
+        for path in paths {
+            print!("== {path}\n{}", load(path).map_or_else(|_| "part before\n".into(), typed::typed));
+        }
         return ExitCode::SUCCESS;
     }
     if let ["dump", which @ ("--names" | "--library"), paths @ ..] = &words[..] {
