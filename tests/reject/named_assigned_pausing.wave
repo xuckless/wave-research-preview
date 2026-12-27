@@ -1,0 +1,12 @@
+// E0503 `await p` pays for the pause of the given function, not of one that is put in its place
+fn naps() needs { suspend } {
+    let n = signal.new()
+    notify(n)
+    await wait(n)
+}
+fn quiet() { }
+fn f(p: move fnptr()) needs { alloc, await p } {
+    p = naps
+    await box p()
+}
+fn main() needs { alloc } { f(quiet) }

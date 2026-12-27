@@ -1,0 +1,10 @@
+// E0503 a parameter that the clause names takes only what was got from it
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+
+fn f(p: move fnptr() needs { io.term }) needs { p } {
+    p = says
+    p()
+}
+fn main() { f(quiet) }

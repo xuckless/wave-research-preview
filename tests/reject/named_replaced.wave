@@ -1,0 +1,10 @@
+// E0110 `replace` puts there what it is given
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+
+fn f(p: move fnptr() needs { io.term }) needs { p } {
+    _ = replace(mut p, says)
+    p()
+}
+fn main() { f(quiet) }

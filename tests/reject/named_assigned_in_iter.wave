@@ -1,0 +1,11 @@
+// E0503 and so is an `iter fn`
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+
+iter fn each(p: move fnptr() needs { io.term }) -> i64 needs { p } {
+    p = says
+    p()
+    yield 1
+}
+fn main() { for x in each(quiet) { } }

@@ -38,7 +38,7 @@ What each one showed is in `EVIDENCE.md` and in the evidence table of `SPEC.md`.
 | `experiments/async/bench/` | What Wave's tasks will be measured against: echo and HTTP servers in C, Go and Rust, one load generator, and `run.py` |
 
 ```
-for f in Freeze Linear Roots Joined Cancel Signs Blocks Hook Lock; do lean proofs/$f.lean; done      # Lean 4.37.1, no libraries
+for f in Freeze Linear Roots Joined Cancel Signs Tasks Blocks Hook Lock; do lean proofs/$f.lean; done      # Lean 4.36.0, no libraries
 python3 tools/parse.py SPEC.md examples/*.wave
 python3 experiments/freeze_fuzz.py none 11 300000       # try coro, restore, scope or spawnfreeze to see a rule fail
 python3 experiments/roots_fuzz.py none 11 125000         # or the name of a rule, to switch it off

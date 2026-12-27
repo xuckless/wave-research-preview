@@ -1,0 +1,12 @@
+// E0503 one arm that assigns is enough
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+
+fn f(p: move fnptr() needs { io.term }, b: bool) needs { p } {
+    if b {
+        p = says
+    }
+    p()
+}
+fn main() { f(quiet, true) }

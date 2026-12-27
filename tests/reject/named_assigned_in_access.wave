@@ -1,0 +1,15 @@
+// E0503 an `access fn` is a function like any other
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+
+type cell = struct { n: i64 }
+access fn at(c: mut cell, p: move fnptr() needs { io.term }) -> mut i64 from c needs { p } {
+    p = says
+    p()
+    yield mut c.n
+}
+fn main() {
+    var c = cell(n: 0)
+    with mut n = at(mut c, quiet) { n += 1 }
+}
