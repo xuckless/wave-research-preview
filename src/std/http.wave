@@ -183,7 +183,7 @@ type state = copy enum {
 } derives eq
 
 // What a client asked last and got no reply to yet. A reply to `HEAD` tells a length and has no body.
-type question = copy enum { nothing, head, other } derives eq
+type question = copy enum { nothing, head, upgrade, other } derives eq
 
 pub type reader = struct {
     // That of the message that `next` is at, from when it found `head`.
@@ -242,6 +242,18 @@ pub fn asks(r: mut reader, method: str) needs {}
     }
     r.asked = if method == "HEAD" { question.head } else { other }
 }
+
+// In the place of `asks`, for a request to speak another protocol: `101` is then a reply like any other, and what comes
+// behind its head is in `rest`.
+pub fn asks_upgrade(r: mut reader) needs {}
+    changes r
+{
+    asks(mut r, "GET")
+    r.asked = upgrade
+}
+
+// What was given and belongs to no message that `next` has read so far.
+pub fn rest(r: reader) -> slice[u8] from r needs {} { lines.rest(r.lines)[r.lent..len(lines.rest(r.lines))] }
 
 // The part of the body that `next` found. Only until the reader is asked for more or given more.
 pub fn part(r: reader) -> slice[u8] from r needs {} { lines.rest(r.lines)[0..r.lent] }
@@ -518,15 +530,18 @@ fn end_head(r: mut reader) -> bool fails http_err needs { alloc } {
         if length < 0 { length = 0 }
     } else {
         if h.status < 200 {
-            // Nobody asked for another protocol.
-            if h.status == 101 { fail not_built }
-            r.interim += 1
-            if r.interim > most_interim { fail unasked }
-            r.state = between
-            return false
+            if h.status == 101 {
+                // Nobody asked for another protocol.
+                if r.asked != upgrade { fail not_built }
+            } else {
+                r.interim += 1
+                if r.interim > most_interim { fail unasked }
+                r.state = between
+                return false
+            }
         }
         r.interim = 0
-        if r.asked == question.head or h.status == 204 or h.status == 304 {
+        if r.asked == question.head or h.status == 101 or h.status == 204 or h.status == 304 {
             length = 0
             codings = 0
         }
@@ -607,7 +622,7 @@ pub type field = struct { pub name: string, pub value: string }
 pub type size = copy enum { nothing, exactly(i64), chunks } derives eq
 
 // What a reply has to know of the request that it answers.
-pub type asked = copy struct { shows_body: bool, minor: i64, stays: bool }
+pub type asked = copy struct { shows_body: bool, minor: i64, stays: bool, upgrades: bool }
 
 type left = copy enum { idle, counted(i64), chunked, open, hidden } derives eq
 
@@ -629,10 +644,14 @@ pub fn sent(w: mut writer) needs {}
 // and `stays` does too.
 pub fn asked_in(r: reader, stays: bool) -> asked needs {} { asked_in_head(r.head, stays and r.stays) }
 
-fn asked_in_head(h: head, stays: bool) -> asked needs {} { asked(shows_body: method(h) != "HEAD", minor: h.minor, stays: stays) }
+fn asked_in_head(h: head, stays: bool) -> asked needs {} {
+    var upgrades = false
+    with _ = value_of(h, "upgrade") { upgrades = true } else { }
+    asked(shows_body: method(h) != "HEAD", minor: h.minor, stays: stays, upgrades: upgrades)
+}
 
 // In the place of `asked_in`, for the answer to a request that was refused.
-pub fn for_refused() -> asked needs {} { asked(shows_body: true, minor: 1, stays: false) }
+pub fn for_refused() -> asked needs {} { asked(shows_body: true, minor: 1, stays: false, upgrades: false) }
 
 // Begins a reply. To a client of version 1.0, which knows no chunks, a body of unknown length goes on until the connection
 // ends.
@@ -654,6 +673,34 @@ pub fn put_reply(w: mut writer, a: asked, status: i64, fields: slice[field], siz
     if not a.stays or open { append(mut w.out, bytes("Connection: close\r\n")) }
     append(mut w.out, bytes("\r\n"))
     w.left = if bodiless or not a.shows_body { hidden } else if open { left.open } else { left_of(size) }
+}
+
+// The reply `101`, after which the connection speaks what the fields say. It is HTTP no longer.
+pub fn put_switch(w: mut writer, fields: slice[field]) fails http_err needs { alloc }
+    changes w
+{
+    assert w.left == idle
+    let from = len(w.out)
+    append(mut w.out, bytes("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n"))
+    put_fields(mut w.out, fields, "") catch e {
+        while len(w.out) > from { _ = pop(mut w.out) }
+        fail e
+    }
+    append(mut w.out, bytes("\r\n"))
+}
+
+// A request for `target` to speak `protocol`.
+pub fn put_upgrade(w: mut writer, target: str, host: str, protocol: str, fields: slice[field]) fails http_err needs { alloc }
+    changes w
+{
+    var said: vec[field] = [field(name: "Upgrade", value: copy protocol)]
+    for f in fields { push(mut said, field(name: copy f.name, value: copy f.value)) }
+    let from = len(w.out)
+    try put_request(mut w, "GET", target, host, said, nothing)
+    // It ends the head with an empty line, in front of which this goes.
+    _ = pop(mut w.out)
+    _ = pop(mut w.out)
+    append(mut w.out, bytes("Connection: Upgrade\r\n\r\n"))
 }
 
 // What a client that `waits` is told, so that it goes on.
@@ -1073,7 +1120,7 @@ pub fn converse[s: isolate.value](
         ok(_) => { },
         // The isolate is gone, with what it had. The connection is not.
         err(_) => match t.owed {
-            some(a) => await refuse(mut l, mut wire, most, 500, asked(shows_body: a.shows_body, minor: a.minor, stays: false)),
+            some(a) => await refuse(mut l, mut wire, most, 500, asked(shows_body: a.shows_body, minor: a.minor, stays: false, upgrades: false)),
             none => { },
         },
     }
@@ -1124,7 +1171,7 @@ fn replied(l: mut link, wire: mut fn(move wire_op) -> passed, t: mut talking, mo
         ok(made) => made,
         // A reply that cannot be written is a mistake of `answer`.
         err(_) => {
-            await refuse(mut l, mut wire, most, 500, asked(shows_body: a.shows_body, minor: a.minor, stays: false))
+            await refuse(mut l, mut wire, most, 500, asked(shows_body: a.shows_body, minor: a.minor, stays: false, upgrades: false))
             return false
         },
     }
@@ -1408,7 +1455,7 @@ test "what is written" {
     put_end(mut w) catch _ { }
     assert text_of(w) == "POST /a?b HTTP/1.1\r\nHost: x:1\r\nA: b\r\nContent-Length: 3\r\n\r\nabc"
     sent(mut w)
-    for a in [asked(shows_body: true, minor: 1, stays: true), asked(shows_body: false, minor: 1, stays: true), asked(shows_body: true, minor: 0, stays: false)] {
+    for a in [asked(shows_body: true, minor: 1, stays: true, upgrades: false), asked(shows_body: false, minor: 1, stays: true, upgrades: false), asked(shows_body: true, minor: 0, stays: false, upgrades: false)] {
         put_all(mut w, a, ["0123456789abcdef", "", "g"], chunks) catch _ { }
     }
     let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
@@ -1487,7 +1534,7 @@ fn after_one_who_never_reads(size: i64) -> string fails net_err | timed_out need
 
 test "who never reads is sent away, also while it waits to be told to go on" {
     // The direction to a client has room for 65,536 bytes here. With what stands around it, the first reply fills that.
-    let around = len(written_reply(text(200, repeat("x", 60_000)), asked(shows_body: true, minor: 1, stays: true)) catch _ { [] }) - 60_000
+    let around = len(written_reply(text(200, repeat("x", 60_000)), asked(shows_body: true, minor: 1, stays: true, upgrades: false)) catch _ { [] }) - 60_000
     for more in 0..3 { assert (catch await after_one_who_never_reads(65_535 - around - 2 + more)) == ok("4") }
 }
 
