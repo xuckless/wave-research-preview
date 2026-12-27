@@ -205,7 +205,7 @@ enum Change {
 #[test]
 fn c_that_is_kept_is_what_would_be_made() {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kept-{}", std::process::id()));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kept-c-{}", std::process::id()));
     let change = |file: &str, to: &Change| {
         let path = dir.join(file);
         let _ = std::fs::remove_file(&path);
