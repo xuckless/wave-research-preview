@@ -34,6 +34,7 @@ FILLED = [
     (["{{inside t1}} {{fill main}}[{{a}}{{hole more}}?{{end}}]{{end}}\n{{fill title}}T{{end}}", "{{inside t2}}{{fill body}}<main>{{hole main}}{{end}}</main>{{end}}", "<title>{{hole title}}no{{end}}</title>{{hole body}}{{end}}{{hole foot}}F{{end}}"], "<title>T</title><main>[x&lt;y?]</main>F"),
     (["<p {{if t}}hidden{{end}} {{if t}}class='{{a}}'{{else}}id=b{{end}}>"], "<p hidden class='x&lt;y'>"),
     (["{{unsafe a}}"], "x<y"),
+    (["<p hx-on:click='f()' hx-confirm='Sure?' hx-put='/p/{{a}}' data-hx-prompt='{{a}}'>"], "<p hx-on:click='f()' hx-confirm='Sure?' hx-put='/p/x%3Cy' data-hx-prompt='x&lt;y'>"),
     (["<script>f({{o}}, {{l}}, {{nil or \"-\"}})</script><script type='application/json'>{{o}}</script>"], '<script>f( {"p":{"q":"deep"}} ,  ["1","2"] , "-")</script><script type=\'application/json\'> {"p":{"q":"deep"}} </script>'),
     (["<p style='width: {{n}}px'>"], "<p style='width: -5px'>"),
 ]
@@ -65,15 +66,16 @@ MISREAD = [
     ("a < b", "no tag begins like this"), ("<title><b></title>", "there are no tags in"), ("<script>f(\"</scr{{a}}\")</script>", "could begin the end"), ("<script>x = '<!--'</script>", "may not see the end"), ("<!-->", "ends this comment at once"), ("<!-{{if t}}-{{end}}-->", "no tag begins like this"), ("<!--{{if t}}>{{end}}-->", "cannot be cut here"), ("<!-- a -- b -->", "has to be its end"), ("<p =a>", "name of an attribute has to be here"), ("<p a=b'c>", "has to stand in quotes"), ("<p a=>", "has to stand in quotes"), ("</p{{a}}>", "cannot be cut here"), ("</p a='b'>", "`>` has to be here"), ("<plaintext>", "nothing ends"),
     ("<script/>", "give it an end of its own"),
     # What htmx reads behind `data-` is what it reads without.
-    ("<p data-hx-on:click='{{a}}'>", "is code, or not known"), ("<p DATA-HX-On--htmx-load='{{a}}'>", "is code, or not known"), ("<p data-hx-on::load='{{a}}'>", "is code, or not known"), ("<p data-hx-vals='{{a}}'>", "is code, or not known"), ("<p data-hx-get='{{a}}'>", "is code, or not known"), ("<p data-sse-connect='{{a}}'>", "is code, or not known"), ("<p data-ws-connect='{{a}}'>", "is code, or not known"),
+    ("<p data-hx-on:click='{{a}}'>", "is code, or not known"), ("<p DATA-HX-On--htmx-load='{{a}}'>", "is code, or not known"), ("<p data-hx-on::load='{{a}}'>", "is code, or not known"), ("<p data-hx-vals='{{a}}'>", "is code, or not known"), ("<p data-sse-connect='{{a}}'>", "is code, or not known"), ("<p data-ws-connect='{{a}}'>", "is code, or not known"),
+    ("<p hx-get='{{a}}'>", "has to begin in the template"), ("<p Data-HX-Replace-URL='{{a}}'>", "has to begin in the template"), ("<p hx-post='//{{a}}/x'>", "from which host"), ("<p hx-delete='js:{{a}}'>", "does not say what kind"), ("<p data-hx-prompt='{{unsafe a}}'>", "between tags only"), ("<p hx-confirm='Delete {{a}}?'>", "is code, or not known"),
 ]
 
 # Each place where a value may stand, with what a reader finds there: the text itself, an address of the page, a part of one, a value
 # of a script, or a number.
 PLACES = {
-    "text": ["<p>{{v}}</p>", "<title>{{v}}</title>", "<textarea>a{{v}}</textarea>", "<svg><text x='1'>{{v}}</text></svg>", '<p title="{{v}}">', "<p title='{{v}}'>", "<p aria-label='{{v}}'>", "<p data-price='{{v}}'>", "<input value='{{v}}'/>", "<meta name='a' content='{{v}}'>", "<a class='b' id = '{{v}}'>", "<P TITLE='{{v}}'>"],
+    "text": ["<p>{{v}}</p>", "<title>{{v}}</title>", "<textarea>a{{v}}</textarea>", "<svg><text x='1'>{{v}}</text></svg>", '<p title="{{v}}">', "<p title='{{v}}'>", "<p aria-label='{{v}}'>", "<p data-price='{{v}}'>", "<input value='{{v}}'/>", "<meta name='a' content='{{v}}'>", "<a class='b' id = '{{v}}'>", "<p hx-prompt='{{v}}'>", "<p data-hx-prompt='{{v}}'>", "<P TITLE='{{v}}'>"],
     "address": ["<a href='{{v}}'>", '<img src="{{v}}">', "<form action=' {{v}}'>", "<button formaction='{{v}}'>", "<p data-url='{{v}}'>", "<p data-href='{{v}}'>", "<p data-img-src='{{v}}'>", "<svg><a xlink:href='{{v}}'></a></svg>", "<link rel='canonical' href='{{v}}'>"],
-    "part": ["<a href='/a/{{v}}/b'>", "<a href='/a?b={{v}}&amp;c'>", '<a href="?{{v}}">', "<a href='#{{v}}'>", "<a href='a{{v}}'>", "<a href='https://b.example/{{v}}'>", "<a href='https://{{v}}.b.example/'>", "<a href='mailto:{{v}}'>", "<script src='/a/{{v}}.js'></script>", "<img srcset='/a/{{v}} 1x, b{{v}} 2x'>"],
+    "part": ["<a href='/a/{{v}}/b'>", "<a href='/a?b={{v}}&amp;c'>", '<a href="?{{v}}">', "<a href='#{{v}}'>", "<a href='a{{v}}'>", "<a href='https://b.example/{{v}}'>", "<a href='https://{{v}}.b.example/'>", "<a href='mailto:{{v}}'>", "<script src='/a/{{v}}.js'></script>", "<img srcset='/a/{{v}} 1x, b{{v}} 2x'>", "<p hx-get='/a/{{v}}'>", "<p data-hx-post='?b={{v}}'>", "<p hx-patch='https://b.example/{{v}}'>", "<p hx-push-url='#{{v}}'>"],
     "script": ["<script>f({{v}})</script>", "<script>var x = {{v}}, y = [{{v}}]</script>", "<script type='module'>let o = {a: {{v}} }\nf(1 + {{v}})</script>", "<script>f(1 / 2, /[/\"]/, '\"', {{v}}) // '</script>", "<script type='application/json'>{{v}}</script>", "<script type='application/ld+json'>{\"a\": {{v}} }</script>"],
 }
 DECEIVING = [
@@ -110,7 +112,7 @@ class Reader(html.parser.HTMLParser):
         self.found.append(("!", data))
 
 
-ADDRESSES = {"href", "src", "action", "formaction", "cite", "poster", "background", "longdesc", "xlink:href", "data-url", "data-href", "data-img-src", "data"}
+ADDRESSES = {"href", "src", "action", "formaction", "cite", "poster", "background", "longdesc", "xlink:href", "data-url", "data-href", "data-img-src", "data", "hx-get", "data-hx-post", "hx-patch", "hx-push-url"}
 
 
 def kind_of(address):
