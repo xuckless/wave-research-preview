@@ -1272,9 +1272,70 @@ fn the_compiler_in_wave_agrees_with_this_one() {
     });
     report(differs.collect());
     assert_eq!(theirs.len(), files.len());
+    same_names(root, &program, &files);
     let mut verify = sanitized(&program);
     verify.arg("verify");
     said(verify);
+}
+
+/// Where `self/` collects another thing than this compiler: the folder, what the two say first, in how many files, and why.
+/// A row that no longer holds fails the test.
+const NOT_YET: &[(&str, &str, &str, usize, &str)] = &[
+    ("packages/brotli/examples/", "part none", "part unread", 1, "self/ reads no dependencies of a package"),
+    ("tests/brotli/", "part none", "part unread", 1, "self/ reads no dependencies of a package"),
+    ("tests/tls/", "part none", "part unread", 1, "self/ reads no dependencies of a package"),
+    ("tests/packages/", "part none", "part unread", 24, "self/ reads no dependencies of a package"),
+    ("tests/packages/", "part imports", "part unread", 3, "self/ reads no dependencies of a package"),
+    ("tests/packages/", "part project", "part unread", 2, "self/ reads no dependencies of a package"),
+    ("tests/packages/", "part project", "part none", 6, "self/ does not check `wave.toml`"),
+    ("tests/c/modules/geo/", "part project", "part none", 1, "self/ does not check `wave.toml`"),
+    ("tests/reject/module_link_out/", "part imports", "part none", 1, "Wave cannot say where a link leads"),
+];
+
+/// Names and types: the tables that `self/` has are those of this compiler, and it collects the same of every program, or
+/// refuses the same at the same places. What only this compiler checks, C (`c`) and all behind declarations (`later`), is
+/// told apart in its dump.
+fn same_names(root: &Path, program: &Path, files: &[&Path]) {
+    let tables = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["dump", "--tables"]));
+    assert_eq!(tables.1, std::fs::read_to_string(root.join("self/tables.wave")).unwrap(), "write self/tables.wave with `wave dump --tables`");
+    let said = |mut command: Command, files: &[&Path]| {
+        let (ok, text) = output(command.args(files).current_dir(root));
+        assert!(ok, "{text}");
+        let chunks = text.split("\n== ").map(|s| {
+            let lines = s.trim_start_matches("== ").trim_end().lines();
+            lines.filter(|l| !l.starts_with("c ") && !l.starts_with("later ")).map(str::to_string).collect::<Vec<_>>()
+        });
+        chunks.collect::<Vec<_>>()
+    };
+    let of = |word: &str, files: &[&Path]| {
+        let mut ours = Command::new(env!("CARGO_BIN_EXE_wave"));
+        ours.args(["dump", &format!("--{word}")]);
+        let mut theirs = sanitized(program);
+        theirs.arg(word);
+        let (ours, theirs) = (said(ours, files), said(theirs, files));
+        assert_eq!((ours.len(), theirs.len()), (files.len(), files.len()));
+        ours.into_iter().zip(theirs)
+    };
+    let mut counts = vec![0; NOT_YET.len()];
+    let mut wrong = Vec::new();
+    for (file, (a, b)) in files.iter().zip(of("names", files)).filter(|(_, (a, b))| a != b) {
+        let first = |v: &[String]| v.get(1).cloned().unwrap_or_default();
+        let path = file.to_string_lossy().replace('\\', "/");
+        match NOT_YET.iter().position(|row| path.starts_with(row.0) && first(&a) == row.1 && first(&b) == row.2) {
+            Some(row) => counts[row] += 1,
+            None => {
+                let line = a.iter().zip(&b).position(|(a, b)| a != b).unwrap_or_else(|| a.len().min(b.len()));
+                wrong.push(format!("{path}, line {line} of its names: {:?} here and {:?} there", a.get(line), b.get(line)));
+            }
+        }
+    }
+    let stale = NOT_YET.iter().zip(&counts).filter(|(row, n)| row.3 != **n).map(|(row, n)| format!("the row for {} ({} to {}) says {} files, and {n} differ so", row.0, row.1, row.2, row.3));
+    wrong.extend(stale);
+    report(wrong);
+    let one = [Path::new("self/span.wave")];
+    for (a, b) in of("library", &one) {
+        assert_eq!(a, b, "std.wave is read in another way");
+    }
 }
 
 /// Arguments and indexes in any number are refused, and not read until the stack is full.
