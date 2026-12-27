@@ -84,6 +84,9 @@ are read and the process started once in each run, which is in the number.
 | | parse | 167 (160-275) | 112 (107-135) | 0.67 |
 | | fmt | 206 (203-207) | 185 (182-187) | 0.90 |
 
+On an i7-14700F with 28 threads, shared: the load was 6 to 8, with a busy Python process beside all of it and a Rust build
+at the start. Rust is `cargo build --release`, `self/` is `wave build`.
+
 `names` loads a program from the disk with all that it imports and collects it, against the same in Rust. 100 rounds in each
 run, milliseconds for one round, the middle of 9 runs and the least and most:
 
@@ -95,11 +98,8 @@ run, milliseconds for one round, the middle of 9 runs and the least and most:
 | `examples/pages/pages.wave` | 19.5 (18.6-39.8) | 13.3 (12.5-23.5) | 0.68 |
 | `self/self.wave` | 22.1 (21.8-22.3) | 15.0 (14.7-15.3) | 0.68 |
 
-Here the load was 7 to 27, which the spread of `jq` shows. Rust also checks what stands between Wave and C, and `self/` does
-not, so the two again do not do quite the same work.
-
-For the first table, on an i7-14700F with 28 threads, shared: the load was 6 to 8, with a busy Python process beside all of it and a Rust build
-at the start. Rust is `cargo build --release`, `self/` is `wave build`.
+The same machine, with a load of 7 to 27, which the spread of `jq` shows. Rust also checks what stands between Wave and C,
+and `self/` does not, so the two again do not do quite the same work.
 
 `self/` is not slower, so nothing was profiled. That it is faster is no statement about the languages: the two do not do
 the same work. A token of `self/` is its kind and place, while the Rust lexer owns a `String` for each name and copies
