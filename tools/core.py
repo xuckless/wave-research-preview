@@ -1062,8 +1062,22 @@ def without_plain(p):
             e[:] = ["bind", e[3], None, ["num", 0], ["ite", ["num", 1], e[4], e[5]]]
 
 
+def with_limits(p):
+    """A function that names a parameter whose type has a limit says that limit too, and so does who calls it."""
+    for f in p["fns"]:
+        limits = [n for j, a in enumerate((f["p"], f["q"])) if a["type"][0] == "fn" and not a["open"] and named(f["needs"], j) is not None for n in a["type"][6]]
+        f["needs"] = tuple(sorted({*f["needs"], *limits}))
+    while True:
+        more = [{*f["needs"], *(n for e in walk({"fns": [f]}) if e[0] == "call" for n in p["fns"][e[1]]["needs"] if n[0] == "atom")} for f in p["fns"]]
+        if all(len(m) == len(f["needs"]) for m, f in zip(more, p["fns"])):
+            return
+        for f, m in zip(p["fns"], more):
+            f["needs"] = tuple(sorted(m))
+
+
 # What only the core refuses: once the program says it in the way of the core, all rules accept it.
 LOOSER = [
+    ("a parameter with a limit that the clause names costs what is given, and the core counts the whole limit", with_limits),
     ("a clause names a variable that the function is lent, whose type says all it does", without_lent),
     ("an `impl` says `fails q` and its interface does not, so nobody gives it a `q` that fails", without_unsaid),
     ("an `impl` says `fails q` and its interface does not, so nobody gives it a `q` that fails", with_unsaid),
