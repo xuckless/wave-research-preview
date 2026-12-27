@@ -1,4 +1,4 @@
 // E0502 the caller has to know that all cores will be busy
-fn f(v: mut slice[i64]) needs {} {
+fn f(v: mut slice[i64]) {
     par for mut x in v { x += 1 }
 }

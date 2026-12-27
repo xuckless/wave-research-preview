@@ -3,18 +3,18 @@ import term
 
 type gone = enum { nothing }
 
-fn half(n: i64) -> i64 fails gone needs {} { if n % 2 == 1 { fail nothing } else { n / 2 } }
+fn half(n: i64) -> i64 fails gone { if n % 2 == 1 { fail nothing } else { n / 2 } }
 fn word(n: i64) -> option[string] needs { alloc } { if n > 0 { some("word {n}") } else { none } }
-fn maybe(n: i64) -> option[i64] fails gone needs {} { if n < 0 { fail nothing } else if n == 0 { none } else { some(n) } }
+fn maybe(n: i64) -> option[i64] fails gone { if n < 0 { fail nothing } else if n == 0 { none } else { some(n) } }
 
 // Where the call can fail, `else` takes the failure, and what it gives may be an `option`.
-fn both(n: i64) -> i64 needs {} {
+fn both(n: i64) -> i64 {
     let found = maybe(n) else { return -1 }
     match found { some(x) => x, none => -2 }
 }
-fn passed(n: i64) -> i64 fails gone needs {} { try maybe(n) else { 0 } }
+fn passed(n: i64) -> i64 fails gone { try maybe(n) else { 0 } }
 
-fn leaves(n: i64) -> i64 needs {} {
+fn leaves(n: i64) -> i64 {
     var sum = 0
     for i in 0..n {
         sum += half(i) else { continue }
@@ -22,7 +22,7 @@ fn leaves(n: i64) -> i64 needs {} {
     sum
 }
 
-fn quiet(n: i64) fails gone needs {} { if n > 1 { fail nothing } }
+fn quiet(n: i64) fails gone { if n > 1 { fail nothing } }
 
 fn main() needs { alloc, io.term } {
     let kept = word(2) else { return }

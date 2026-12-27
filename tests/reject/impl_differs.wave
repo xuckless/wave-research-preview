@@ -1,4 +1,4 @@
 // E0108 area returns f64
-interface shape { fn area(s: self) -> f64 needs {} }
+interface shape { fn area(s: self) -> f64 }
 type sq = struct { side: f64 }
-impl shape for sq { fn area(s: sq) -> i64 needs {} { 1 } }
+impl shape for sq { fn area(s: sq) -> i64 { 1 } }

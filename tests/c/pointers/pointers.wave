@@ -17,7 +17,7 @@ fn after(s: string, c: c_int) -> i64 needs { ffi } {
     }
 }
 
-fn first(every: vec[cptr[text]], n: i64) -> cptr[text]? from every needs {} {
+fn first(every: vec[cptr[text]], n: i64) -> cptr[text]? from every {
     if n < len(every) { some(every[n]) } else { none }
 }
 

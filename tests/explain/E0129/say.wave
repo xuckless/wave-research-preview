@@ -1,3 +1,3 @@
 import words
 
-pub fn first() -> words.word needs {} { words.word_of(1) }
+pub fn first() -> words.word { words.word_of(1) }

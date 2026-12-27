@@ -1,9 +1,9 @@
 // E0104 each step doubles the type, and forty would be more than any machine can write down
 type pair[a, b] = struct { a: a, b: b }
 
-fn join[a, b](x: move a, y: b) -> option[pair[option[a], option[a]]] needs {} { none }
+fn join[a, b](x: move a, y: b) -> option[pair[option[a], option[a]]] { none }
 
-fn grow() -> i64 needs {} {
+fn grow() -> i64 {
     let a0 = some(1)
     let a1 = join(move a0, 1)
     let a2 = join(move a1, 1)

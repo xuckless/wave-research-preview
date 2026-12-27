@@ -96,7 +96,7 @@ fn sort_each[t: order](v: mut slice[t], size: i64) needs { par } {
 }
 
 // How many of the first `n` of two runs together are from `a`.
-fn from_first[t: order](a: slice[t], b: slice[t], n: i64) -> i64 needs {}
+fn from_first[t: order](a: slice[t], b: slice[t], n: i64) -> i64
     requires 0 <= n and n <= len(a) + len(b)
 {
     var low = max(0, n - len(b))
@@ -109,7 +109,7 @@ fn from_first[t: order](a: slice[t], b: slice[t], n: i64) -> i64 needs {}
 }
 
 // Puts the first `k` behind the rest.
-fn turn[t: any](v: mut slice[t], k: i64) needs {}
+fn turn[t: any](v: mut slice[t], k: i64)
     requires 0 <= k and k <= len(v)
 {
     var from = 0

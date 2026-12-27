@@ -1,2 +1,2 @@
 // E0105 there are no methods
-fn f(v: vec[i64]) -> i64 needs {} { v.len() }
+fn f(v: vec[i64]) -> i64 { v.len() }

@@ -2,7 +2,7 @@
 // own. Only `packed`, `per_row` and `at_the_end` have such a one. The others look alike, and there the number runs past the loop.
 import term
 
-fn packed(v: mut slice[i64]) -> i64 needs {} {
+fn packed(v: mut slice[i64]) -> i64 {
     var kept = 0
     for i in 0..len(v) {
         if v[i] % 3 == 0 { continue }
@@ -12,7 +12,7 @@ fn packed(v: mut slice[i64]) -> i64 needs {} {
     kept
 }
 
-fn per_row(v: slice[i64], out: mut slice[i64]) needs {} {
+fn per_row(v: slice[i64], out: mut slice[i64]) {
     for row in 0..3 {
         var n = 1
         for i in 1..4 {
@@ -22,19 +22,19 @@ fn per_row(v: slice[i64], out: mut slice[i64]) needs {} {
     }
 }
 
-fn over_rows() -> i64 needs {} {
+fn over_rows() -> i64 {
     var n = 0
     for _ in 0..3 { for i in 0..4 { if i > 0 { n += 1 } } }
     n
 }
 
-fn inside_another() -> i64 needs {} {
+fn inside_another() -> i64 {
     var n = 0
     for i in 0..4 { for _ in 0..i { n += 1 } }
     n
 }
 
-fn in_a_condition() -> i64 needs {} {
+fn in_a_condition() -> i64 {
     var n = 0
     for i in 0..4 {
         while if n < 4 * i {
@@ -45,7 +45,7 @@ fn in_a_condition() -> i64 needs {} {
     n
 }
 
-fn starts_ahead() -> i64 needs {} {
+fn starts_ahead() -> i64 {
     var n = 2
     for i in 0..4 { if i != 1 { n += 1 } }
     n
@@ -53,13 +53,13 @@ fn starts_ahead() -> i64 needs {} {
 
 fn times(k: i64, f: mut fn()) needs { f } { for _ in 0..k { f() } }
 
-fn in_a_closure() -> i64 needs {} {
+fn in_a_closure() -> i64 {
     var n = 0
     for _ in 0..4 { times(3, fn[mut n]() { n += 1 }) }
     n
 }
 
-fn at_the_end() -> i64 needs {} {
+fn at_the_end() -> i64 {
     var n = 0
     for _ in 0..4 { defer n += 1 }
     n

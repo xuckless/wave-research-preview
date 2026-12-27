@@ -14,7 +14,7 @@ extern "c" fn qsort(base: mut slice[lap], count: c_size, size: c_size, order: fn
     requires size == 16
 
 // Those who were equally fast stay in the order in which they started.
-extern fn sooner(a: lap, b: lap) -> c_int needs {} {
+extern fn sooner(a: lap, b: lap) -> c_int {
     if a.seconds < b.seconds or a.seconds == b.seconds and a.runner < b.runner { -1 } else if a.runner == b.runner { 0 } else { 1 }
 }
 

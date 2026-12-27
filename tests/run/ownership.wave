@@ -71,7 +71,7 @@ fn unwrap(s: move shape) -> string needs { alloc } {
     }
 }
 
-fn pick(flag: bool, a: move string, b: move string) -> string needs {} {
+fn pick(flag: bool, a: move string, b: move string) -> string {
     if flag { return move a }
     move b
 }

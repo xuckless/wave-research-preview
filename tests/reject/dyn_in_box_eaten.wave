@@ -1,6 +1,6 @@
 // E0110 a method reads through a box, and does not take what is in it
 interface shape {
-    fn area(s: self) -> i64 needs {}
-    fn end(s: move self) -> i64 needs {}
+    fn area(s: self) -> i64
+    fn end(s: move self) -> i64
 }
-fn f(b: move box[dyn[shape]]) -> i64 needs {} { area(b) + end(move b) }
+fn f(b: move box[dyn[shape]]) -> i64 { area(b) + end(move b) }

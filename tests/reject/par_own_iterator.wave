@@ -1,5 +1,5 @@
 // E0711 it makes the next one from the one before
-iter fn halves(n: i64) -> i64 needs {} {
+iter fn halves(n: i64) -> i64 {
     var left = n
     while left > 0 {
         yield left

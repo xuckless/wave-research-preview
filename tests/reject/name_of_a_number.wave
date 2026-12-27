@@ -1,2 +1,2 @@
 // E0102 `i64(x)` is a conversion
-fn i64(s: str) -> bool needs {} { s == "" }
+fn i64(s: str) -> bool { s == "" }

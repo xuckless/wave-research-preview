@@ -13,7 +13,7 @@ fn known(c: mut proc.child) needs { suspend, io.term, alloc } {
     }
 }
 
-fn deeper(n: i64) -> i64 needs {} { if n < 0 { 0 } else { 1 + deeper(n + 1) } }
+fn deeper(n: i64) -> i64 { if n < 0 { 0 } else { 1 + deeper(n + 1) } }
 
 fn raise(how: str) fails proc_err needs { suspend, io.proc, io.term, alloc } {
     var c = sleeper()

@@ -1,1 +1,1 @@
-fn f[t: order](a: t, b: t) -> bool needs {} { a < b }
+fn f[t: order](a: t, b: t) -> bool { a < b }

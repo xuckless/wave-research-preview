@@ -7,7 +7,7 @@ type route = struct { path: string, run: fnptr(i64) -> string fails bad needs { 
 type step = enum { nothing, act(fnptr(i64) -> string fails bad needs { alloc }) }
 type later = struct { go: fnptr(i64) -> i64 needs { suspend, io, alloc } }
 
-fn plain(_n: i64) -> string needs {} { "plain" }
+fn plain(_n: i64) -> string { "plain" }
 fn shown(n: i64) -> string needs { alloc } { "<{n}>" }
 fn picky(n: i64) -> string fails bad needs { alloc } {
     if n % 2 == 1 { fail odd(n) }

@@ -1,6 +1,6 @@
 extern "c" fn later_now[s](f: fnptr(mut s, i64) -> i64, ctx: mut s) -> i64 needs { ffi }
 
-extern fn add(sum: mut i64, n: i64) -> i64 needs {} {
+extern fn add(sum: mut i64, n: i64) -> i64 {
     sum = max(sum, n)
     sum
 }

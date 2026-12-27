@@ -1,8 +1,8 @@
-fn half(n: i64) -> i64 needs {} {
+fn half(n: i64) -> i64 {
     m / 2 + one()
 }
 
-fn one() -> i64 needs {} {
+fn one() -> i64 {
     1
 }
 

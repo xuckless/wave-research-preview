@@ -43,7 +43,7 @@ impl show for tar_err {
     }
 }
 
-fn described(f: fault) -> str from f needs {} {
+fn described(f: fault) -> str from f {
     match f {
         cut_short => "the archive ends too early",
         no_tar => "no head of an entry is here, or it is broken",
@@ -132,7 +132,7 @@ fn reader_of(most: limits, any_names: bool) -> reader needs { alloc } {
     )
 }
 
-fn nothing_said() -> said needs {} { said(name: none, link: none, size: none, time: none, by_records: false) }
+fn nothing_said() -> said { said(name: none, link: none, size: none, time: none, by_records: false) }
 
 // The next bytes, cut anywhere. None at all says that there are no more, which is what a `read` gives at the end.
 pub fn give(r: mut reader, part: slice[u8]) needs { alloc }
@@ -170,15 +170,15 @@ pub fn next(r: mut reader) -> step fails tar_err needs { alloc }
 }
 
 // The entry that began last.
-pub fn current(r: reader) -> entry from r needs {} { r.current }
+pub fn current(r: reader) -> entry from r { r.current }
 
 // What the last `part` found, until the next call.
-pub fn data(r: reader) -> slice[u8] from r needs {} { r.src[r.from..r.to] }
+pub fn data(r: reader) -> slice[u8] from r { r.src[r.from..r.to] }
 
-fn wrong(r: reader, what: fault) -> tar_err needs {} { broken(r.passed + r.at, what) }
+fn wrong(r: reader, what: fault) -> tar_err { broken(r.passed + r.at, what) }
 
 // Takes up to `n` of the bytes that are there.
-fn pass_over(r: mut reader, n: i64) -> i64 needs {} {
+fn pass_over(r: mut reader, n: i64) -> i64 {
     let taken = min(n, len(r.src) - r.at)
     r.at += taken
     taken
@@ -231,13 +231,13 @@ fn go_on(r: mut reader) -> step fails tar_err needs { alloc } {
     }
 }
 
-fn is_empty(v: slice[u8]) -> bool needs {} {
+fn is_empty(v: slice[u8]) -> bool {
     for b in v { if b != 0 { return false } }
     true
 }
 
 // How many bytes are missing to a whole block behind `size` of them.
-fn fill_of(size: i64) -> i64 needs {}
+fn fill_of(size: i64) -> i64
     requires size >= 0
     example fill_of(0) == 0 and fill_of(1) == 511 and fill_of(512) == 0
 {
@@ -245,7 +245,7 @@ fn fill_of(size: i64) -> i64 needs {}
 }
 
 // The number in a field: digits in base eight, or for what has no room so, all bits behind a first byte that is no letter.
-fn number(field: slice[u8]) -> option[i64] needs {}
+fn number(field: slice[u8]) -> option[i64]
     requires len(field) > 0
     example number(bytes("0000644\u{0}")) == some(420) and number(bytes("  17 ")) == some(15) and number(bytes("     ")) == some(0)
     example number(bytes("12x")) == none and number(bytes("1 2")) == none and number(bytes("-1")) == none
@@ -272,12 +272,12 @@ fn number(field: slice[u8]) -> option[i64] needs {}
 }
 
 // What stands in front of the first zero.
-fn until_zero(v: slice[u8]) -> slice[u8] from v needs {} {
+fn until_zero(v: slice[u8]) -> slice[u8] from v {
     for i in 0..len(v) { if v[i] == 0 { return v[0..i] } }
     v
 }
 
-fn sum_of(head: slice[u8]) -> i64 needs {}
+fn sum_of(head: slice[u8]) -> i64
     requires len(head) == BLOCK
 {
     // Its own field counts as blanks.
@@ -462,12 +462,12 @@ fn read_records(r: mut reader, v: slice[u8]) fails tar_err needs { alloc } {
     }
 }
 
-fn bytes_before(v: slice[u8], b: u8) -> option[i64] needs {} {
+fn bytes_before(v: slice[u8], b: u8) -> option[i64] {
     for i in 0..len(v) { if v[i] == b { return some(i) } }
     none
 }
 
-fn whole_number(r: reader, v: slice[u8]) -> i64 fails tar_err needs {} {
+fn whole_number(r: reader, v: slice[u8]) -> i64 fails tar_err {
     if len(v) == 0 or len(v) > 18 { fail wrong(r, wrong_record) }
     var x = 0
     for b in v {
@@ -478,7 +478,7 @@ fn whole_number(r: reader, v: slice[u8]) -> i64 fails tar_err needs {} {
 }
 
 // Of a time such as `-1.5` the second in which it lies, here -2.
-fn seconds(r: reader, v: slice[u8]) -> i64 fails tar_err needs {} {
+fn seconds(r: reader, v: slice[u8]) -> i64 fails tar_err {
     let is_before = v[0] == '-'
     let digits = v[if is_before { 1 } else { 0 }..len(v)]
     let point = unwrap_or(bytes_before(digits, '.'), len(digits))
@@ -550,7 +550,7 @@ fn is_file(all_of: names, name: str) -> bool needs { alloc } {
 
 // Whether a symlink in a folder so deep stays below the first one. A `..` may only stand in front: behind another part it could be
 // that of a link, and lead elsewhere than it looks.
-fn leads_inside(target: str, depth: i64) -> bool needs {}
+fn leads_inside(target: str, depth: i64) -> bool
     example leads_inside("a", 0) and leads_inside("../a", 1) and leads_inside("./a/./b", 0) and leads_inside("..", 1)
     example not leads_inside("..", 0) and not leads_inside("../../a", 1) and not leads_inside("a/../b", 1) and not leads_inside("/a", 3)
     example not leads_inside("", 1) and not leads_inside("C:/a", 1) and not leads_inside("a\\b", 1) and not leads_inside("a\u{0}", 1)
@@ -672,7 +672,7 @@ pub fn take(w: mut writer) -> vec[u8] needs { alloc }
     replace(mut w.out, [])
 }
 
-fn is_ascii(s: str) -> bool needs {} {
+fn is_ascii(s: str) -> bool {
     for b in bytes(s) { if b >= 128 { return false } }
     true
 }
@@ -699,12 +699,12 @@ fn put_record(out: mut vec[u8], key: str, value: str) needs { alloc } {
 }
 
 // As many digits in base eight as there are, or zeros where a record has the number.
-fn put_number(head: mut slice[u8], x: i64) needs {} {
+fn put_number(head: mut slice[u8], x: i64) {
     let fits = x >= 0 and x < 1 << (3 * len(head))
     for i in 0..len(head) { head[i] = '0' + if fits { u8(x >> (3 * (len(head) - 1 - i)) & 7) } else { 0 } }
 }
 
-fn put_text(head: mut slice[u8], s: str) needs {} {
+fn put_text(head: mut slice[u8], s: str) {
     for i in 0..min(len(s), len(head)) { head[i] = s[i] }
 }
 

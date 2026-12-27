@@ -3,9 +3,9 @@ import purse
 import term
 
 // Private there, so this is no second one.
-fn hidden(p: purse) -> i64 needs {} { cents(p) }
+fn hidden(p: purse) -> i64 { cents(p) }
 
-fn sum(c: move purse.coin) -> i64 needs {} {
+fn sum(c: move purse.coin) -> i64 {
     let purse.coin(value, count) = move c
     value * count
 }

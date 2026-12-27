@@ -2,14 +2,14 @@
 type holder[t] = struct { items: vec[t], more: vec[t] }
 type tree[t] = enum { leaf(vec[t]), nothing }
 
-fn one[t](a: vec[t]) -> i64 needs {} { len(a) }
-fn both[t](a: vec[t], b: vec[t]) -> i64 needs {} { len(a) + len(b) }
-fn deep[t](v: vec[vec[t]]) -> i64 needs {} { len(v) }
-fn held[t](h: holder[t]) -> i64 needs {} { len(h.items) }
-fn size[t](x: tree[t]) -> i64 needs {} { match x { leaf(v) => len(v), nothing => 0 } }
-fn first_of[t](a: option[vec[t]], b: vec[t]) -> i64 needs {} { match a { some(v) => len(v), none => len(b) } }
+fn one[t](a: vec[t]) -> i64 { len(a) }
+fn both[t](a: vec[t], b: vec[t]) -> i64 { len(a) + len(b) }
+fn deep[t](v: vec[vec[t]]) -> i64 { len(v) }
+fn held[t](h: holder[t]) -> i64 { len(h.items) }
+fn size[t](x: tree[t]) -> i64 { match x { leaf(v) => len(v), nothing => 0 } }
+fn first_of[t](a: option[vec[t]], b: vec[t]) -> i64 { match a { some(v) => len(v), none => len(b) } }
 fn made[t](f: fn(i64) -> vec[t] needs { alloc }) -> i64 needs { alloc } { len(f(1)) }
-fn kept[t](a: move vec[t], _x: move t) -> vec[t] needs {} { a }
+fn kept[t](a: move vec[t], _x: move t) -> vec[t] { a }
 
 fn main() needs { alloc } {
     assert one([1]) == 1 and one(copy [1, 2]) == 2

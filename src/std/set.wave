@@ -15,12 +15,12 @@ pub fn from_vec[t: hash + eq](v: move vec[t]) -> set[t] needs { alloc } {
     s
 }
 
-pub fn len[t: hash + eq](s: set[t]) -> i64 needs {} {
+pub fn len[t: hash + eq](s: set[t]) -> i64 {
     map.len(s.items)
 }
 
 // A set of `string` is asked with a `str`.
-pub fn contains[t: hash + eq](s: set[t], x: map.view[t]) -> bool needs {} {
+pub fn contains[t: hash + eq](s: set[t], x: map.view[t]) -> bool {
     map.contains(s.items, x)
 }
 
@@ -34,19 +34,19 @@ pub fn add[t: hash + eq](s: mut set[t], x: move t) -> bool needs { alloc }
 }
 
 // Whether it was there.
-pub fn remove[t: hash + eq](s: mut set[t], x: map.view[t]) -> bool needs {}
+pub fn remove[t: hash + eq](s: mut set[t], x: map.view[t]) -> bool
     audit ensures len(s) == old(len(s)) - (if result { 1 } else { 0 })
 {
     is_some(map.remove(mut s.items, x))
 }
 
 // Whether all of `a` are in `b`. Two are the same set when that is so and they have the same `len`.
-pub fn is_within[t: hash + eq](a: set[t], b: set[t]) -> bool needs {} {
+pub fn is_within[t: hash + eq](a: set[t], b: set[t]) -> bool {
     for x, _ in a.items { if not map.contains(b.items, x) { return false } }
     true
 }
 
-pub iter fn each[t: hash + eq](s: set[t]) -> t from s needs {} {
+pub iter fn each[t: hash + eq](s: set[t]) -> t from s {
     for x, _ in s.items { yield x }
 }
 

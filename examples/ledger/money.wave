@@ -8,7 +8,7 @@ pub const nothing: money = money(cents: 0)
 const limit: i64 = 1000000000
 
 // `12`, `-12.5` or `12.50`, and nothing else.
-pub fn parse(s: str) -> option[money] needs {}
+pub fn parse(s: str) -> option[money]
     example parse("12") == some(money(cents: 1200))
     example parse("-12.5") == some(money(cents: -1250))
     example parse("0.05") == some(money(cents: 5))
@@ -41,7 +41,7 @@ pub fn parse(s: str) -> option[money] needs {}
     }
 }
 
-fn number(digits: str) -> option[i64] needs {}
+fn number(digits: str) -> option[i64]
     example number("1000000000") == some(limit)
     example number("1000000001") == none
     example number("1x") == none
@@ -55,7 +55,7 @@ fn number(digits: str) -> option[i64] needs {}
     some(n)
 }
 
-pub fn plus(a: money, b: money) -> money needs {}
+pub fn plus(a: money, b: money) -> money
     requires abs(a.cents) <= 1 << 61 and abs(b.cents) <= 1 << 61
     ensures result.cents == a.cents + b.cents
 {

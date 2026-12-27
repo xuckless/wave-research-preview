@@ -1,4 +1,4 @@
-fn f(s: str) needs {} {
+fn f(s: str) {
     let a = trim(s)
     let b = s
 }

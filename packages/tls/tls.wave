@@ -172,7 +172,7 @@ fn trusted(state: cptr[wave_tls_setup], roots: slice[u8], protocols: slice[strin
 type block = copy struct { from: i64, to: i64 }
 
 // Where the next certificate is, from `at` on.
-fn next_block(pem: slice[u8], at: i64) -> option[block] needs {} {
+fn next_block(pem: slice[u8], at: i64) -> option[block] {
     let from = match find_bytes(pem[at..len(pem)], bytes(BEGIN)) { some(i) => at + i, none => return none }
     let to = match find_bytes(pem[from..len(pem)], bytes(END)) { some(i) => from + i + len(END), none => return none }
     some(block(from: from, to: to))
@@ -185,7 +185,7 @@ fn speaks(state: cptr[wave_tls_setup], protocols: slice[string]) fails setup_err
     }
 }
 
-pub fn close_trust(t: move trust) needs {} {
+pub fn close_trust(t: move trust) {
     let trust(state) = move t
     wave_tls_let_go(move state)
 }
@@ -216,7 +216,7 @@ fn identified(state: cptr[wave_tls_setup], chain: slice[u8], key: slice[u8], pro
     try speaks(state, protocols)
 }
 
-pub fn close_identity(i: move identity) needs {} {
+pub fn close_identity(i: move identity) {
     let identity(state) = move i
     wave_tls_let_go(move state)
 }
@@ -301,7 +301,7 @@ const HANDSHAKE: u8 = 22
 // As much as one record holds.
 const ROOM: i64 = 16384
 
-fn new_room() -> array[u8, 16384] needs {} { array.filled(0) }
+fn new_room() -> array[u8, 16384] { array.filled(0) }
 
 // `name` is whom the client wants to reach, as in the address, and the certificate has to be for that name. So far that is no IP
 // address (`bad_name`).
@@ -325,7 +325,7 @@ fn begun(state: move cptr[wave_tls_session]) -> session needs { alloc } {
 }
 
 // A name of DNS. One whose last part is a number would be read as an IP address elsewhere.
-fn is_name(name: str) -> bool needs {} {
+fn is_name(name: str) -> bool {
     if len(name) > 253 { return false }
     var is_number = true
     for part in split(name, ".") {
@@ -341,7 +341,7 @@ fn is_name(name: str) -> bool needs {} {
     not is_number
 }
 
-pub fn close_session(s: move session) needs {} {
+pub fn close_session(s: move session) {
     let session(state, _, _, _, _, _, _, _) = move s
     wave_tls_close(move state)
 }
@@ -433,23 +433,23 @@ fn failure(s: mut session, how: i64) -> tls_err needs { ffi }
 }
 
 // What the last `next` found, until it is asked again.
-pub fn received(s: session) -> slice[u8] from s needs {} { s.got }
+pub fn received(s: session) -> slice[u8] from s { s.got }
 
 // The protocol of those offered that both sides speak, or "" if there is none. It is known from `ready` on.
-pub fn protocol(s: session) -> str from s needs {} { s.protocol }
+pub fn protocol(s: session) -> str from s { s.protocol }
 
 // The bytes that have to go to the other side.
-pub fn written(s: session) -> slice[u8] from s needs {} { s.out }
+pub fn written(s: session) -> slice[u8] from s { s.out }
 
 // After `written` was sent.
-pub fn sent(s: mut session) needs {}
+pub fn sent(s: mut session)
     changes s
 {
     clear(mut s.out)
 }
 
 // Whether `next` has said `ready`, and nothing failed since.
-pub fn is_open(s: session) -> bool needs {} { s.stage == open or s.stage == finished }
+pub fn is_open(s: session) -> bool { s.stage == open or s.stage == finished }
 
 // Writes what the other side is to read. Not after `end`.
 pub fn put(s: mut session, data: slice[u8]) fails tls_err needs { alloc }
@@ -591,7 +591,7 @@ fn says(s: mut session, data: slice[u8]) -> bool needs { alloc }
     match catch put(mut s, data) { ok(_) => true, err(_) => false }
 }
 
-fn part_ways(b: move both) needs {} {
+fn part_ways(b: move both) {
     let both(t, i, c, s) = move b
     // Sessions that are there keep what they share.
     close_trust(move t)

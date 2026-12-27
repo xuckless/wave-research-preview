@@ -7,7 +7,7 @@ fn below(x: i64, n: c_int) -> bool needs { ffi }
     x < i64(n)
 }
 
-fn total(ns: slice[c_int]) -> c_int needs {} {
+fn total(ns: slice[c_int]) -> c_int {
     var out: c_int = 0
     for n in ns { out += n }
     out

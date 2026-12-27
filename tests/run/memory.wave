@@ -8,31 +8,31 @@ type key = struct { a: i64, b: string } derives eq, hash
 type wide = struct { at: array[i64, 21], name: string }
 
 interface shape {
-    fn area(s: self) -> i64 needs {}
-    fn eaten(s: move self) -> i64 needs {}
+    fn area(s: self) -> i64
+    fn eaten(s: move self) -> i64
 }
 type square = struct { side: i64 }
 type sign = struct { text: string, side: i64, more: array[i64, 9] }
 impl shape for square {
-    fn area(s: square) -> i64 needs {} { s.side * s.side }
-    fn eaten(s: move square) -> i64 needs {} { s.side }
+    fn area(s: square) -> i64 { s.side * s.side }
+    fn eaten(s: move square) -> i64 { s.side }
 }
 impl shape for sign {
-    fn area(s: sign) -> i64 needs {} { s.side + len(s.text) + s.more[8] }
-    fn eaten(s: move sign) -> i64 needs {} { len(s.text) }
+    fn area(s: sign) -> i64 { s.side + len(s.text) + s.more[8] }
+    fn eaten(s: move sign) -> i64 { len(s.text) }
 }
 
 fn grow(depth: i64) -> tree needs { alloc } {
     if depth == 0 { leaf } else { branch(box (grow(depth - 1)), box (grow(depth - 1))) }
 }
-fn nodes(t: tree) -> i64 needs {} {
+fn nodes(t: tree) -> i64 {
     match t {
         leaf => 1,
         branch(a, b) => 1 + nodes(a) + nodes(b),
     }
 }
 // Taken apart, a box is freed where it is opened.
-fn felled(t: move tree) -> i64 needs {} {
+fn felled(t: move tree) -> i64 {
     match move t {
         leaf => 1,
         branch(a, b) => 1 + felled(move a) + felled(move b),
@@ -43,7 +43,7 @@ fn chained(n: i64) -> chain needs { alloc } {
     for i in 0..n { c = link(i, box (move c)) }
     move c
 }
-fn first(c: chain) -> i64 needs {} {
+fn first(c: chain) -> i64 {
     match c {
         link(n, _) => n,
         end => -1,
@@ -82,7 +82,7 @@ fn letters(n: i64) -> string needs { alloc } {
     for i in 0..n { append(mut s, "abcdefghijklmnopqrstuvwxyz"[i % 26..i % 26 + 1]) }
     move s
 }
-fn digest(s: str) -> i64 needs {} {
+fn digest(s: str) -> i64 {
     var h = 7
     for b in bytes(s) { h = (h * 31 + i64(b)) % 1_000_003 }
     h

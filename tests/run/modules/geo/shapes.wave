@@ -8,25 +8,25 @@ pub type point = struct { pub x: i64, y: i64 } derives eq, show
 pub type square = struct { pub side: i64 }
 
 pub interface shape {
-    fn area(s: self) -> i64 needs {}
+    fn area(s: self) -> i64
     fn name(s: self) -> string needs { alloc }
 }
 
 impl shape for point {
-    fn area(p: point) -> i64 needs {} { p.x * p.y }
+    fn area(p: point) -> i64 { p.x * p.y }
     fn name(_p: point) -> string needs { alloc } { "their point" }
 }
 
 impl shape for square {
-    fn area(p: square) -> i64 needs {} { p.side * p.side }
+    fn area(p: square) -> i64 { p.side * p.side }
     fn name(_p: square) -> string needs { alloc } { "square" }
 }
 
-pub fn make(x: i64, y: i64) -> point needs {} { point(x: x, y: y) }
+pub fn make(x: i64, y: i64) -> point { point(x: x, y: y) }
 
-pub fn double(n: i64) -> i64 needs {} { helper(n) }
+pub fn double(n: i64) -> i64 { helper(n) }
 
-fn helper(n: i64) -> i64 needs {} { units.scale(n, 2) }
+fn helper(n: i64) -> i64 { units.scale(n, 2) }
 
 pub fn total[t: shape](s: t) -> string needs { alloc } { "{name(s)} {area(s)}" }
 

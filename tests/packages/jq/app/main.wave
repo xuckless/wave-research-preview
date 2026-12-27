@@ -63,7 +63,7 @@ const comparing: i64 = 4
 const above_comma: i64 = 2
 
 // A sign that starts with another comes first.
-fn infixes() -> array[infix, 14] needs {} {
+fn infixes() -> array[infix, 14] {
     [
         infix(sign: "|", op: op_pipe, binds: 0),
         infix(sign: ",", op: op_comma, binds: 1),

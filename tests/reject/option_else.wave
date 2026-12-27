@@ -1,5 +1,5 @@
 // E0002 what stands behind `else` is a block
-fn after(line: str) -> i64 needs {} {
+fn after(line: str) -> i64 {
     let at = find(line, " ") else return 0
     at + 1
 }

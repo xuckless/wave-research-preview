@@ -20,7 +20,7 @@ pub extern fn squares(n: i64) -> i64 needs { par } {
 }
 
 // With this much for each call, a helper is out of stack before it has counted too many.
-fn deeper(a: array[i64, 1000], n: i64) -> i64 needs {} {
+fn deeper(a: array[i64, 1000], n: i64) -> i64 {
     var b = a
     b[n % 1000] = 1
     if n == 0 { 0 } else { b[n % 1000] + deeper(b, n - 1) }
@@ -50,7 +50,7 @@ pub extern fn stops_in_item(n: i64) fails busy_err needs { par, io.clock } {
 
 extern "c" fn in_c(how: c_int, f: fnptr(i64)) -> i64 needs { ffi }
 
-extern fn hears(n: i64) needs {} { assert n != 63 }
+extern fn hears(n: i64) { assert n != 63 }
 
 /// Traps in what C calls while this waits for it.
 pub extern fn through(how: c_int) -> i64 fails busy_err needs { ffi } { in_c(how, hears) }

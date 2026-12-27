@@ -59,7 +59,7 @@ fn deeper(n: i64) -> i64 fails isolate.ended needs { suspend, io.clock, io.term,
     let quick = try isolate.run(mb(1), sec(60), doubled, kept)
     lost + quick
 }
-fn doubled(n: i64) -> i64 needs {} { 2 * n }
+fn doubled(n: i64) -> i64 { 2 * n }
 
 // A whole tree of calls whose frames lie on the heap of the isolate.
 fn tree(n: i64) -> i64 needs { suspend, io.clock, alloc } {
@@ -73,7 +73,7 @@ fn tree(n: i64) -> i64 needs { suspend, io.clock, alloc } {
 fn too_deep(n: i64) -> i64 needs { suspend, io.clock, alloc } { 1 + await box too_deep(n + 1) }
 
 // What it awaits has a limit of its own, and may take longer than this one may go on without waiting.
-fn spins(first: i64) -> i64 needs {} {
+fn spins(first: i64) -> i64 {
     var x = first
     while x != 0 { x = x * 3 % 1_000_003 }
     x

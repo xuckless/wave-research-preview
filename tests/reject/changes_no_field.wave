@@ -1,5 +1,5 @@
 // E0117 account has no such field
 type account = struct { cents: i64 }
-fn f(a: mut account) needs {}
+fn f(a: mut account)
     changes a.dollars
 { a.cents = 1 }

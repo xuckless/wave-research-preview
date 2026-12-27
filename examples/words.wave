@@ -2,7 +2,7 @@ import files
 import flags
 import term
 
-fn is_letter(b: u8) -> bool needs {}
+fn is_letter(b: u8) -> bool
     example is_letter('a') == true
     example is_letter(' ') == false
 {

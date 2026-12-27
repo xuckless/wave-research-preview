@@ -4,7 +4,7 @@ import numbers
 import utf8
 
 // Where `what` stands for the last time. Nothing at all stands at the end.
-pub fn find_last(s: str, what: str) -> option[i64] needs {}
+pub fn find_last(s: str, what: str) -> option[i64]
     example find_last("a/b/c", "/") == some(3)
 {
     let v = bytes(s)
@@ -18,41 +18,41 @@ pub fn find_last(s: str, what: str) -> option[i64] needs {}
 }
 
 // What stands in front of the first `mark`.
-pub fn before(s: str, mark: str) -> str? from s needs {} {
+pub fn before(s: str, mark: str) -> str? from s {
     match find(s, mark) { some(i) => some(s[0..i]), none => none }
 }
 
 // What stands behind the first `mark`.
-pub fn after(s: str, mark: str) -> str? from s needs {} {
+pub fn after(s: str, mark: str) -> str? from s {
     match find(s, mark) { some(i) => some(s[i + len(mark)..len(s)]), none => none }
 }
 
 // What stands in front of the last `mark`.
-pub fn before_last(s: str, mark: str) -> str? from s needs {} {
+pub fn before_last(s: str, mark: str) -> str? from s {
     match find_last(s, mark) { some(i) => some(s[0..i]), none => none }
 }
 
 // What stands behind the last `mark`.
-pub fn after_last(s: str, mark: str) -> str? from s needs {} {
+pub fn after_last(s: str, mark: str) -> str? from s {
     match find_last(s, mark) { some(i) => some(s[i + len(mark)..len(s)]), none => none }
 }
 
 // Without `what`, if it begins with that.
-pub fn without_start(s: str, what: str) -> str from s needs {}
+pub fn without_start(s: str, what: str) -> str from s
     example without_start("v1.2", "v") == "1.2"
 {
     if starts_with(s, what) { s[len(what)..len(s)] } else { s }
 }
 
 // Without `what`, if it ends with that.
-pub fn without_end(s: str, what: str) -> str from s needs {}
+pub fn without_end(s: str, what: str) -> str from s
     example without_end("a.wave", ".wave") == "a"
 {
     if ends_with(s, what) { s[0..len(s) - len(what)] } else { s }
 }
 
 // Without the characters of `set` that it begins with, however many.
-pub fn trim_start(s: str, set: str) -> str from s needs {}
+pub fn trim_start(s: str, set: str) -> str from s
     example trim_start("007", "0") == "7"
 {
     let v = bytes(s)
@@ -67,7 +67,7 @@ pub fn trim_start(s: str, set: str) -> str from s needs {}
 }
 
 // Without the characters of `set` that it ends with, however many.
-pub fn trim_end(s: str, set: str) -> str from s needs {}
+pub fn trim_end(s: str, set: str) -> str from s
     example trim_end("path//", "/") == "path"
 {
     let v = bytes(s)
@@ -82,7 +82,7 @@ pub fn trim_end(s: str, set: str) -> str from s needs {}
 }
 
 // How often `what` is there, none inside another.
-pub fn count_of(s: str, what: str) -> i64 needs {}
+pub fn count_of(s: str, what: str) -> i64
     requires len(what) > 0
     example count_of("cheese", "e") == 3
     example count_of("aaa", "aa") == 1
@@ -93,7 +93,7 @@ pub fn count_of(s: str, what: str) -> i64 needs {}
 }
 
 // Whether both are the same but for the size of the letters `a` to `z`.
-pub fn same_letters(a: str, b: str) -> bool needs {}
+pub fn same_letters(a: str, b: str) -> bool
     example same_letters("Content-Type", "content-type")
 {
     let v = bytes(a)
@@ -137,7 +137,7 @@ const unseen: array[u32, 40] = [
 
 // Whether nobody would see the character with this number as what it is: ends of lines, tabs, blanks that are no plain one, and
 // what moves a terminal or turns the direction of what follows.
-pub fn is_unseen(code: u32) -> bool needs {}
+pub fn is_unseen(code: u32) -> bool
     example is_unseen('\n')
     example is_unseen(0x202e)
     example not is_unseen('é')

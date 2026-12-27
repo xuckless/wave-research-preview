@@ -3,4 +3,4 @@ type text = extern struct {}
 type named = extern struct { name: option[cptr[text]] }
 type row = extern struct { all_of: array[named, 2] }
 
-pub extern fn f(rows: slice[row]) -> i64 needs {} { len(rows) }
+pub extern fn f(rows: slice[row]) -> i64 { len(rows) }

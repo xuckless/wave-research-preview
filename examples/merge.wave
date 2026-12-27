@@ -6,7 +6,7 @@ import term
 
 type merge_err = enum { bad_number(i64), unsorted(i64) } derives eq, show
 
-fn is_sorted(v: slice[i64]) -> bool needs {}
+fn is_sorted(v: slice[i64]) -> bool
     audit ensures result == all i in 1..len(v): v[i - 1] <= v[i]
     example is_sorted([1, 2, 2])
     example not is_sorted([2, 1])
@@ -18,7 +18,7 @@ fn is_sorted(v: slice[i64]) -> bool needs {}
 }
 
 // Merges two sorted runs that lie one after the other, with room for the shorter one on the side.
-fn merge(v: mut slice[i64], half: i64, spare: mut buf[i64]) needs {}
+fn merge(v: mut slice[i64], half: i64, spare: mut buf[i64])
     requires half >= 0 and half <= len(v) and len(spare) == 0 and cap(spare) >= half
     audit requires is_sorted(v[0..half]) and is_sorted(v[half..len(v)])
     audit ensures is_sorted(v)
@@ -53,7 +53,7 @@ fn sort_all(v: mut slice[i64]) needs { alloc }
     }
 }
 
-fn sum_wide(v: slice[i64]) -> i64 needs {} {
+fn sum_wide(v: slice[i64]) -> i64 {
     var sum = 0
     for x in v { sum = sum +% x }
     sum

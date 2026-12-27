@@ -5,14 +5,14 @@ import term
 type odd = copy enum { odd(i64) }
 
 // The place is below the length of the list it counts, and of any that is as long.
-fn weighted(v: slice[i64], w: slice[i64]) -> i64 needs {} {
+fn weighted(v: slice[i64], w: slice[i64]) -> i64 {
     var sum = 0
     for i, x in v { sum += x * w[i] + v[i] * i }
     sum
 }
 
 // Without its checks as far as both lists go.
-fn add_up(v: slice[f64], w: slice[f64], out: mut slice[f64]) needs {} {
+fn add_up(v: slice[f64], w: slice[f64], out: mut slice[f64]) {
     for i, x in v { out[i] = x + w[i] * f64(i) }
 }
 

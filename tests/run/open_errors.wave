@@ -1,7 +1,7 @@
 // A type parameter may stand for any error, so `_` is there for it, and the others are named.
 type disk = enum { full }
 type wrong[t] = enum { bad(t), other }
-fn number(x: i64) -> wrong[i64] needs {} { bad(x) }
+fn number(x: i64) -> wrong[i64] { bad(x) }
 fn either[p, q](f: fn() fails p, g: fn() fails q) fails p | q needs { f, g } {
     try f()
     try g()
@@ -15,7 +15,7 @@ fn twice(f: fn(i64) needs {}) needs { f } {
     f(2)
 }
 type at = struct { line: i64 }
-fn read(n: i64) -> i64 fails disk | at needs {} {
+fn read(n: i64) -> i64 fails disk | at {
     if n == 0 { fail full }
     fail at(line: n)
 }

@@ -2,11 +2,11 @@ import sizes
 
 pub type crate = struct { full: bool }
 
-pub fn new() -> crate needs {} { crate(full: true) }
+pub fn new() -> crate { crate(full: true) }
 
 // The importing file implements an interface of its own for `i64`, with a method of the same name.
-pub fn word() -> i64 needs {} { size(5) }
+pub fn word() -> i64 { size(5) }
 
 impl sizes.sized for crate {
-    fn size(x: crate) -> i64 needs {} { if x.full { 100 } else { 0 } }
+    fn size(x: crate) -> i64 { if x.full { 100 } else { 0 } }
 }

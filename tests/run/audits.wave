@@ -1,5 +1,5 @@
 // `audit` clauses may walk their input, with `all` and `any`.
-fn lower_bound(v: slice[i64], x: i64) -> i64 needs {}
+fn lower_bound(v: slice[i64], x: i64) -> i64
     ensures result >= 0 and result <= len(v)
     audit requires all i in 1..len(v): v[i - 1] <= v[i]
     audit ensures all i in 0..result: v[i] < x
@@ -24,7 +24,7 @@ fn insert_sorted(v: mut vec[i64], x: i64) needs { alloc }
     insert_at(mut v, at, x)
 }
 
-fn has(v: slice[string], what: str) -> bool needs {}
+fn has(v: slice[string], what: str) -> bool
     audit ensures result == any i in 0..len(v): v[i] == what
 {
     for s in v {
@@ -33,7 +33,7 @@ fn has(v: slice[string], what: str) -> bool needs {}
     false
 }
 
-fn is_grid(rows: slice[vec[u8]], wide: u32) -> bool needs {}
+fn is_grid(rows: slice[vec[u8]], wide: u32) -> bool
     audit ensures result == all i in 0..len(rows): len(rows[i]) == i64(wide) and all k in 0..len(rows[i]): rows[i][k] < 10
 {
     for r in rows {

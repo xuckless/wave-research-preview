@@ -12,17 +12,17 @@ const EDGE: i64 = -9223372036854775808
 const TOP: u64 = 18446744073709551615
 const TENTH: f64 = 0.1
 const SQUARE: i64 = times(12, 12)
-fn times(a: i64, b: i64) -> i64 needs {} { a * b }
+fn times(a: i64, b: i64) -> i64 { a * b }
 
-interface area { fn area(s: self) -> f64 fails other needs {}
+interface area { fn area(s: self) -> f64 fails other
     fn title(s: self) -> string needs { alloc } }
-impl area for grid { fn area(s: grid) -> f64 fails other needs {} { if s.w < 0 { fail late }
+impl area for grid { fn area(s: grid) -> f64 fails other { if s.w < 0 { fail late }
         f64(s.w) * 1.5 }
     fn title(s: grid) -> string needs { alloc } { "grid {s.w}" } }
-impl area for colour { fn area(s: colour) -> f64 needs {} { match s { mix(a, b) => f64(a) + f64(b), _ => 0.5 } }
+impl area for colour { fn area(s: colour) -> f64 { match s { mix(a, b) => f64(a) + f64(b), _ => 0.5 } }
     fn title(s: colour) -> string needs { alloc } { "{s}" } }
 
-fn total[s: area](x: s, n: i64) -> f64 fails s.area needs {} { try area(x) * f64(n) }
+fn total[s: area](x: s, n: i64) -> f64 fails s.area { try area(x) * f64(n) }
 fn titles[s: area](x: slice[s]) -> string needs { alloc } {
     var out = ""
     for y in x { append(mut out, title(y)) }
@@ -62,22 +62,22 @@ fn count_if[t: any](xs: slice[t], f: fn(t) -> bool) -> i64 needs { f } {
 fn each_pair(xs: mut slice[i64], f: mut fn(mut i64, i64)) needs { f } {
     for i in 0..len(xs) { f(mut xs[i], i) }
 }
-fn strict(n: i64) -> i64 fails oops needs {} { if n > 2 { fail small(n) }
+fn strict(n: i64) -> i64 fails oops { if n > 2 { fail small(n) }
     n * 2 }
 fn label(n: i64) -> string needs { alloc } { "<{n}>" }
-fn biggest[t: order](xs: slice[t]) -> t from xs needs {}
+fn biggest[t: order](xs: slice[t]) -> t from xs
     requires len(xs) > 0
 {
     var best = 0
     for i in 0..len(xs) { if xs[best] < xs[i] { best = i } }
     xs[best]
 }
-fn slot[t](xs: mut vec[t], i: i64) -> mut t from xs needs {} { mut xs[i] }
-fn seek[t: eq](xs: slice[t], x: t) -> t? from xs needs {} {
+fn slot[t](xs: mut vec[t], i: i64) -> mut t from xs { mut xs[i] }
+fn seek[t: eq](xs: slice[t], x: t) -> t? from xs {
     for i in 0..len(xs) { if xs[i] == x { return some(xs[i]) } }
     none
 }
-fn swap_two[a, b](p: move both[a, b]) -> both[b, a] needs {} {
+fn swap_two[a, b](p: move both[a, b]) -> both[b, a] {
     let both(left, right) = move p
     both(left: move right, right: move left)
 }
@@ -197,8 +197,8 @@ test "loops and early ends" {
 }
 
 // The order of bounds says nothing.
-fn kept[t: show + any](x: move t) -> t needs {} { x }
-fn also_kept[t: any + show](x: move t) -> t needs {} { x }
+fn kept[t: show + any](x: move t) -> t { x }
+fn also_kept[t: any + show](x: move t) -> t { x }
 
 test "bounds in both orders" {
     assert "{kept(1)} {also_kept(true)}" == "1 true"
@@ -208,6 +208,6 @@ test "a `box` as a written type argument" {
     var v = vec.new[box[i64]]()
     push(mut v, box(7))
     let deep = vec.new[option[box[box[i64]]]]()
-    let calls = vec.new[box[fnptr(i64) -> i64 needs {}]]()
+    let calls = vec.new[box[fnptr(i64) -> i64]]()
     assert v[0] == 7 and len(deep) + len(calls) == 0
 }

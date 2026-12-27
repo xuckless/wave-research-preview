@@ -1,5 +1,5 @@
 // Clang 21 from Apple took `min(x, 2)` for `x` here, and gave a number near the smallest there is.
-iter fn before(n: i64) -> i64 needs {} { for i in 0..n { yield i - 1 } }
+iter fn before(n: i64) -> i64 { for i in 0..n { yield i - 1 } }
 
 fn last_and_left() -> i64 needs { alloc } {
     var v = vec.new[i64]()

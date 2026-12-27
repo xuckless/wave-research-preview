@@ -21,14 +21,14 @@ pub fn below(n: i64) -> bitset needs { alloc }
 }
 
 // How many there are. This counts them.
-pub fn len(s: bitset) -> i64 needs {} {
+pub fn len(s: bitset) -> i64 {
     var n = 0
     // No list is long enough for this sum to overflow, and without that check several words are counted at once.
     for w in s.words { n = n +% bits.ones(w) }
     n
 }
 
-pub fn contains(s: bitset, x: i64) -> bool needs {}
+pub fn contains(s: bitset, x: i64) -> bool
     requires x >= 0
 {
     let at = x >> 6
@@ -45,7 +45,7 @@ pub fn add(s: mut bitset, x: i64) needs { alloc }
     s.words[at] = s.words[at] | bit(x)
 }
 
-pub fn remove(s: mut bitset, x: i64) needs {}
+pub fn remove(s: mut bitset, x: i64)
     requires x >= 0
     audit ensures not contains(s, x)
 {
@@ -65,7 +65,7 @@ pub fn add_all(s: mut bitset, more: bitset) needs { alloc }
 }
 
 // What is in both of them.
-pub fn keep_common(s: mut bitset, other: bitset) needs {}
+pub fn keep_common(s: mut bitset, other: bitset)
     audit ensures is_within(s, other)
 {
     while slice.len(s.words) > slice.len(other.words) { _ = pop(mut s.words) }
@@ -74,7 +74,7 @@ pub fn keep_common(s: mut bitset, other: bitset) needs {}
 }
 
 // What is in `s` and not in the other.
-pub fn remove_all(s: mut bitset, other: bitset) needs {}
+pub fn remove_all(s: mut bitset, other: bitset)
     audit ensures len(s) <= old(len(s))
 {
     for i in 0..min(slice.len(s.words), slice.len(other.words)) { s.words[i] = s.words[i] & ~other.words[i] }
@@ -82,14 +82,14 @@ pub fn remove_all(s: mut bitset, other: bitset) needs {}
 }
 
 // Whether all of `a` are in `b`.
-pub fn is_within(a: bitset, b: bitset) -> bool needs {} {
+pub fn is_within(a: bitset, b: bitset) -> bool {
     if slice.len(a.words) > slice.len(b.words) { return false }
     for i in 0..slice.len(a.words) { if a.words[i] & ~b.words[i] != 0 { return false } }
     true
 }
 
 // The least that is `x` or more. So `next(s, 0)` is the first, and `next(s, x + 1)` the one after `x`.
-pub fn next(s: bitset, x: i64) -> option[i64] needs {}
+pub fn next(s: bitset, x: i64) -> option[i64]
     requires x >= 0
 {
     var at = x >> 6
@@ -103,7 +103,7 @@ pub fn next(s: bitset, x: i64) -> option[i64] needs {}
     some(at * 64 + bits.trailing_zeros(left))
 }
 
-pub iter fn each(s: bitset) -> i64 needs {} {
+pub iter fn each(s: bitset) -> i64 {
     for at in 0..slice.len(s.words) {
         var left = s.words[at]
         while left != 0 {
@@ -114,12 +114,12 @@ pub iter fn each(s: bitset) -> i64 needs {} {
 }
 
 // The one that stands for `x` in its word.
-fn bit(x: i64) -> u64 needs {} {
+fn bit(x: i64) -> u64 {
     let one: u64 = 1
     one << (x & 63)
 }
 
-fn shorten(s: mut bitset) needs {} {
+fn shorten(s: mut bitset) {
     while slice.len(s.words) > 0 and s.words[slice.len(s.words) - 1] == 0 { _ = pop(mut s.words) }
 }
 

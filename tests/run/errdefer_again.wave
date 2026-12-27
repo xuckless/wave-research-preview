@@ -4,7 +4,7 @@ import term
 type bad = enum { bad }
 
 fn eat(x: move string, by: str) needs { io.term, alloc } { term.print("  {by}: {x}") }
-fn stop(b: bool) fails bad needs {} { if b { fail bad } }
+fn stop(b: bool) fails bad { if b { fail bad } }
 
 fn once(given: move string, at: i64) fails bad needs { io.term, alloc } {
     var x = move given

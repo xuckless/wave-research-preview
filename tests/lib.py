@@ -41,34 +41,34 @@ PAUSED = ("return begin(), atomic_store", "return usleep(2000), begin(), usleep(
 OTHERS = [way for way in WAYS if way not in ("thread", SLOW)]
 ONLY = {"first": list(WAYS), "forked": [*PLAIN, SLOW], "hands_of_child": PLAIN, "helpers_of_child": PLAIN, "trap_begins": PLAIN, "trap_deep_same": OTHERS, "trap_line_held": OTHERS, **dict.fromkeys(["come_and_go", "at_thread_end"], ["static"])}
 FULL = "the stack is full, in "
-REQUIRES = "71:14: trap: this `requires` of `half` is false: the sides are 1 and 0\n"
-RECORD = "this `requires` of `half` is false: the sides are 1 and 0|71|14\n"
+REQUIRES = "70:14: trap: this `requires` of `half` is false: the sides are 1 and 0\n"
+RECORD = "this `requires` of `half` is false: the sides are 1 and 0|70|14\n"
 
 
 def from_outside(line, name, why):
     return f"{line}:15: trap: `{name}` was called from outside with {why}\n"
 
 
-SPOILED = "87:5: trap: 5 + 9223372036854775807 does not fit in `i64`\n"
+SPOILED = "86:5: trap: 5 + 9223372036854775807 does not fit in `i64`\n"
 # What a case prints, what it says when it traps, and how it ends if not with that. The others print nothing and end well.
 # Where C gets a number for each trap the case itself looks at what happened.
 SAYS = {
-    "kit trap_deep": ("", f"132:4: trap: {FULL}`deeper`\n"), "kit trap_deep_small": ("", f"132:4: trap: {FULL}`deeper`\n"), "kit trap_deep_wide": ("", f"137:4: trap: {FULL}`wide`\n"),
+    "kit trap_deep": ("", f"131:4: trap: {FULL}`deeper`\n"), "kit trap_deep_small": ("", f"131:4: trap: {FULL}`deeper`\n"), "kit trap_deep_wide": ("", f"136:4: trap: {FULL}`wide`\n"),
     "kit trap_deep_same": ("", f"trap: {FULL}a value that is nested too deep\n"),
-    "kit trap_overflow": ("", "12:53: trap: 9223372036854775807 + 1 does not fit in `i64`\n"),
+    "kit trap_overflow": ("", "12:44: trap: 9223372036854775807 + 1 does not fit in `i64`\n"),
     "kit trap_requires": ("", REQUIRES), "kit trap_line_held": ("", REQUIRES), "kit hook_gone": ("", REQUIRES),
     "kit hook": (RECORD, REQUIRES), "kit trap_together": (RECORD, REQUIRES), "kit hook_traps": ("hook\n", REQUIRES),
     "kit trap_null_list": ("", from_outside(32, "given", "a null pointer for `v`")), "kit trap_negative": ("", from_outside(32, "given", "a negative length for `v`")),
-    "kit trap_too_long": ("", from_outside(32, "given", "a length for `v` that no list has")), "kit trap_null_struct": ("", from_outside(47, "shift", "a null pointer for `by`")),
-    "kit trap_null_object": ("", from_outside(93, "counter_total", "a null pointer for `c`")), "kit trap_null_back": ("", from_outside(102, "counter_end", "a null pointer for `c`")),
+    "kit trap_too_long": ("", from_outside(32, "given", "a length for `v` that no list has")), "kit trap_null_struct": ("", from_outside(46, "shift", "a null pointer for `by`")),
+    "kit trap_null_object": ("", from_outside(92, "counter_total", "a null pointer for `c`")), "kit trap_null_back": ("", from_outside(101, "counter_end", "a null pointer for `c`")),
     "busy trap_nested": ("", f"14:15: trap: {FULL}`there`\n"), "busy trap_item": ("", "37:26: trap: this assertion is false: the sides are 63 and 63\n"),
     "busy trap_begins": ("", "trap: the system refused to keep something for each thread: Resource temporarily unavailable\n"),
-    "busy trap_within": ("", "37:26: trap: this assertion is false: the sides are 63 and 63\n"), "busy trap_called_back": ("", "53:36: trap: this assertion is false: the sides are 63 and 63\n"),
+    "busy trap_within": ("", "37:26: trap: this assertion is false: the sides are 63 and 63\n"), "busy trap_called_back": ("", "53:27: trap: this assertion is false: the sides are 63 and 63\n"),
     "busy trap_deep_item": ("", f"23:4: trap: {FULL}`deeper`\n"), "busy said_before_trap": ("part 1 ", "37:26: trap: this assertion is false: the sides are 63 and 63\n"),
     "parts trap_elsewhere": ("shapes.wave:28:14: this `requires` of `half` is false: the sides are 1 and 0\n", "28:14: trap: this `requires` of `half` is false: the sides are 1 and 0\n"),
     "parts trap_here": ("parts.wave:11:15: `area` was called from outside with a null pointer for `s`\n", from_outside(11, "area", "a null pointer for `s`")),
-    "kit trap_lost": ("", SPOILED + from_outside(93, "counter_total", "an object for `c` that a trap left half changed")), "kit trap_after": ("", SPOILED + "12:53: trap: 9223372036854775807 + 1 does not fit in `i64`\n"),
-    "kit hook_in_call": ("5 + 9223372036854775807 does not fit in `i64`|87|5\n", SPOILED, 0), "kit hook_in_call_traps": ("hook\n", SPOILED),
+    "kit trap_lost": ("", SPOILED + from_outside(92, "counter_total", "an object for `c` that a trap left half changed")), "kit trap_after": ("", SPOILED + "12:44: trap: 9223372036854775807 + 1 does not fit in `i64`\n"),
+    "kit hook_in_call": ("5 + 9223372036854775807 does not fit in `i64`|86|5\n", SPOILED, 0), "kit hook_in_call_traps": ("hook\n", SPOILED),
     "kit survives": ("", None, 0), "kit survives_room": ("", None, 0), "kit survive_together": ("", None, 0), "busy item_stops": ("", None, 0), "busy within_c": ("", None, 0), "busy hook_lost": ("", None, 0),
     "busy lines": ("".join(sorted(f"line {i}\n" for i in range(200) for _ in range(4))), ""),
 }

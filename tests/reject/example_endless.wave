@@ -1,5 +1,5 @@
 // E0611 the example never ends
-fn f(a: i64) -> i64 needs {}
+fn f(a: i64) -> i64
     example f(1) == 1
 {
     while true { }

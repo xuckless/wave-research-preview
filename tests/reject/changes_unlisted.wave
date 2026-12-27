@@ -1,6 +1,6 @@
 // E0605 only cents may change
 type account = struct { cents: i64, version: i64 }
-fn f(a: mut account) needs {}
+fn f(a: mut account)
     changes a.cents
 {
     a.cents = 1

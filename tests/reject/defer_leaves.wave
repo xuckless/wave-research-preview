@@ -1,2 +1,2 @@
 // E0114 a deferred statement cannot leave
-fn f() needs {} { defer return }
+fn f() { defer return }

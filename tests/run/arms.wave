@@ -5,7 +5,7 @@ type shape = enum { round(string), flat(string, string), empty }
 type err = enum { bad } derives eq, show
 type token = linear struct { n: i64 }
 
-fn end(t: move token) -> i64 needs {} {
+fn end(t: move token) -> i64 {
     let token(n) = move t
     n
 }
@@ -35,7 +35,7 @@ fn inner(s: move shape) -> string needs { alloc } {
     match move s { round(a) => a, flat(a, b) => if len(a) > len(b) { a } else { b }, empty => "" }
 }
 
-fn may_fail(n: i64) -> i64 fails err needs {} { if n < 0 { fail bad } else { n } }
+fn may_fail(n: i64) -> i64 fails err { if n < 0 { fail bad } else { n } }
 
 fn in_catch(n: i64, spare: move string) -> string needs { alloc } {
     let got = may_fail(n) catch e { return if n < 0 - 5 { spare } else { "{e}" } }
@@ -84,10 +84,10 @@ fn checked(c: bool, v: move vec[i64], old_len: i64) -> vec[i64] needs { alloc }
     if c { v } else { vec.new[i64]() }
 }
 
-fn longer(a: str, b: str) -> str from a, b needs {} { if len(a) > len(b) { a } else { b } }
+fn longer(a: str, b: str) -> str from a, b { if len(a) > len(b) { a } else { b } }
 
 // Something linear is still used up in every arm.
-fn used_up(c: bool, a: move token, b: move token) -> token needs {} {
+fn used_up(c: bool, a: move token, b: move token) -> token {
     if c {
         _ = end(move b)
         a

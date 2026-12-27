@@ -15,7 +15,7 @@ impl show for odd {
 }
 
 type quiet = struct { n: i64 }
-impl show for quiet { fn show(_x: quiet, _out: mut string) needs {} { } }
+impl show for quiet { fn show(_x: quiet, _out: mut string) { } }
 
 type user_id = id
 type item_id = id
@@ -47,7 +47,7 @@ type ticket = linear struct { n: i64 }
 impl show for ticket { fn show(x: ticket, out: mut string) needs { alloc } { append(mut out, "ticket {x.n}") } }
 
 fn told[t: show](x: t) -> string needs { alloc } { "[{x}]" }
-fn warm(n: i64) -> celsius needs {} { celsius(tenths: n) }
+fn warm(n: i64) -> celsius { celsius(tenths: n) }
 fn check_it(n: i64) -> i64 fails cold | lost needs { alloc } {
     if n < 0 { fail cold(was: warm(-n)) }
     if n > 99 { fail lost.lost(odd(word: "far")) }

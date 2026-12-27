@@ -236,7 +236,7 @@ fn in_files(rounds: mut i64) fails bad needs { suspend, io.fs.read, io.clock, al
     }
 }
 
-fn is_missing(got: result[i64, fs_err]) -> bool needs {} {
+fn is_missing(got: result[i64, fs_err]) -> bool {
     match got {
         err(not_found) => true,
         _ => false,

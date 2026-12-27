@@ -1,6 +1,6 @@
 // E0208 the second round has no s
-fn eat(s: move string) -> bool needs {} { len(s) > 0 }
-fn f(n: i64) needs {}
+fn eat(s: move string) -> bool { len(s) > 0 }
+fn f(n: i64)
     audit requires { let s = "a"
         all i in 0..n: eat(move s) }
 { }

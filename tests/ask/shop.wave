@@ -22,7 +22,7 @@ impl pricing for flat {
     }
 }
 
-fn close(t: move ticket) -> i64 needs {} {
+fn close(t: move ticket) -> i64 {
     let ticket(id) = move t
     id
 }
@@ -38,21 +38,21 @@ fn show(path: str) needs { suspend, io.fs, io.term, alloc } {
     term.print(found)
 }
 
-fn total(v: slice[i64]) -> i64 needs {} {
+fn total(v: slice[i64]) -> i64 {
     var t = 0
     for x in v { t += x }
     t
 }
 
-fn mix(v: mut slice[u32], key: u32) needs {} {
+fn mix(v: mut slice[u32], key: u32) {
     for i in 0..len(v) { v[i] = v[i] ^ key }
 }
 
-fn clear(v: mut slice[u32], from: i64, to: i64) needs {} {
+fn clear(v: mut slice[u32], from: i64, to: i64) {
     for i in from..to { v[i] = 0 }
 }
 
-fn walked(v: mut slice[u32], by: slice[u32]) needs {} {
+fn walked(v: mut slice[u32], by: slice[u32]) {
     var i = 0
     while i < len(v) {
         v[i] = by[i] + 1
@@ -60,17 +60,17 @@ fn walked(v: mut slice[u32], by: slice[u32]) needs {} {
     }
 }
 
-fn plus(v: mut slice[u32], by: slice[u32]) needs {} {
+fn plus(v: mut slice[u32], by: slice[u32]) {
     for i in 0..len(v) { v[i] = by[i] + 1 }
 }
 
-fn average(v: slice[i64]) -> i64 needs {}
+fn average(v: slice[i64]) -> i64
     example average([1, 2, 3]) == 2
 {
     total(v) / len(v)
 }
 
-fn share(n: i64, of: i64) -> i64 needs {}
+fn share(n: i64, of: i64) -> i64
     requires of > 0 and of < limit
     example share(7, 2) == 3
     traps share(7, 0)
@@ -78,49 +78,49 @@ fn share(n: i64, of: i64) -> i64 needs {}
     n / of
 }
 
-fn half(n: i64) -> i64 needs {} {
+fn half(n: i64) -> i64 {
     n / 2 + 1 + n
 }
 
-type task = struct { run: fnptr(i64) -> i64 needs {} }
+type task = struct { run: fnptr(i64) -> i64 }
 
-fn choose(n: i64) -> i64 needs {} {
+fn choose(n: i64) -> i64 {
     let t = task(run: half)
     let run = t.run
     run(n)
 }
 
-fn halves(n: i64) -> i64 needs {} {
+fn halves(n: i64) -> i64 {
     share(n, 2)
 }
 
 fn idle() needs { io.term } { }
 
-fn first[t: order](v: slice[t], x: t) -> bool needs {} {
+fn first[t: order](v: slice[t], x: t) -> bool {
     v[0] < x
 }
 
-fn starts(v: slice[i64]) -> bool needs {} {
+fn starts(v: slice[i64]) -> bool {
     first(v, 3)
 }
 
 type tree = struct { inner: vec[tree] } derives eq
 
-fn nested(a: tree, b: tree) -> bool needs {} {
+fn nested(a: tree, b: tree) -> bool {
     a == b
 }
 
 type chain = enum { last, link(box[chain]) }
 
-fn freed(_c: move chain) needs {} {}
+fn freed(_c: move chain) {}
 
-fn felled(_t: move tree) needs {} {}
+fn felled(_t: move tree) {}
 
 fn each(v: slice[i64], f: fn(i64)) needs { f } {
     for x in v { f(x) }
 }
 
-fn steps(n: i64) -> i64 needs {} {
+fn steps(n: i64) -> i64 {
     if n <= 0 { 0 } else { 1 + steps(n - 1) }
 }
 
@@ -136,13 +136,13 @@ fn quote(by: dyn[pricing]) -> i64 needs { alloc } {
     price(by, 1)
 }
 
-fn unused[t](x: t) -> i64 needs {} { 0 }
+fn unused[t](x: t) -> i64 { 0 }
 
-iter fn evens(n: i64) -> i64 needs {} {
+iter fn evens(n: i64) -> i64 {
     for i in 0..n { if i % 2 == 0 { yield i } }
 }
 
-fn sum_evens(n: i64) -> i64 needs {} {
+fn sum_evens(n: i64) -> i64 {
     var t = 0
     for i in evens(n) { t += i }
     t
@@ -155,7 +155,7 @@ pub fn sell(i: mut item) fails shop_err needs { alloc }
     i.count -= 1
 }
 
-pub fn restock(i: mut item, by: i64) needs {}
+pub fn restock(i: mut item, by: i64)
     requires by > 0 and by < 1000
     ensures i.count == old(i.count) + by
 {
@@ -166,7 +166,7 @@ fn sell_all(s: mut shop) fails shop_err needs { alloc } {
     for mut i in s.items { try sell(mut i) }
 }
 
-fn shuffle(b: mut buf[i64], i: i64) needs {} {
+fn shuffle(b: mut buf[i64], i: i64) {
     swap(mut b, i, 0)
     with mut x, mut y = pair(mut b, i, 1) { x += y }
 }

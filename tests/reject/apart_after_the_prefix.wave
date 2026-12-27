@@ -1,2 +1,2 @@
 // E0002 `0x` is no digit
-fn f() -> i64 needs {} { 0x_1 }
+fn f() -> i64 { 0x_1 }

@@ -3,7 +3,7 @@
 import clock
 interface part { fn each(p: self, f: fn(i64) -> i64) -> i64 needs { await f, f } }
 impl part for i64 { fn each(p: i64, f: fn(i64) -> i64) -> i64 needs { await f, f } { await f(p) } }
-fn go(p: dyn[part]) -> i64 needs {} { each(p, fn(x: i64) { x + 1 }) }
+fn go(p: dyn[part]) -> i64 { each(p, fn(x: i64) { x + 1 }) }
 fn main() needs { suspend, io, alloc } {
     await clock.sleep(ms(1))
     _ = go(dyn[part](1))

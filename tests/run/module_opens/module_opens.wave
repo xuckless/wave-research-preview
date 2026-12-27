@@ -16,7 +16,7 @@ fn main() needs { alloc, par, suspend, io.term, io.clock } {
     var total = 0
     visit(r, fn[mut total](e: row) { total += e.n })
     term.print("{total} {largest(r, fn(e: row) { e.n })}")
-    let twice: fnptr(i64) -> i64 needs {} = jobs.twice
+    let twice: fnptr(i64) -> i64 = jobs.twice
     term.print("{twice(4)} {run(jobs.table[1], 5)}")
     term.print("{await jobs.both(2)} {await jobs.sum(100)}")
     let c = jobs.start()
@@ -27,8 +27,8 @@ fn main() needs { alloc, par, suspend, io.term, io.clock } {
     await clock.sleep(ms(1))
 }
 
-fn run(f: fnptr(i64) -> i64 needs {}, n: i64) -> i64 needs {} { f(n) }
+fn run(f: fnptr(i64) -> i64, n: i64) -> i64 { f(n) }
 
 impl jobs.job for row {
-    fn done(j: row) -> i64 needs {} { j.n * 100 }
+    fn done(j: row) -> i64 { j.n * 100 }
 }

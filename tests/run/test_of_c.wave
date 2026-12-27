@@ -5,4 +5,4 @@ test "calls C" { assert labs(-5) == 5 }
 
 test "calls none" { assert 1 == 1 }
 
-fn main() needs {} { }
+fn main() { }

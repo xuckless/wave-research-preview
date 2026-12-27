@@ -1,2 +1,2 @@
 // E0114 a number is no sequence
-fn f() needs {} { for i in 3 { } }
+fn f() { for i in 3 { } }

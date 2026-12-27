@@ -11,7 +11,7 @@ import lines
 import term
 
 // All messages, one behind the other, and how it ended. `core.go` says it in the same words.
-fn found(kind: str, data: slice[u8], cut: fn(i64) -> i64 needs {}) -> string needs { alloc } {
+fn found(kind: str, data: slice[u8], cut: fn(i64) -> i64) -> string needs { alloc } {
     let side = if kind == "requests" { http.side.requests } else { http.side.replies }
     var r = http.new_reader(side, http.defaults())
     if side == replies { http.asks(mut r, kind) }

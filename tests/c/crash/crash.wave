@@ -18,12 +18,12 @@ const HARMS: array[string, 11] = ["inside", "aborts", "jumps", "text", "damages"
 extern fn again(n: c_int) needs { ffi } {
     _ = hurt(n)
 }
-extern fn sums(bytes: slice[u8]) needs {} {
+extern fn sums(bytes: slice[u8]) {
     let sum = summed(bytes)
     assert sum > 0
 }
 
-fn summed(bytes: slice[u8]) -> i64 needs {} {
+fn summed(bytes: slice[u8]) -> i64 {
     var sum = 0
     for b in bytes { sum += i64(b) }
     sum

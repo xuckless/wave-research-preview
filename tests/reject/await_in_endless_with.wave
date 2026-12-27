@@ -1,9 +1,9 @@
 // E0703 an access fn that opens itself through another, under a block that waits
 import fs
-access fn deep(v: mut vec[i64], n: i64) -> mut i64 from v needs {} {
+access fn deep(v: mut vec[i64], n: i64) -> mut i64 from v {
     if n == 0 { yield mut v[0] } else { with mut x = other(mut v, n - 1) { yield mut x } }
 }
-access fn other(v: mut vec[i64], n: i64) -> mut i64 from v needs {} {
+access fn other(v: mut vec[i64], n: i64) -> mut i64 from v {
     with mut x = deep(mut v, n) { yield mut x }
 }
 fn f(v: mut vec[i64]) fails fs_err needs { suspend, io.fs } {

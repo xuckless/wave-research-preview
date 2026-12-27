@@ -1,4 +1,4 @@
 // E0002 a range without its end stands only between the brackets of a slice
-fn f(n: i64) needs {} {
+fn f(n: i64) {
     let r = n..
 }

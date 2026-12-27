@@ -41,7 +41,7 @@ fn wide(n: i64) -> nest needs { alloc } {
     last
 }
 
-fn thrown(_n: move nest) needs {} { }
+fn thrown(_n: move nest) { }
 
 fn work(deep: i64, broad: i64) -> i64 needs { alloc } {
     thrown(nested(deep, wide(broad)))

@@ -1,13 +1,13 @@
 // What is often done with a list in order, and with a list that is to be cut into those that fit and the rest.
 
 // Whether none is less than the one before it.
-pub fn is_sorted[t: order](v: slice[t]) -> bool needs {} {
+pub fn is_sorted[t: order](v: slice[t]) -> bool {
     for i in 1..len(v) { if v[i] < v[i - 1] { return false } }
     true
 }
 
 // How many are less than `x` in a list in order. That is where the first `x` stands, or where one would go.
-pub fn find_place[t: order](v: slice[t], x: t) -> i64 needs {}
+pub fn find_place[t: order](v: slice[t], x: t) -> i64
     audit requires is_sorted(v)
     audit ensures result == len(v) or v[result] >= x
     audit ensures result == 0 or v[result - 1] < x
@@ -47,7 +47,7 @@ pub fn merge[t: order](a: move vec[t], b: move vec[t]) -> vec[t] needs { alloc }
 }
 
 // Turns the order round.
-pub fn reverse[t: any](v: mut slice[t]) needs {} {
+pub fn reverse[t: any](v: mut slice[t]) {
     for i in 0..len(v) / 2 { swap(mut v, i, len(v) - 1 - i) }
 }
 
@@ -58,7 +58,7 @@ pub fn find_where[t](v: slice[t], fits: fn(t) -> bool) -> option[i64] needs { fi
 }
 
 // Where the least stands, and of equal ones the first.
-pub fn find_least[t: order](v: slice[t]) -> option[i64] needs {}
+pub fn find_least[t: order](v: slice[t]) -> option[i64]
     example find_least([3, 1, 2, 1]) == some(1)
 {
     if len(v) == 0 { return none }
@@ -68,7 +68,7 @@ pub fn find_least[t: order](v: slice[t]) -> option[i64] needs {}
 }
 
 // Where the greatest stands, and of equal ones the first.
-pub fn find_greatest[t: order](v: slice[t]) -> option[i64] needs {}
+pub fn find_greatest[t: order](v: slice[t]) -> option[i64]
     example find_greatest([1, 3, 2, 3]) == some(1)
 {
     if len(v) == 0 { return none }
@@ -78,7 +78,7 @@ pub fn find_greatest[t: order](v: slice[t]) -> option[i64] needs {}
 }
 
 // Puts the `k` least in front, in order. The rest is in no order. For a small `k` that is much less than a `sort`.
-pub fn sort_least[t: order](v: mut slice[t], k: i64) needs {}
+pub fn sort_least[t: order](v: mut slice[t], k: i64)
     requires 0 <= k and k <= len(v)
     audit ensures is_sorted(v[0..k])
 {
@@ -95,7 +95,7 @@ pub fn sort_least[t: order](v: mut slice[t], k: i64) needs {}
 }
 
 // Lets what is at `from` go down until neither of the two below it is greater.
-fn sink[t: order](v: mut slice[t], from: i64) needs {}
+fn sink[t: order](v: mut slice[t], from: i64)
     requires 0 <= from and from < len(v)
 {
     let n = len(v)
@@ -120,7 +120,7 @@ pub fn keep[t](v: mut vec[t], fits: fn(t) -> bool) needs { fits }
 }
 
 // Drops each that is equal to the one before it. In a list in order, that leaves one of each.
-pub fn dedup[t: eq](v: mut vec[t]) needs {}
+pub fn dedup[t: eq](v: mut vec[t])
     audit ensures all i in 1..len(v): v[i - 1] != v[i]
 {
     if len(v) == 0 { return }

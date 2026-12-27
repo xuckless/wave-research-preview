@@ -8,9 +8,9 @@ type child = enum { exited(i64), pipe, unborn } derives eq, show
 // A variable that has fields, one of which is called as the type of a module is.
 type parts = struct { ending: child } derives eq, show
 
-fn again(r: repeatable) -> repeatable needs {} { repeatable(times: r.times + 1) }
+fn again(r: repeatable) -> repeatable { repeatable(times: r.times + 1) }
 
-fn age(c: child) -> i64 needs {} {
+fn age(c: child) -> i64 {
     match c {
         exited(n) => n,
         child.pipe => -1,
@@ -18,7 +18,7 @@ fn age(c: child) -> i64 needs {} {
     }
 }
 
-fn code(e: proc.ending) -> i64 needs {} {
+fn code(e: proc.ending) -> i64 {
     match e {
         proc.ending.exited(n) => n,
         killed_by(n) => 100 + n,

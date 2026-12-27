@@ -18,7 +18,7 @@ fn evens(a: i64, b: i64) -> vec[string] fails bad needs { alloc } { [try even(a)
 
 fn tokens() -> vec[token] needs { alloc } { [token(n: 1), token(n: 2)] }
 
-fn len_with[t](a: slice[t], _x: t) -> i64 needs {} { len(a) }
+fn len_with[t](a: slice[t], _x: t) -> i64 { len(a) }
 
 fn main() needs { io.term, alloc } {
     var v = lines_of(3)

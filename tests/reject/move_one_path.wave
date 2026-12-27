@@ -1,7 +1,7 @@
 // E0207 What is linear is never dropped, so the arm that keeps it has to use it up.
 type token = linear struct { n: i64 }
-fn end(t: move token) -> i64 needs {} {
+fn end(t: move token) -> i64 {
     let token(n) = move t
     n
 }
-fn f(t: move token, c: bool) needs {} { if c { _ = end(move t) } }
+fn f(t: move token, c: bool) { if c { _ = end(move t) } }

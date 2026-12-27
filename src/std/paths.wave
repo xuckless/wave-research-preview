@@ -19,7 +19,7 @@ pub fn join(folder: str, path: str) -> string needs { alloc }
 }
 
 // The last part, whether a `/` follows it or not. There is none in `/`.
-pub fn name(path: str) -> str from path needs {}
+pub fn name(path: str) -> str from path
     example name("a/b.txt") == "b.txt"
     example name("a/b/") == "b"
 {
@@ -45,7 +45,7 @@ pub fn folder(path: str) -> string needs { alloc }
 
 // What the name ends in from its last point on, with the point. Points in front are part of the name, so `.profile` has none.
 // Without it a path is `text.without_end(path, paths.ending(path))`.
-pub fn ending(path: str) -> str from path needs {}
+pub fn ending(path: str) -> str from path
     example ending("a.d/b.tar.gz") == ".gz"
     example ending("a.d/.profile") == ""
 {
@@ -115,7 +115,7 @@ fn parts_of(path: str) -> vec[string] needs { alloc } {
 
 // Whether this is the name of something below any folder it is put in, written in the one way there is: no `..`, no `.`, no `//`,
 // no `/` in front, no drive such as `C:`, no `\` and no zero byte. A folder may have a `/` behind it. For names out of an archive.
-pub fn stays_below(name: str) -> bool needs {}
+pub fn stays_below(name: str) -> bool
     example stays_below("a/b.txt") and stays_below("a/") and stays_below("..a/b..") and stays_below("1:a") and stays_below("ab:c")
     example not stays_below("") and not stays_below("/") and not stays_below("/a") and not stays_below("a//b") and not stays_below("a//")
     example not stays_below("..") and not stays_below("a/../b") and not stays_below("a/..") and not stays_below("./a") and not stays_below("../")
@@ -157,7 +157,7 @@ type tried = copy struct { from: i64, at: i64 }
 // also for none, but at the end for at least one: `a/**` is all that lies in `a`. A `\` takes the meaning from the character
 // behind it, and a `[` that nothing closes is itself. A point in front of a name is nothing special. No pattern takes longer
 // than the lengths of both multiplied.
-pub fn matches(pattern: str, path: str) -> bool needs {}
+pub fn matches(pattern: str, path: str) -> bool
     example matches("src/*.rs", "src/main.rs")
     example not matches("src/*.rs", "src/emit/expr.rs")
     example matches("src/**/*.rs", "src/emit/expr.rs")
@@ -197,11 +197,11 @@ pub fn matches(pattern: str, path: str) -> bool needs {}
 }
 
 // Where the part ends that begins at `from`.
-fn end_of(v: slice[u8], from: i64) -> i64 needs {} {
+fn end_of(v: slice[u8], from: i64) -> i64 {
     match bytes.find_byte(v[from..len(v)], '/') { some(n) => from + n, none => len(v) }
 }
 
-fn fits(p: slice[u8], s: slice[u8]) -> bool needs {} {
+fn fits(p: slice[u8], s: slice[u8]) -> bool {
     var i = 0
     var at = 0
     // Behind the last `*`, and what it does not take.
@@ -248,7 +248,7 @@ fn fits(p: slice[u8], s: slice[u8]) -> bool needs {} {
 // A character, and the place behind it.
 type char = copy struct { code: u32, after: i64 }
 
-fn char_at(v: slice[u8], at: i64) -> char needs {} {
+fn char_at(v: slice[u8], at: i64) -> char {
     let first = u32(v[at])
     if first < 0x80 { return char(code: first, after: at + 1) }
     let more = if first < 0xe0 { 1 } else if first < 0xf0 { 2 } else { 3 }
@@ -258,14 +258,14 @@ fn char_at(v: slice[u8], at: i64) -> char needs {} {
 }
 
 // The same in a pattern, where a `\` may stand in front.
-fn plain_at(p: slice[u8], at: i64) -> char needs {} {
+fn plain_at(p: slice[u8], at: i64) -> char {
     char_at(p, if p[at] == '\\' and at + 1 < len(p) { at + 1 } else { at })
 }
 
 type found = copy struct { has: bool, after: i64 }
 
 // Whether `c` is in the set that begins at `at`, and the place behind it. Nothing if no `]` closes it.
-fn set_at(p: slice[u8], at: i64, c: u32) -> option[found] needs {} {
+fn set_at(p: slice[u8], at: i64, c: u32) -> option[found] {
     var i = at + 1
     let is_not = i < len(p) and (p[i] == '!' or p[i] == '^')
     if is_not { i += 1 }

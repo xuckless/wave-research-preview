@@ -2,14 +2,14 @@
 import term // why
 type t = struct {
     pub a: i64, b: option[box[i64]],
-    c: fn(i64) -> bool needs {},
+    c: fn(i64) -> bool,
 } derives eq,
     show
     invariant a >= 0
 
 pub type kind = enum { red, blue(i64) }
 
-access fn f[k: order + hash](a: mut i64, s: str) -> mut i64? from a needs {} {
+access fn f[k: order + hash](a: mut i64, s: str) -> mut i64? from a {
     yield mut a
 }
 fn g(
@@ -55,3 +55,6 @@ fn g(
 }
 interface i { }
 // very last
+
+fn keeps(f: fn() needs {}) -> fnptr() needs {} needs { f } { f() }
+fn drops() -> fnptr() { g }

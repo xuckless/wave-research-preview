@@ -1,7 +1,7 @@
 // E0614 the clause is false for some inputs, though the example is fine
 type range = struct { lo: i64, hi: i64 }
     invariant lo <= hi
-fn middle(r: range) -> i64 needs {}
+fn middle(r: range) -> i64
     requires r.lo > -1000000 and r.hi < 1000000
     ensures result < r.hi
     example middle(range(lo: 0, hi: 4)) == 2

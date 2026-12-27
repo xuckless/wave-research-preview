@@ -15,7 +15,7 @@ fn through(v: move vec[i64], f: mut fn(move i64)) needs { f } { drain(move v, mu
 fn main() needs { io.term, alloc } {
     var sum = 0
     if sum == 0 {
-        var add: mut fn(i64) needs {} = fn[mut sum](x: i64) { sum += x }
+        var add: mut fn(i64) = fn[mut sum](x: i64) { sum += x }
         add(1)
         for _ in 0..3 { on(mut add) }
         var plain: mut fn(i64) needs { io.term, alloc } = fn(x: i64) { term.print("{x}") }

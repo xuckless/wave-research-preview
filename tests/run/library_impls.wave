@@ -1,19 +1,19 @@
 // An `impl` for types of the library, and functions that ask what their type parameters stand for.
-interface sized { fn size(x: self) -> i64 needs {} }
+interface sized { fn size(x: self) -> i64 }
 
 impl[t: sized] sized for vec[t] {
-    fn size(v: vec[t]) -> i64 needs {} {
+    fn size(v: vec[t]) -> i64 {
         var n = 0
         for x in v { n += size(x) }
         n
     }
 }
-impl[t: sized, n: int] sized for array[t, n] { fn size(a: array[t, n]) -> i64 needs {} { 100 + len(a) } }
-impl[k: hash + eq, v] sized for map[k, v] { fn size(m: map[k, v]) -> i64 needs {} { 1000 + len(m) } }
-impl sized for string { fn size(s: string) -> i64 needs {} { len(s) } }
-impl sized for i64 { fn size(n: i64) -> i64 needs {} { n } }
+impl[t: sized, n: int] sized for array[t, n] { fn size(a: array[t, n]) -> i64 { 100 + len(a) } }
+impl[k: hash + eq, v] sized for map[k, v] { fn size(m: map[k, v]) -> i64 { 1000 + len(m) } }
+impl sized for string { fn size(s: string) -> i64 { len(s) } }
+impl sized for i64 { fn size(n: i64) -> i64 { n } }
 
-fn total[a: sized, b: sized](x: a, y: b) -> i64 needs {} { size(x) + size(y) }
+fn total[a: sized, b: sized](x: a, y: b) -> i64 { size(x) + size(y) }
 
 // A list and an array look the same when they run, so only their types tell which `size` is meant.
 test "the type of a value decides" {
@@ -31,9 +31,9 @@ test "the type of a value decides" {
     assert size(vs) == 5
 }
 
-fn same[n: int](x: i64) -> array[i64, n] needs {} { array.filled[i64, n](x) }
+fn same[n: int](x: i64) -> array[i64, n] { array.filled[i64, n](x) }
 
-fn twice[n: int](x: i64) -> i64 needs {} {
+fn twice[n: int](x: i64) -> i64 {
     let a = same[n](x)
     let b = same[3](x)
     sum(a) + sum(b) + call(fn(k: i64) { sum(array.filled[i64, n](k)) })

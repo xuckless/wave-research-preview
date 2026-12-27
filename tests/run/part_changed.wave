@@ -1,14 +1,14 @@
 // The length of a part is written there, and the part changes within one statement. Each element is read where it stands.
 import term
 
-fn set(b: mut slice[i64], x: i64) -> i64 needs {}
+fn set(b: mut slice[i64], x: i64) -> i64
     requires len(b) > 0
 {
     b[0] = x
     x
 }
 
-fn two(a: i64, b: i64) -> i64 needs {}
+fn two(a: i64, b: i64) -> i64
     requires a >= 0 and a < 100 and b >= 0 and b < 100
 {
     10 * a + b

@@ -3,16 +3,16 @@ type stack = struct { words: vec[string], most: i64 }
 type stats = copy struct { low: i64, high: i64 }
 type grid[t] = struct { cells: vec[t], width: i64 }
 
-fn len(s: stack) -> i64 needs {} { len(s.words) }
+fn len(s: stack) -> i64 { len(s.words) }
 fn push(s: mut stack, word: move string) needs { alloc } {
     push(mut s.words, move word)
     s.most = max(s.most, len(s))
 }
-fn pop(s: mut stack) -> string needs {} { pop(mut s.words) }
-fn min(s: stats) -> i64 needs {} { min(s.low, s.high) }
-fn max(s: stats) -> i64 needs {} { max(s.low, s.high) }
-fn swap[t: any](g: mut grid[t], i: i64, j: i64) needs {} { swap(mut g.cells, i, j) }
-fn contains(s: stack, word: str) -> bool needs {} {
+fn pop(s: mut stack) -> string { pop(mut s.words) }
+fn min(s: stats) -> i64 { min(s.low, s.high) }
+fn max(s: stats) -> i64 { max(s.low, s.high) }
+fn swap[t: any](g: mut grid[t], i: i64, j: i64) { swap(mut g.cells, i, j) }
+fn contains(s: stack, word: str) -> bool {
     for w in s.words { if w == word or contains(w, "*") { return true } }
     false
 }

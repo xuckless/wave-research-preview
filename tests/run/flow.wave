@@ -3,15 +3,15 @@ import fs
 
 type account = struct { id: i64, cents: i64, names: vec[string] }
 
-fn both(a: mut i64, b: mut i64) needs {} { swap_ints(mut a, mut b) }
+fn both(a: mut i64, b: mut i64) { swap_ints(mut a, mut b) }
 
-fn swap_ints(a: mut i64, b: mut i64) needs {} {
+fn swap_ints(a: mut i64, b: mut i64) {
     let old_a = a
     a = b
     b = old_a
 }
 
-fn fields_are_apart(x: mut account) needs {} {
+fn fields_are_apart(x: mut account) {
     both(mut x.id, mut x.cents)
     with mut names = x.names { swap(mut names, 0, x.id) }
 }
@@ -20,12 +20,12 @@ fn length_first(v: mut vec[i64]) needs { alloc } { push(mut v, len(v)) }
 
 fn copies_first(v: mut vec[i64]) needs { alloc } { push(mut v, v[0]) }
 
-fn through_let(s: str) -> str from s needs {} {
+fn through_let(s: str) -> str from s {
     let a = trim(s)
     a
 }
 
-fn either(a: str, b: str, c: bool) -> str from a, b needs {} {
+fn either(a: str, b: str, c: bool) -> str from a, b {
     let x = { let y = trim(a)
         y }
     if c { x } else { trim(b) }
@@ -50,16 +50,16 @@ fn revived(v: move vec[i64]) -> i64 needs { alloc } {
     len(mine)
 }
 
-fn taken_twice(v: move vec[i64]) -> vec[i64] needs {} { v }
+fn taken_twice(v: move vec[i64]) -> vec[i64] { v }
 
-fn moved_on_both(s: move string, c: bool) -> string needs {} {
+fn moved_on_both(s: move string, c: bool) -> string {
     if c { s } else {
         let t = move s
         t
     }
 }
 
-fn leaves_after_move(s: move string) -> string needs {} {
+fn leaves_after_move(s: move string) -> string {
     while true { return s }
 }
 
@@ -80,7 +80,7 @@ fn close_each(a: move option[fs.file]) needs { suspend } {
     }
 }
 
-fn pass_on[t: any](a: move t) -> t needs {} { a }
+fn pass_on[t: any](a: move t) -> t { a }
 
 fn ring(v: mut vec[string]) needs { alloc } {
     with mut a, mut b = pair(mut v, 0, 1) { append(mut a, b) } else { }
@@ -89,7 +89,7 @@ fn ring(v: mut vec[string]) needs { alloc } {
 type stop = enum { stop } derives eq
 
 // A defer runs after the blocks inside its own are over, whatever they held.
-fn emptied(v: mut vec[string], how: i64) -> i64 fails stop needs {} {
+fn emptied(v: mut vec[string], how: i64) -> i64 fails stop {
     defer clear(mut v)
     for mut s in v {
         with first = s[0..1] {
@@ -109,7 +109,7 @@ test "a defer may change what a loop held" {
     }
 }
 
-fn head(a: array[i64, 3]) -> slice[i64] from a needs {} { a[0..2] }
+fn head(a: array[i64, 3]) -> slice[i64] from a { a[0..2] }
 
 test "an array is lent like any list" {
     assert sum([1, 2, 3]) == 6
@@ -118,7 +118,7 @@ test "an array is lent like any list" {
     assert h[1] == 5 and len(h) == 2
 }
 
-fn or_else(s: str, other: str) -> str from s, other needs {} {
+fn or_else(s: str, other: str) -> str from s, other {
     let word: str = "none"
     if len(s) > 0 { s } else if len(other) > 0 { other } else { word }
 }
@@ -128,7 +128,7 @@ test "a literal outlives everything" {
 }
 
 fn run_once(f: mut fn(i64)) needs { f } { f(1) }
-fn leaves_inside(seen: mut i64) needs {} {
+fn leaves_inside(seen: mut i64) {
     defer {
         // A loop and a closure of its own may be left.
         for i in 0..5 {

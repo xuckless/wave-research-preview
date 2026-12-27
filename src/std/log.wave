@@ -55,7 +55,7 @@ pub fn with_fields(l: logger, fields: slice[pair]) -> logger needs { alloc } {
 }
 
 // Whether lines of that level are written.
-pub fn is_on(l: logger, at: level) -> bool needs {} { at >= l.least }
+pub fn is_on(l: logger, at: level) -> bool { at >= l.least }
 
 // Writes a line to standard error, with the time of `clock.wall`. If the level is off, `fields` is not called and nothing is made.
 pub fn say(l: logger, at: level, message: str, fields: fn() -> vec[pair] needs { alloc }) needs { io.term, io.clock, alloc } {
@@ -116,7 +116,7 @@ fn put_name(out: mut string, form: form, name: str) needs { alloc } {
 // How many bytes the character has that begins at `at`, and its number.
 type char = copy struct { size: i64, code: u32 }
 
-fn char_at(v: slice[u8], at: i64) -> char needs {} {
+fn char_at(v: slice[u8], at: i64) -> char {
     let first = u32(v[at])
     if first < 0x80 { return char(size: 1, code: first) }
     let size = if first < 0xe0 { 2 } else if first < 0xf0 { 3 } else { 4 }
@@ -145,7 +145,7 @@ fn put_text(out: mut string, form: form, s: str) needs { alloc } {
     append(mut out, "\"")
 }
 
-fn is_plain(v: slice[u8]) -> bool needs {} {
+fn is_plain(v: slice[u8]) -> bool {
     var at = 0
     while at < len(v) {
         let c = char_at(v, at)
@@ -218,7 +218,7 @@ test "a stranger forges no line" {
 }
 
 // Those with no `\` in front.
-fn count_of_plain_quotes(s: str) -> i64 needs {} {
+fn count_of_plain_quotes(s: str) -> i64 {
     let v = bytes(s)
     var n = 0
     var at = 0

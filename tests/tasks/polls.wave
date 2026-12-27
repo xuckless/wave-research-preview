@@ -5,7 +5,7 @@ import term
 
 type part = linear struct { n: i64 }
 
-fn done(p: move part) needs {} { let part(_n) = move p }
+fn done(p: move part) { let part(_n) = move p }
 
 fn say(found: channel.next[string]) needs { io.term, alloc } {
     match found {

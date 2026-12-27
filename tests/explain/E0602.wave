@@ -1,7 +1,7 @@
-fn all_small(v: slice[i64]) -> bool needs {} {
+fn all_small(v: slice[i64]) -> bool {
     for x in v { if x > 9 { return false } }
     true
 }
-fn f(v: vec[i64]) -> i64 needs {}
+fn f(v: vec[i64]) -> i64
     audit requires all_small(v)
 { len(v) }

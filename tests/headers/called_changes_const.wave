@@ -2,4 +2,4 @@
 type key = extern struct { code: i32, at: f32 }
 extern "c" fn tells[s](on: fnptr(hook.id[s], mut key, slice[u8], option[cptr[handle_of_c]]), with_: hook.id[s]) needs { ffi }
 type handle_of_c = extern struct {}
-fn main() needs {} { }
+fn main() { }

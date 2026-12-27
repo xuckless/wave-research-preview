@@ -1,1 +1,1 @@
-pub fn mile() -> i64 needs {} { 1852 }
+pub fn mile() -> i64 { 1852 }

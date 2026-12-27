@@ -1,2 +1,2 @@
 // E0101 Some is spelled some
-fn f() -> option[i64] needs {} { Some(1) }
+fn f() -> option[i64] { Some(1) }

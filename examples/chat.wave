@@ -34,7 +34,7 @@ fn line(text: str) -> blob needs { alloc } { blob.new(bytes("{text}\n")) }
 
 // ---- The hub
 
-fn find(members: slice[member], id: i64) -> option[i64] needs {} {
+fn find(members: slice[member], id: i64) -> option[i64] {
     for i in 0..len(members) { if members[i].id == id { return some(i) } }
     none
 }

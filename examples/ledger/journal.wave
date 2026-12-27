@@ -45,7 +45,7 @@ fn read_line(line: str, at: i64) -> entry fails journal_err needs { alloc } {
     }
 }
 
-fn is_day(s: str) -> bool needs {}
+fn is_day(s: str) -> bool
     example is_day("2026-03-01")
     example not is_day("2026-3-1")
     example not is_day("20260-3-01")

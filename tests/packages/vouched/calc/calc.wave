@@ -9,23 +9,23 @@ extern "c" fn calc_name() -> cptr[c_char] needs { ffi }
 
 pub type counter = linear struct { state: cptr[calc_state] }
 
-pub fn twice(n: i64) -> i64 needs {} {
+pub fn twice(n: i64) -> i64 {
     i64(calc_twice(c_int(n)))
 }
 
-pub fn new_counter() -> counter needs {} {
+pub fn new_counter() -> counter {
     counter(state: calc_new())
 }
 
-pub fn count(c: mut counter, n: i64) needs {} {
+pub fn count(c: mut counter, n: i64) {
     calc_add(c.state, c_int(n))
 }
 
-pub fn sum_of(c: counter) -> i64 needs {} {
+pub fn sum_of(c: counter) -> i64 {
     i64(calc_sum(c.state))
 }
 
-pub fn close(c: move counter) needs {} {
+pub fn close(c: move counter) {
     let counter(state) = move c
     calc_free(move state)
 }

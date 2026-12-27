@@ -8,7 +8,7 @@ fn told(out: mut vec[i64], n: i64) -> i64 needs { alloc } {
 
 fn name(n: i64) -> string needs { alloc } { "{n}" }
 
-fn inside(i: i64, v: slice[i64]) -> bool needs {}
+fn inside(i: i64, v: slice[i64]) -> bool
     requires 0 <= i <= len(v)
     example inside(0, [1]) == true
 {

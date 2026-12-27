@@ -706,7 +706,11 @@ impl Cx<'_> {
                 Some((_, h)) => d.fix(Fixer::Semantic, note, vec![match h.needs.last() {
                     _ if let Some(have) = h.needs.iter().find(|e| !e.wait && e.path.text() == passed(effect)) => Edit::before(have.path.at, WAITS),
                     Some(last) => Edit::after(last.path.at, &format!(", {effect}")),
-                    None => Edit::Replace(h.needs_at, format!("needs {{ {effect} }}")),
+                    None => {
+                        // Where no clause is written, one goes behind the signature.
+                        let gap = if h.needs_at.start == h.needs_at.end { " " } else { "" };
+                        Edit::Replace(h.needs_at, format!("{gap}needs {{ {effect} }}"))
+                    }
                 }]),
             };
         }
@@ -809,6 +813,7 @@ impl Cx<'_> {
         }
         let edit = head.map(|(_, h)| match h.fails.last() {
             Some(last) => Edit::after(last.at, &format!(" | {near}")),
+            None if h.needs_at.start == h.needs_at.end => Edit::before(h.needs_at, &format!(" fails {near}")),
             None => Edit::before(h.needs_at, &format!("fails {near} ")),
         });
         d.fix(Fixer::Semantic, format!("add `{ty}` to its `fails`, or handle it with `catch e {{ … }}`"), edit.into_iter().collect());

@@ -6,4 +6,4 @@ fn f(l: mut net.listener) fails net_err needs { suspend, io, alloc } {
     await net.close(move c)
     fail refused("too many")
 }
-fn g() -> bad needs {} { other }
+fn g() -> bad { other }

@@ -43,7 +43,7 @@ fn packed_in_parts(data: slice[u8], wrap: deflate.wrap, part: i64) -> vec[u8] ne
     out
 }
 
-fn number(v: slice[u8], at: i64) -> i64 needs {} {
+fn number(v: slice[u8], at: i64) -> i64 {
     i64(v[at]) | i64(v[at + 1]) << 8 | i64(v[at + 2]) << 16 | i64(v[at + 3]) << 24
 }
 

@@ -59,7 +59,7 @@ pub fn next(w: mut walk) -> option[entry] fails folders_err needs { suspend, io.
 }
 
 // Leaves out what is in the folder that `next` gave last.
-pub fn skip(w: mut walk) needs {}
+pub fn skip(w: mut walk)
     changes w.unread
 {
     w.unread = none

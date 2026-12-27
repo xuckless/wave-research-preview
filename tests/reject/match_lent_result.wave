@@ -1,5 +1,5 @@
 // E0212 what a call lends is not fresh, so a match on it only looks
-fn first(v: vec[option[string]]) -> option[string] from v needs {} { v[0] }
+fn first(v: vec[option[string]]) -> option[string] from v { v[0] }
 
 fn f(v: vec[option[string]]) -> string needs { alloc } {
     match first(v) {

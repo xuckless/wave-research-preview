@@ -83,7 +83,7 @@ pub fn format(src: &str) -> Result<String, Diag> {
     let lists: Vec<usize> = file.lists.iter().map(|l| l.start).collect();
     let is_list = |close: &Piece| lists.binary_search(&close.start).is_ok();
     let bodies = bodies(&file);
-    let pieces = pieces(src, &toks, &lists);
+    let pieces = unsaid(pieces(src, &toks, &lists), &limits(&file));
     let shapes = shapes(&pieces, is_list);
 
     let mut out = String::new();
@@ -199,6 +199,33 @@ fn pieces<'a>(src: &'a str, toks: &'a [Token], lists: &[usize]) -> Vec<Piece<'a>
     out
 }
 
+/// Where the type ends of each function that is passed in and limited to nothing, though the clause names it. Without its
+/// `needs {}` it might need what it likes, so there the words stay.
+fn limits(file: &File) -> Vec<usize> {
+    let heads = file.items.iter().flat_map(|i| match &i.kind {
+        ItemKind::Fn(f) | ItemKind::ExternC(_, f) => vec![&f.head],
+        ItemKind::Impl { fns, .. } => fns.iter().map(|f| &f.head).collect(),
+        ItemKind::Interface(_, heads) => heads.iter().collect(),
+        ItemKind::Type(_) | ItemKind::Const(..) | ItemKind::Test(..) => Vec::new(),
+    });
+    heads.flat_map(|h| h.params.iter().filter(|p| h.needs.iter().any(|e| e.path.text() == p.name.text)).map(|p| p.ty.at.end)).collect()
+}
+
+/// Leaves out each `needs {}`, which says what saying nothing says. It stays where another `needs` or a `fails` follows,
+/// which would else be read as that of the function type in front of it. So the last one is looked at first.
+fn unsaid<'a>(mut pieces: Vec<Piece<'a>>, limits: &[usize]) -> Vec<Piece<'a>> {
+    for i in (0..pieces.len()).rev() {
+        let word = |k: usize, s: &str| pieces.get(i + k).is_some_and(|p| p.is(&[s]));
+        if word(0, "needs") && word(1, "{") && word(2, "}") && !word(3, "needs") && !word(3, "fails") && !limits.contains(&(pieces[i + 2].start + 1)) {
+            // What stood around the words stays in front of what follows. The last piece is the end of the file.
+            let mut comments: Vec<Comment> = pieces.drain(i..i + 3).flat_map(|p| p.comments).collect();
+            comments.append(&mut pieces[i].comments);
+            pieces[i].comments = comments;
+        }
+    }
+    pieces
+}
+
 /// For each opening bracket, whether it holds a list, and its shape.
 fn shapes(pieces: &[Piece], is_list: impl Fn(&Piece) -> bool) -> Vec<(bool, Shape)> {
     let mut out = vec![(false, Shape::Flat); pieces.len()];
@@ -254,9 +281,12 @@ mod tests {
 
     /// The tree, which prints without positions, and the comments in order.
     fn meaning(src: &str) -> (String, Vec<String>) {
-        let (file, toks) = parse(src).unwrap_or_else(|d| panic!("{}: {src}", d.message));
+        let (mut file, toks) = parse(src).unwrap_or_else(|d| panic!("{}: {src}", d.message));
+        // Where lists close, which counts the braces of each `needs {}`.
+        file.lists.clear();
         let comments = pieces(src, &toks, &[]).iter().flat_map(|p| p.comments.iter().map(|c| c.text.to_string())).collect();
-        (format!("{file:?}"), comments)
+        // A function type says the same with `needs {}` and without, but for one that a clause names, see `limits`.
+        (format!("{file:?}").replace("needs: Some([])", "needs: None"), comments)
     }
 
     #[test]

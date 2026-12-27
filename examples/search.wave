@@ -21,7 +21,7 @@ const at_once: i64 = 2048
 // ---- Searching bytes
 
 // The end of the line that `at` is in, which is where its line break stands.
-fn line_end(data: slice[u8], at: i64) -> i64 needs {}
+fn line_end(data: slice[u8], at: i64) -> i64
     requires at >= 0 and at <= len(data)
     example line_end([1, 10, 2], 0) == 1
     example line_end([1, 10, 2], 2) == 3
@@ -30,7 +30,7 @@ fn line_end(data: slice[u8], at: i64) -> i64 needs {}
 }
 
 // Where the last line begins of `data[from..to]`, which is `from` where no line ends in between.
-fn line_start(data: slice[u8], from: i64, to: i64) -> i64 needs {}
+fn line_start(data: slice[u8], from: i64, to: i64) -> i64
     requires from >= 0 and from <= to and to <= len(data)
     example line_start([10, 1, 2], 0, 2) == 1
     example line_start([10, 1, 2], 1, 3) == 1
@@ -91,7 +91,7 @@ fn search(w: wish, path: str, data: slice[u8], first: i64, out: mut vec[u8]) -> 
     hits
 }
 
-fn is_binary(data: slice[u8]) -> bool needs {} { is_some(find_bytes(data[0..min(len(data), 1 << 16)], [0])) }
+fn is_binary(data: slice[u8]) -> bool { is_some(find_bytes(data[0..min(len(data), 1 << 16)], [0])) }
 
 // ---- Files
 
@@ -165,7 +165,7 @@ fn search_large(w: wish, path: str, say: mut fn(slice[u8]) -> bool) -> option[i6
     }
 }
 
-fn is_seen(w: wish, name: str) -> bool needs {} { w.hidden or not starts_with(name, ".") }
+fn is_seen(w: wish, name: str) -> bool { w.hidden or not starts_with(name, ".") }
 
 // What is in a folder. Links are not followed, so a circle of them does not matter.
 fn entries(w: wish, path: str) -> entry fails fs_err needs { suspend, io.fs.read, alloc } {

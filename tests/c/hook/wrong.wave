@@ -21,7 +21,7 @@ extern "c" fn later_leave[s](on: fnptr(hook.id[s], later_event, slice[u8]), with
 extern "c" fn later_rest(millis: i64) needs { ffi }
 extern "c" fn later_inside() needs { ffi }
 
-extern fn note(t: mut tally, n: i64) -> i64 needs {} {
+extern fn note(t: mut tally, n: i64) -> i64 {
     t.sum += n
     t.sum
 }
@@ -31,16 +31,16 @@ extern fn adds_again(t: mut tally, n: i64) -> i64 needs { ffi } {
     later_kept(n)
 }
 
-extern fn reads(t: tally, n: i64) -> i64 needs {} else -1 { t.sum + n }
+extern fn reads(t: tally, n: i64) -> i64 else -1 { t.sum + n }
 
-extern fn reads_other(o: other, n: i64) -> i64 needs {} else -1 { o.sum + n }
+extern fn reads_other(o: other, n: i64) -> i64 else -1 { o.sum + n }
 
 extern fn stays(t: tally, n: i64) -> i64 needs { ffi } else -1 {
     later_inside()
     t.sum + n
 }
 
-fn deeper(a: array[i64, 100], n: i64) -> i64 needs {} {
+fn deeper(a: array[i64, 100], n: i64) -> i64 {
     var b = a
     b[n % 100] = 1
     if n == 0 { 0 } else { b[n % 100] + deeper(b, n - 1) }

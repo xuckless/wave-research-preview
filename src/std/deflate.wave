@@ -40,7 +40,7 @@ impl show for unpack_err {
     }
 }
 
-fn described(f: fault) -> str from f needs {} {
+fn described(f: fault) -> str from f {
     match f {
         cut_short => "the end is missing",
         no_zlib => "this is no zlib",
@@ -161,11 +161,11 @@ pub fn give(u: mut unpacker, part: slice[u8]) needs { alloc }
 }
 
 // The data that the last `next` found, until it is asked again.
-pub fn unpacked(u: unpacker) -> slice[u8] from u needs {} {
+pub fn unpacked(u: unpacker) -> slice[u8] from u {
     u.out[u.start..u.end]
 }
 
-fn given(u: unpacker) -> i64 needs {} {
+fn given(u: unpacker) -> i64 {
     len(u.src) - PADDING
 }
 
@@ -214,7 +214,7 @@ fn go_on(u: mut unpacker) -> step fails unpack_err needs { alloc }
 }
 
 // What to say once a stage does not go on.
-fn found(u: mut unpacker) -> step fails unpack_err needs {}
+fn found(u: mut unpacker) -> step fails unpack_err
     changes u.sum
 {
     if u.start == u.end {
@@ -250,7 +250,7 @@ fn double(v: mut vec[u8]) needs { alloc } {
 }
 
 // Moves the last 32 KB before `end` to the front.
-fn keep_window(v: mut slice[u8], end: i64) needs {}
+fn keep_window(v: mut slice[u8], end: i64)
     requires end >= 2 * WINDOW and end <= len(v)
 {
     with mut front, mut rest = split(mut v, end - WINDOW) {
@@ -258,19 +258,19 @@ fn keep_window(v: mut slice[u8], end: i64) needs {}
     }
 }
 
-fn broken_at(u: unpacker, bit: i64, what: fault) -> unpack_err needs {} {
+fn broken_at(u: unpacker, bit: i64, what: fault) -> unpack_err {
     broken(u.passed + (bit >> 3), what)
 }
 
 // ---- What is around
 
 // Whether the next `n` bytes are there.
-fn has(u: unpacker, n: i64) -> bool needs {} {
+fn has(u: unpacker, n: i64) -> bool {
     ((u.bit + 7) >> 3) + n <= given(u)
 }
 
 // Those bytes as a number, the first one lowest.
-fn take_number(u: mut unpacker, n: i64) -> u64 needs {}
+fn take_number(u: mut unpacker, n: i64) -> u64
     requires n >= 1 and n <= 8 and has(u, n)
     changes u.bit
 {
@@ -279,7 +279,7 @@ fn take_number(u: mut unpacker, n: i64) -> u64 needs {}
     binary.u64_at(u.src, at, little) << u64(64 - 8 * n) >> u64(64 - 8 * n)
 }
 
-fn begin(u: mut unpacker) needs {}
+fn begin(u: mut unpacker)
     changes u.stage, u.sum, u.member, u.first
 {
     u.stage = block
@@ -288,7 +288,7 @@ fn begin(u: mut unpacker) needs {}
     u.first = u.end
 }
 
-fn read_head(u: mut unpacker) -> bool fails unpack_err needs {} {
+fn read_head(u: mut unpacker) -> bool fails unpack_err {
     let begins = u.bit
     if u.wrap == zlib {
         if not has(u, 2) { return false }
@@ -314,13 +314,13 @@ fn read_head(u: mut unpacker) -> bool fails unpack_err needs {} {
 }
 
 // A gzip head has a sum of its own, of all bytes in front of it.
-fn add_head(u: mut unpacker, from: i64) needs {}
+fn add_head(u: mut unpacker, from: i64)
     changes u.sum
 {
     u.sum = checksums.crc_32_on(u.sum, u.src[from >> 3..u.bit >> 3])
 }
 
-fn read_extra_length(u: mut unpacker) -> bool fails unpack_err needs {} {
+fn read_extra_length(u: mut unpacker) -> bool fails unpack_err {
     if u.flags & 4 == 0 {
         u.stage = name
         return true
@@ -332,7 +332,7 @@ fn read_extra_length(u: mut unpacker) -> bool fails unpack_err needs {} {
     true
 }
 
-fn pass_extra(u: mut unpacker, n: i64) -> bool needs {} {
+fn pass_extra(u: mut unpacker, n: i64) -> bool {
     let begins = u.bit
     let there = min(n, given(u) - (begins >> 3))
     u.bit += there * 8
@@ -342,7 +342,7 @@ fn pass_extra(u: mut unpacker, n: i64) -> bool needs {} {
 }
 
 // A text that ends with a zero, if the head has the one with this flag.
-fn pass_text(u: mut unpacker, flag: u8, after: stage) -> bool needs {} {
+fn pass_text(u: mut unpacker, flag: u8, after: stage) -> bool {
     if u.flags & flag == 0 {
         u.stage = after
         return true
@@ -359,7 +359,7 @@ fn pass_text(u: mut unpacker, flag: u8, after: stage) -> bool needs {} {
     whole
 }
 
-fn read_head_sum(u: mut unpacker) -> bool fails unpack_err needs {} {
+fn read_head_sum(u: mut unpacker) -> bool fails unpack_err {
     if u.flags & 2 != 0 {
         if not has(u, 2) { return false }
         let begins = u.bit
@@ -369,7 +369,7 @@ fn read_head_sum(u: mut unpacker) -> bool fails unpack_err needs {} {
     true
 }
 
-fn read_tail(u: mut unpacker) -> bool fails unpack_err needs {} {
+fn read_tail(u: mut unpacker) -> bool fails unpack_err {
     let size = match u.wrap { bare => 0, zlib => 4, gzip => 8 }
     if not has(u, size) { return false }
     // The rest of a byte belongs to the data. What follows begins with a whole one.
@@ -388,7 +388,7 @@ fn read_tail(u: mut unpacker) -> bool fails unpack_err needs {} {
 }
 
 // Another member may follow in gzip, and zeros, with which a tape is filled up.
-fn look_behind(u: mut unpacker) -> bool fails unpack_err needs {} {
+fn look_behind(u: mut unpacker) -> bool fails unpack_err {
     let end = given(u)
     var at = u.bit >> 3
     if u.wrap == gzip { while at < end and u.src[at] == 0 { at += 1 } }
@@ -405,11 +405,11 @@ fn look_behind(u: mut unpacker) -> bool fails unpack_err needs {} {
 // ---- Blocks
 
 // The `n` bits at `at`. Those that were not given yet are 0.
-fn bits_at(u: unpacker, at: i64, n: i64) -> i64 needs {} {
+fn bits_at(u: unpacker, at: i64, n: i64) -> i64 {
     i64(binary.u64_at(u.src, at >> 3, little) >> u64(at & 7) & ((1 << u64(n)) - 1))
 }
 
-fn read_block(u: mut unpacker) -> bool fails unpack_err needs {} {
+fn read_block(u: mut unpacker) -> bool fails unpack_err {
     if u.last_block {
         u.last_block = false
         u.stage = tail
@@ -445,7 +445,7 @@ fn read_block(u: mut unpacker) -> bool fails unpack_err needs {} {
     true
 }
 
-fn read_stored_length(u: mut unpacker) -> bool fails unpack_err needs {} {
+fn read_stored_length(u: mut unpacker) -> bool fails unpack_err {
     if not has(u, 4) { return false }
     let x = take_number(mut u, 4)
     if x & 0xffff ^ x >> 16 != 0xffff { fail broken_at(u, u.bit - 32, wrong_length) }
@@ -453,7 +453,7 @@ fn read_stored_length(u: mut unpacker) -> bool fails unpack_err needs {} {
     true
 }
 
-fn copy_stored(u: mut unpacker, n: i64) -> bool needs {} {
+fn copy_stored(u: mut unpacker, n: i64) -> bool {
     let at = u.bit >> 3
     let there = min(n, min(given(u) - at, len(u.out) - u.end))
     with mut to = u.out[u.end..u.end + there] {
@@ -468,7 +468,7 @@ fn copy_stored(u: mut unpacker, n: i64) -> bool needs {} {
 
 // The tables of a block that brings its own codes, and where its data begins. If that is behind what was given, they are
 // worth nothing, and all of it is read again once there is more.
-fn read_lengths(u: mut unpacker, from: i64) -> i64 fails unpack_err needs {} {
+fn read_lengths(u: mut unpacker, from: i64) -> i64 fails unpack_err {
     let limit = given(u) * 8
     let x = bits_at(u, from, 14)
     var at = from + 14
@@ -512,7 +512,7 @@ fn read_lengths(u: mut unpacker, from: i64) -> i64 fails unpack_err needs {} {
     at
 }
 
-fn read_codes(u: mut unpacker) -> bool fails unpack_err needs {} {
+fn read_codes(u: mut unpacker) -> bool fails unpack_err {
     let limit = given(u) * 8
     let r = run(u.src, u.bit, limit, mut u.out, u.first, u.end, u.lengths, u.distances)
     u.bit = r.bit
@@ -535,7 +535,7 @@ type ran = copy struct { bit: i64, end: i64, why: stop }
 //
 // Unpacks until there is no whole step before `limit` or no room, or to the end of the block. A step is one byte, or one
 // copy of what came before. All of its bits are read, and then it is looked whether they were given.
-fn run(src: slice[u8], from: i64, limit: i64, out: mut slice[u8], first: i64, end: i64, lengths: slice[u32], distances: slice[u32]) -> ran needs {}
+fn run(src: slice[u8], from: i64, limit: i64, out: mut slice[u8], first: i64, end: i64, lengths: slice[u32], distances: slice[u32]) -> ran
     requires len(lengths) == LENGTHS and len(distances) == DISTANCES
 {
     var o = end
@@ -669,18 +669,18 @@ fn run(src: slice[u8], from: i64, limit: i64, out: mut slice[u8], first: i64, en
 }
 
 // How many bytes have room above `have` bits of 64.
-fn bytes_free(have: i64) -> i64 needs {} {
+fn bytes_free(have: i64) -> i64 {
     (63 -% have) >> 3 & 7
 }
 
 // What an entry stands for, with the bits behind its code.
-fn value(e: u32, hold: u64) -> i64 needs {} {
+fn value(e: u32, hold: u64) -> i64 {
     i64(e >> 16) +% i64((hold & ((1 << u64(e & 63)) - 1)) >> u64(e >> 8 & 15))
 }
 
 // `size` bytes at `o` again from `back` before it, and up to 15 more. They may overlap, and then what was just copied is
 // copied again.
-fn copy_back(out: mut slice[u8], o: i64, back: i64, size: i64) needs {} {
+fn copy_back(out: mut slice[u8], o: i64, back: i64, size: i64) {
     var k = 0
     if back >= 16 {
         while k < size {
@@ -701,13 +701,13 @@ fn copy_back(out: mut slice[u8], o: i64, back: i64, size: i64) needs {} {
     }
 }
 
-fn store_16(out: mut slice[u8], at: i64, x: array[u8, 16]) needs {} {
+fn store_16(out: mut slice[u8], at: i64, x: array[u8, 16]) {
     with mut new = out[at..at + 16] {
         for i in 0..16 { new[i] = x[i] }
     }
 }
 
-fn load_16(v: slice[u8], at: i64) -> array[u8, 16] needs {} {
+fn load_16(v: slice[u8], at: i64) -> array[u8, 16] {
     let from = v[at..at + 16]
     var sixteen = array.filled[u8, 16](0)
     for i in 0..16 { sixteen[i] = from[i] }
@@ -740,7 +740,7 @@ const SIZE_CODES: array[u32, 19] = size_codes()
 const LENGTH_CODES: array[u32, 288] = length_codes()
 const DISTANCE_CODES: array[u32, 32] = distance_codes()
 
-fn fixed_sizes() -> array[u8, 320] needs {} {
+fn fixed_sizes() -> array[u8, 320] {
     var t = array.filled[u8, 320](8)
     for i in 144..256 { t[i] = 9 }
     for i in 256..280 { t[i] = 7 }
@@ -748,13 +748,13 @@ fn fixed_sizes() -> array[u8, 320] needs {} {
     t
 }
 
-fn size_codes() -> array[u32, 19] needs {} {
+fn size_codes() -> array[u32, 19] {
     var t = array.filled[u32, 19](0)
     for i in 0..19 { t[i] = u32(i) << 16 }
     t
 }
 
-fn length_codes() -> array[u32, 288] needs {} {
+fn length_codes() -> array[u32, 288] {
     var t = array.filled[u32, 288](WRONG)
     for i in 0..256 { t[i] = u32(i) << 16 | LITERAL }
     t[256] = END
@@ -769,7 +769,7 @@ fn length_codes() -> array[u32, 288] needs {} {
     t
 }
 
-fn distance_codes() -> array[u32, 32] needs {} {
+fn distance_codes() -> array[u32, 32] {
     var t = array.filled[u32, 32](WRONG)
     var back = 1
     for i in 0..30 {
@@ -782,7 +782,7 @@ fn distance_codes() -> array[u32, 32] needs {} {
 
 // Makes the table for codes of these sizes, each below 16, or says that there is no such code: more than there is room for, or fewer. Only
 // a single code of one bit, or none at all, may leave the rest unused.
-fn fill(table: mut slice[u32], sizes: slice[u8], first: i64, meaning: slice[u32]) -> bool needs {}
+fn fill(table: mut slice[u32], sizes: slice[u8], first: i64, meaning: slice[u32]) -> bool
     requires len(sizes) <= len(meaning)
     requires first == LENGTH_BITS and len(sizes) <= 288 and len(table) == LENGTHS or first == DISTANCE_BITS and len(sizes) <= 32 and len(table) == DISTANCES or
         first == 7 and len(sizes) <= 19 and len(table) == DISTANCES
@@ -858,7 +858,7 @@ fn fill(table: mut slice[u32], sizes: slice[u8], first: i64, meaning: slice[u32]
 }
 
 // The next code of `n` bits, with the first bit lowest: one is added at the top.
-fn code_after(code: i64, n: i64) -> i64 needs {}
+fn code_after(code: i64, n: i64) -> i64
     requires n >= 1 and n <= 15
 {
     var left = code
@@ -871,7 +871,7 @@ fn code_after(code: i64, n: i64) -> i64 needs {}
 }
 
 // Writes the first half of `table` into the second.
-fn repeat_front(table: mut slice[u32]) needs {} {
+fn repeat_front(table: mut slice[u32]) {
     let half = len(table) / 2
     with mut front, mut rest = split(mut table, half) {
         for i in 0..half { rest[i] = front[i] }
@@ -1110,7 +1110,7 @@ fn find_steps(
     at
 }
 
-fn count_steps(steps: slice[u32], lengths: mut array[u32, 286], distances: mut array[u32, 30]) needs {} {
+fn count_steps(steps: slice[u32], lengths: mut array[u32, 286], distances: mut array[u32, 30]) {
     for s in steps {
         if s < 256 {
             lengths[i64(s)] += 1
@@ -1174,7 +1174,7 @@ type kinds_seen = struct {
 }
 
 // Whether what came since then is so unlike what came before that other codes should begin after `size` bytes.
-fn changed(seen: mut kinds_seen, lengths: array[u32, 286], size: i64) -> bool needs {}
+fn changed(seen: mut kinds_seen, lengths: array[u32, 286], size: i64) -> bool
     changes seen
 {
     var each = array.filled[i64, 10](0)
@@ -1194,11 +1194,11 @@ fn changed(seen: mut kinds_seen, lengths: array[u32, 286], size: i64) -> bool ne
 }
 
 // The shortest match that is worth it: where few different bytes come, each takes few bits by itself.
-fn least_for(many: i64) -> i64 needs {} {
+fn least_for(many: i64) -> i64 {
     if many < 6 { 9 } else if many < 8 { 8 } else if many < 10 { 7 } else if many < 16 { 6 } else if many < 45 { 5 } else if many < 80 { 4 } else { 3 }
 }
 
-fn least_at_first(src: slice[u8]) -> i64 needs {} {
+fn least_at_first(src: slice[u8]) -> i64 {
     if len(src) < 512 { return 3 }
     var used = array.filled[u8, 256](0)
     for x in src { used[i64(x)] = 1 }
@@ -1207,7 +1207,7 @@ fn least_at_first(src: slice[u8]) -> i64 needs {} {
     least_for(many)
 }
 
-fn least_by(lengths: array[u32, 286]) -> i64 needs {} {
+fn least_by(lengths: array[u32, 286]) -> i64 {
     var sum: u32 = 0
     for n in lengths[0..256] { sum += n }
     var many = 0
@@ -1221,13 +1221,13 @@ fn least_by(lengths: array[u32, 286]) -> i64 needs {} {
 // How far back the last place is with the same hash of three bytes, and of four.
 type last_places = copy struct { three: u16, four: u16 }
 
-fn is_near(back: u16, reach: i64) -> bool needs {} {
+fn is_near(back: u16, reach: i64) -> bool {
     back > 0 and i64(back) <= reach
 }
 
 // What is older than the window becomes just as old as the window, before its last 16 bits look like a place that is near. It
 // gives when that is due again.
-fn forget(places: mut slice[u16], at: i64) -> i64 needs {}
+fn forget(places: mut slice[u16], at: i64) -> i64
     requires len(places) == PLACES
 {
     let here = trunc[u16](at)
@@ -1236,7 +1236,7 @@ fn forget(places: mut slice[u16], at: i64) -> i64 needs {}
 }
 
 // `x` begins with the four bytes at `at`.
-fn enter(places: mut slice[u16], x: u64, at: u16) -> last_places needs {}
+fn enter(places: mut slice[u16], x: u64, at: u16) -> last_places
     requires len(places) == PLACES
 {
     let four = hash_four(x)
@@ -1248,22 +1248,22 @@ fn enter(places: mut slice[u16], x: u64, at: u16) -> last_places needs {}
     last
 }
 
-fn hash_four(x: u64) -> i64 needs {} {
+fn hash_four(x: u64) -> i64 {
     i64(x *% 0x1e35_a7bd & 0xffff_ffff) >> 16
 }
 
-fn hash_three(x: u64) -> i64 needs {} {
+fn hash_three(x: u64) -> i64 {
     i64((x & 0xff_ffff) *% 0x1e35_a7bd & 0xffff_ffff) >> 17
 }
 
 // The three bytes at `at`, if they are the same `back` before it and `least` is shorter. For so few it looks nowhere else.
-fn find_three(src: slice[u8], at: i64, back: u16, reach: i64, most: i64, least: match_found) -> match_found needs {} {
+fn find_three(src: slice[u8], at: i64, back: u16, reach: i64, most: i64, least: match_found) -> match_found {
     if least.size < min(most, 3) and is_near(back, reach) and (binary.u32_at(src, at, little) ^ binary.u32_at(src, at - i64(back), little)) << 8 == 0 { match_found(size: 3, back: i64(back)) } else { least }
 }
 
 // The longest match for what is at `at`, up to `most`, if it is longer than `least`, from `tries` places, of which the first is
 // `back` before it. `window` begins 32 KB before `at`, and nothing before `window[lowest]` counts.
-fn find(places: slice[u16], window: slice[u8], back: u16, at: i64, lowest: i64, most: i64, tries: i64, least: match_found) -> match_found needs {}
+fn find(places: slice[u16], window: slice[u8], back: u16, at: i64, lowest: i64, most: i64, tries: i64, least: match_found) -> match_found
     requires len(places) == PLACES and len(window) == WINDOW + LOOKED_AT
 {
     if least.size >= most { return least }
@@ -1296,7 +1296,7 @@ fn find(places: slice[u16], window: slice[u8], back: u16, at: i64, lowest: i64, 
 }
 
 // How many bytes are the same, up to `most`.
-fn same(a: slice[u8], b: slice[u8], most: i64) -> i64 needs {}
+fn same(a: slice[u8], b: slice[u8], most: i64) -> i64
     requires len(a) == LOOKED_AT and len(b) == LOOKED_AT
 {
     var n = 0
@@ -1348,7 +1348,7 @@ fn codes_for(lengths: slice[u32], distances: slice[u32]) -> own_codes needs { al
 }
 
 // The bits for symbols that come so often, with what follows each.
-fn cost(counts: slice[u32], sizes: slice[u8], meaning: slice[u32]) -> i64 needs {}
+fn cost(counts: slice[u32], sizes: slice[u8], meaning: slice[u32]) -> i64
     requires len(counts) <= len(sizes) and len(counts) <= len(meaning)
 {
     var sum = 0
@@ -1358,7 +1358,7 @@ fn cost(counts: slice[u32], sizes: slice[u8], meaning: slice[u32]) -> i64 needs 
 
 // How long the code of each symbol is, so that all take the fewest bits, by Huffman. Those that never come have none, but
 // at least two have one, since some readers want that.
-fn choose_sizes(counts: slice[u32], longest: i64, sizes: mut slice[u8]) needs {}
+fn choose_sizes(counts: slice[u32], longest: i64, sizes: mut slice[u8])
     requires len(counts) == len(sizes) and len(counts) >= 2 and len(counts) <= 288 and longest <= 15 and len(counts) <= 1 << longest
 {
     // The symbols by how often they come, with their number in the lowest nine bits.
@@ -1468,7 +1468,7 @@ fn put_code(p: mut packer, e: u32) needs { alloc }
 }
 
 // The code of each symbol, with its first bit lowest, above eight bits that say how long it is.
-fn number_codes(sizes: slice[u8], codes: mut slice[u32]) needs {}
+fn number_codes(sizes: slice[u8], codes: mut slice[u32])
     requires len(codes) >= len(sizes)
 {
     var many = array.filled[u32, 17](0)
@@ -1532,7 +1532,7 @@ fn write_steps(p: mut packer, lengths: slice[u8], distances: slice[u8], size: i6
 
 type wrote = copy struct { at: i64, hold: u64, have: i64 }
 
-fn write_all(steps: slice[u32], table: slice[u32], backs: slice[u32], out: mut slice[u8], begin: wrote) -> wrote needs {}
+fn write_all(steps: slice[u32], table: slice[u32], backs: slice[u32], out: mut slice[u8], begin: wrote) -> wrote
     requires len(table) == 512 and len(backs) == 30
 {
     var at = begin.at
@@ -1566,7 +1566,7 @@ fn write_all(steps: slice[u32], table: slice[u32], backs: slice[u32], out: mut s
 }
 
 // Two codes for each number of bits, from 5 on.
-fn distance_code(back: i64) -> i64 needs {}
+fn distance_code(back: i64) -> i64
     example distance_code(1) == 0
     example distance_code(5) == 4
     example distance_code(24577) == 29
@@ -1583,7 +1583,7 @@ const MOST_STORED: i64 = 65535
 // Which of the length codes each length from 3 on has.
 const SIZE_PLACES: array[u8, 256] = size_places()
 
-fn size_places() -> array[u8, 256] needs {} {
+fn size_places() -> array[u8, 256] {
     var t = array.filled[u8, 256](0)
     let codes = length_codes()
     for i in 0..29 {

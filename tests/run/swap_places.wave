@@ -18,7 +18,7 @@ fn rounds(first: move vec[i64], n: i64) -> vec[i64] needs { alloc }
     read
 }
 
-fn turn(h: mut half) needs {} { swap_places(mut h.front, mut h.back) }
+fn turn(h: mut half) { swap_places(mut h.front, mut h.back) }
 
 fn show_and_end(t: move token) needs { io.term, alloc } {
     let token(n) = move t

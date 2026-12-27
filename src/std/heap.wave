@@ -12,7 +12,7 @@ pub fn new[t: order]() -> heap[t] needs { alloc } {
 }
 
 // Takes the elements of `v` in one go, in time for its length alone.
-pub fn from_vec[t: order](v: move vec[t]) -> heap[t] needs {} {
+pub fn from_vec[t: order](v: move vec[t]) -> heap[t] {
     var h = heap(items: move v)
     var i = slice.len(h.items) / 2
     while i > 0 {
@@ -22,12 +22,12 @@ pub fn from_vec[t: order](v: move vec[t]) -> heap[t] needs {} {
     h
 }
 
-pub fn len[t: order](h: heap[t]) -> i64 needs {} {
+pub fn len[t: order](h: heap[t]) -> i64 {
     slice.len(h.items)
 }
 
 // The least, which stays where it is.
-pub fn first[t: order](h: heap[t]) -> t? from h needs {} {
+pub fn first[t: order](h: heap[t]) -> t? from h {
     if len(h) == 0 { return none }
     some(h.items[0])
 }
@@ -48,7 +48,7 @@ pub fn push[t: order](h: mut heap[t], x: move t) needs { alloc }
 }
 
 // Takes the least out.
-pub fn pop[t: order](h: mut heap[t]) -> t needs {}
+pub fn pop[t: order](h: mut heap[t]) -> t
     requires len(h) > 0
     audit ensures len(h) == old(len(h)) - 1
 {
@@ -60,7 +60,7 @@ pub fn pop[t: order](h: mut heap[t]) -> t needs {}
 }
 
 // Moves the element at `at` down to where it belongs.
-fn sink[t: order](v: mut slice[t], at: i64) needs {}
+fn sink[t: order](v: mut slice[t], at: i64)
     requires 0 <= at and at < slice.len(v)
 {
     let n = slice.len(v)

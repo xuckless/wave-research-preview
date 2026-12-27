@@ -83,7 +83,7 @@ pub fn new_unpacker(most: i64) -> unpacker fails unpack_err needs { alloc }
     }
 }
 
-pub fn close_unpacker(u: move unpacker) needs {} {
+pub fn close_unpacker(u: move unpacker) {
     let unpacker(state, _, _, _, _, _, _, _, _, _) = move u
     BrotliDecoderDestroyInstance(move state)
 }
@@ -170,7 +170,7 @@ fn go_on(u: mut unpacker) -> step fails unpack_err needs { ffi, alloc }
 }
 
 // Nothing may follow the data, and that is only known when no part is left.
-fn look_behind(u: unpacker) -> step fails unpack_err needs {} {
+fn look_behind(u: unpacker) -> step fails unpack_err {
     if u.at < len(u.src) { fail not_the_end(u.passed + u.at) }
     if u.ended { over } else { more }
 }
@@ -185,7 +185,7 @@ fn failure(code: i64) -> unpack_err needs { ffi, alloc } {
 }
 
 // The data that the last `next` found, until it is asked again.
-pub fn unpacked(u: unpacker) -> slice[u8] from u needs {} {
+pub fn unpacked(u: unpacker) -> slice[u8] from u {
     u.out[0..u.made]
 }
 
@@ -201,7 +201,7 @@ pub fn new_packer(quality: i64) -> packer needs { alloc }
     packer(state: wave_brotli_packer(c_int(quality)), out: [], room: zeros(ROOM), finished: false)
 }
 
-pub fn close_packer(p: move packer) needs {} {
+pub fn close_packer(p: move packer) {
     let packer(state, _, _, _) = move p
     BrotliEncoderDestroyInstance(move state)
 }

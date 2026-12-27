@@ -4,13 +4,13 @@ import term
 type page = struct { raw: vec[u8], at: i64 }
 
 // The view goes through functions as any other reference does.
-fn word(p: page) -> str? from p needs {} {
+fn word(p: page) -> str? from p {
     with s = string.view(p.raw[p.at..len(p.raw)]) { some(trim(s)) } else { none }
 }
-fn or_none(v: slice[u8]) -> str from v needs {} {
+fn or_none(v: slice[u8]) -> str from v {
     with s = string.view(v) { return s } else { return "none" }
 }
-fn halves(v: slice[u8]) -> str from v needs {} {
+fn halves(v: slice[u8]) -> str from v {
     let s = with s = string.view(v) { s[len(s) / 2..len(s)] } else { "none" }
     s
 }

@@ -11,7 +11,7 @@ test "the shortest text of a number is read, and written again" {
     ] { assert "{unwrap_or(parse_f64(t), 0.0)}" == t }
 }
 
-fn same(a: str, b: str) -> bool needs {} {
+fn same(a: str, b: str) -> bool {
     match parse_f64(a) { some(x) => x == unwrap_or(parse_f64(b), x + 1.0), none => false }
 }
 

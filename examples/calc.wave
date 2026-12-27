@@ -20,11 +20,11 @@ type calc_err = enum {
     div_by_zero,
 } derives eq, show
 
-fn is_digit(c: u8) -> bool needs {} {
+fn is_digit(c: u8) -> bool {
     c >= '0' and c <= '9'
 }
 
-fn symbol(c: u8, at: i64) -> token fails calc_err needs {} {
+fn symbol(c: u8, at: i64) -> token fails calc_err {
     match c {
         '+' => t_plus,
         '-' => t_minus,
@@ -128,7 +128,7 @@ fn parse_factor(toks: slice[token], pos: mut i64, t: mut store[node_id, expr_nod
     }
 }
 
-fn apply(o: op, x: i64, y: i64) -> i64 fails calc_err needs {} {
+fn apply(o: op, x: i64, y: i64) -> i64 fails calc_err {
     match o {
         op_add => x + y,
         op_sub => x - y,
@@ -140,7 +140,7 @@ fn apply(o: op, x: i64, y: i64) -> i64 fails calc_err needs {} {
     }
 }
 
-fn eval(t: store[node_id, expr_node], at: node_id) -> i64 fails calc_err needs {} {
+fn eval(t: store[node_id, expr_node], at: node_id) -> i64 fails calc_err {
     match t[at] {
         num(v) => v,
         neg(a) => -(try eval(t, a)),

@@ -18,7 +18,7 @@ test "the mark follows what is passed" {
     assert n == 7
 }
 
-fn add_to[p: part](x: p, sum: mut i64) needs {} { each(x, fn[mut sum](n: i64) { sum += n }) }
+fn add_to[p: part](x: p, sum: mut i64) { each(x, fn[mut sum](n: i64) { sum += n }) }
 fn reopened[p: part](x: p) needs { suspend, io.fs.read } {
     await each(x, fn(_x: i64) { await fs.close(await fs.open("a") catch e { return }) })
 }

@@ -1,5 +1,5 @@
 // E0613 the test breaks the clause
-fn f(v: slice[i64]) needs {}
+fn f(v: slice[i64])
     audit requires all i in 0..len(v): v[i] > 0
 { }
 test "zero" { f([1, 0]) }

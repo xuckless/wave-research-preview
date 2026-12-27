@@ -1,6 +1,6 @@
 // A key that was removed is never found again, whatever has come since, and its text is gone. Beside each map goes a list that
 // says what must be in it.
-fn step(seed: mut i64) -> i64 needs {} {
+fn step(seed: mut i64) -> i64 {
     seed = (seed * 1103515245 + 12345) % 2147483648
     seed / 65536
 }

@@ -1,5 +1,5 @@
 // E0615 the trap is told at the constant, with the function that it is in
-fn share(n: i64) -> i64 needs {}
+fn share(n: i64) -> i64
     requires n != 0
 { 100 / n }
 const each: i64 = share(0)

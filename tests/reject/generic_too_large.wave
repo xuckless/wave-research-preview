@@ -1,8 +1,8 @@
 // E0104 only the call decides how large it is
 type two[t] = struct { a: t, b: t }
 
-fn wrap[t](x: move t) -> option[two[t]] needs {} { none }
+fn wrap[t](x: move t) -> option[two[t]] { none }
 
-fn start() -> bool needs {} {
+fn start() -> bool {
     match wrap(array.filled[i64, 1048577](1)) { some(_) => true, none => false }
 }

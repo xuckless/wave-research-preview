@@ -1,2 +1,2 @@
 // E0101 no such interface
-fn f[t: ordered](a: t) needs {} { }
+fn f[t: ordered](a: t) { }

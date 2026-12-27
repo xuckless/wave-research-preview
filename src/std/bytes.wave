@@ -2,13 +2,13 @@
 import simd
 
 // Where `b` stands for the first time.
-pub fn find_byte(v: slice[u8], b: u8) -> option[i64] needs {} {
+pub fn find_byte(v: slice[u8], b: u8) -> option[i64] {
     find_any(v, [b])
 }
 
 // Where any of `set` stands for the first time. The time grows with the length of both, so `set` is a few bytes, such
 // as those that end a piece of text.
-pub fn find_any(v: slice[u8], set: slice[u8]) -> option[i64] needs {}
+pub fn find_any(v: slice[u8], set: slice[u8]) -> option[i64]
     example find_any(bytes("name: value"), bytes(":=")) == some(4)
 {
     var i = 0
@@ -30,7 +30,7 @@ pub fn find_any(v: slice[u8], set: slice[u8]) -> option[i64] needs {}
 }
 
 // Where `b` stands for the last time.
-pub fn find_last_byte(v: slice[u8], b: u8) -> option[i64] needs {} {
+pub fn find_last_byte(v: slice[u8], b: u8) -> option[i64] {
     var i = len(v) - 1
     while i >= 0 {
         if v[i] == b { return some(i) }
@@ -40,7 +40,7 @@ pub fn find_last_byte(v: slice[u8], b: u8) -> option[i64] needs {} {
 }
 
 // What stands between one `by` and the next. Empty pieces count, so there is always one more than there are of `by`.
-pub iter fn pieces(v: slice[u8], by: u8) -> slice[u8] from v needs {} {
+pub iter fn pieces(v: slice[u8], by: u8) -> slice[u8] from v {
     var from = 0
     while true {
         match find_byte(v[from..len(v)], by) {
@@ -55,7 +55,7 @@ pub iter fn pieces(v: slice[u8], by: u8) -> slice[u8] from v needs {} {
 }
 
 // What stands between the spaces, tabs and line ends. No piece is empty.
-pub iter fn fields(v: slice[u8]) -> slice[u8] from v needs {} {
+pub iter fn fields(v: slice[u8]) -> slice[u8] from v {
     var i = 0
     while true {
         while i < len(v) and is_space(v[i]) { i += 1 }
@@ -67,7 +67,7 @@ pub iter fn fields(v: slice[u8]) -> slice[u8] from v needs {} {
 }
 
 // Without the spaces, tabs and line ends at both ends.
-pub fn trimmed(v: slice[u8]) -> slice[u8] from v needs {} {
+pub fn trimmed(v: slice[u8]) -> slice[u8] from v {
     var from = 0
     var to = len(v)
     while from < to and is_space(v[from]) { from += 1 }
@@ -76,7 +76,7 @@ pub fn trimmed(v: slice[u8]) -> slice[u8] from v needs {} {
 }
 
 // The same as for `trim` and `words`.
-fn is_space(b: u8) -> bool needs {} { b == ' ' or b >= 9 and b <= 13 and b != 11 }
+fn is_space(b: u8) -> bool { b == ' ' or b >= 9 and b <= 13 and b != 11 }
 
 test "the first one is found wherever it stands, and at every length" {
     for n in 0..40 {

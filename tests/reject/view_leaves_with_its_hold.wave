@@ -1,5 +1,5 @@
 // E0312 the text leaves the block, and the hold on the bytes goes with it
-fn f(v: mut vec[u8]) -> i64 needs {} {
+fn f(v: mut vec[u8]) -> i64 {
     let t = with s = string.view(v) { s } else { "" }
     v[0] = 0xff
     len(t)

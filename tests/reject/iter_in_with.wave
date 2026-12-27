@@ -1,6 +1,6 @@
 // E0308 with opens an access fn
 type purse = struct { cents: i64, version: i64 }
-access fn cents(p: mut purse) -> mut i64 from p needs {} {
+access fn cents(p: mut purse) -> mut i64 from p {
     yield mut p.cents
     p.version += 1
 }

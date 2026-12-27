@@ -231,6 +231,7 @@ pub struct Head {
     pub fails: Vec<Path>,
     pub needs: Vec<Effect>,
     /// From the word `needs` to its closing brace.
+    /// The `needs` clause, or where the signature ends if it says none.
     pub needs_at: Span,
 }
 

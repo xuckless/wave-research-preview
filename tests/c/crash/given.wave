@@ -4,27 +4,27 @@ extern "c" fn hurt_list(f: fnptr(slice[u8])) needs { ffi }
 
 pub extern fn harm(how: c_int) -> c_int needs { ffi } { hurt(how) }
 
-pub extern fn sum(v: slice[i64]) -> i64 needs {} {
+pub extern fn sum(v: slice[i64]) -> i64 {
     var n = 0
     for x in v { n = x ^ n }
     n
 }
 
-extern fn seen(bytes: slice[u8]) needs {} { assert bytes[1] != 7 }
+extern fn seen(bytes: slice[u8]) { assert bytes[1] != 7 }
 
 pub extern fn back() needs { ffi } { hurt_list(seen) }
 
 type wrong = copy enum { small }
 
 /// The same, and whoever calls gets a number for a trap.
-pub extern fn half_of(n: i64) -> i64 fails wrong needs {}
+pub extern fn half_of(n: i64) -> i64 fails wrong
     requires n % 2 == 0
 {
     if n < 2 { fail small }
     n / 2
 }
 
-pub extern fn half(n: i64) -> i64 needs {}
+pub extern fn half(n: i64) -> i64
     requires n % 2 == 0
 {
     n / 2

@@ -1,6 +1,6 @@
 // E0208 x is gone behind the loop
-fn eat(x: move string) needs {} { }
-fn f(x: move string) needs {} {
+fn eat(x: move string) { }
+fn f(x: move string) {
     while true {
         defer eat(move x)
         break

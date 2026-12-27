@@ -1,3 +1,3 @@
 // E0120 `else` stands behind a call that can fail or gives an `option`, and `g` does neither
-fn g() -> i64 needs {} { 3 }
-fn f() -> i64 needs {} { g() else { 4 } }
+fn g() -> i64 { 3 }
+fn f() -> i64 { g() else { 4 } }

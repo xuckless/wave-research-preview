@@ -4,7 +4,7 @@ import zoo
 
 type moth = struct { n: i64 } derives eq, order
 
-fn risky(n: i64) -> i64 fails moth | zoo.ant | zoo.moth needs {} {
+fn risky(n: i64) -> i64 fails moth | zoo.ant | zoo.moth {
     if n == 0 { fail zoo.ant(n: 9) }
     if n == 1 { fail moth(n: 5) }
     if n == 2 { fail zoo.moth(n: 1) }

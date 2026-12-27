@@ -1,5 +1,5 @@
 // E0116 a variable that starts as `none` says what it may hold
-fn f(n: i64) -> bool needs {} {
+fn f(n: i64) -> bool {
     var found = none
     if n > 1 { found = some(n) }
     is_some(found)

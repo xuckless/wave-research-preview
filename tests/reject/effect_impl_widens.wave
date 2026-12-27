@@ -1,4 +1,4 @@
 // E0503 an implementation may need less, never more
-interface shape { fn area(s: self) -> f64 needs {} }
+interface shape { fn area(s: self) -> f64 }
 type sq = struct { side: f64 }
 impl shape for sq { fn area(s: sq) -> f64 needs { alloc } { s.side } }

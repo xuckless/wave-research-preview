@@ -1,9 +1,9 @@
 // E0214 only a move that comes after an errdefer switches it off
 type bad = enum { bad }
 
-fn eat(x: move string) needs {} { }
+fn eat(x: move string) { }
 
-fn f(x: move string) fails bad needs {} {
+fn f(x: move string) fails bad {
     eat(move x)
     errdefer eat(move x)
     fail bad.bad

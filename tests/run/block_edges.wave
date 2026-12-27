@@ -2,8 +2,8 @@
 // has one of them step over the edge of its type, far behind the first block.
 import term
 
-fn add[t: number](c: mut slice[t], a: slice[t], b: slice[t]) needs {} { for i in 0..len(c) { c[i] = a[i] + b[i] } }
-fn take[t: number](c: mut slice[t], a: slice[t], b: slice[t]) needs {} { for i in 0..len(c) { c[i] = a[i] - b[i] } }
+fn add[t: number](c: mut slice[t], a: slice[t], b: slice[t]) { for i in 0..len(c) { c[i] = a[i] + b[i] } }
+fn take[t: number](c: mut slice[t], a: slice[t], b: slice[t]) { for i in 0..len(c) { c[i] = a[i] - b[i] } }
 
 fn with_one[t: number](x: t, at: i64) -> vec[t] needs { alloc } {
     let zero = x - x

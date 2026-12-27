@@ -1,1 +1,1 @@
-fn f(a: i64) -> i64 needs {} { a + a }
+fn f(a: i64) -> i64 { a + a }

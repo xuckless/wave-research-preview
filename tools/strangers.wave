@@ -25,7 +25,7 @@ import zip
 
 const ROOM: i64 = 1 << 22
 
-fn use(s: str) -> i64 needs {} { len(s) }
+fn use(s: str) -> i64 { len(s) }
 
 fn addresses(s: str) fails url_err needs { alloc } {
     _ = catch url.read_pairs(s)
@@ -83,7 +83,7 @@ fn names(s: str) needs { alloc } {
     _ = catch dates.read_http_date(s, now)
 }
 
-fn is_ok[t: any, e: any](x: result[t, e]) -> bool needs {} { match x { ok(_) => true, err(_) => false } }
+fn is_ok[t: any, e: any](x: result[t, e]) -> bool { match x { ok(_) => true, err(_) => false } }
 
 fn raw(v: slice[u8]) needs { alloc } {
     let s = utf8.repaired(v)

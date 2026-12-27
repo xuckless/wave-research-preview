@@ -3,4 +3,4 @@ type counter = struct { total: i64 }
 
 pub extern fn counter_new() -> box[counter] needs { alloc } { box counter(total: 0) }
 
-pub extern fn counter_place(c: mut counter) -> mut i64 from c needs {} { c.total }
+pub extern fn counter_place(c: mut counter) -> mut i64 from c { c.total }

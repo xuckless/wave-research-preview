@@ -2,7 +2,7 @@
 type level = copy enum { low, high }
 type level_low = extern struct { n: i64 }
 
-pub extern fn check(l: level_low) -> i64 fails level needs {} {
+pub extern fn check(l: level_low) -> i64 fails level {
     if l.n < 0 { fail low }
     l.n
 }

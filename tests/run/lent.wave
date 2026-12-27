@@ -1,13 +1,13 @@
 // What calls lend: it is read, passed on and changed in place, and never taken.
 type person = struct { name: string, age: i64 }
 
-fn name_of(p: person) -> string from p needs {} { p.name }
+fn name_of(p: person) -> string from p { p.name }
 
-fn age_of(p: mut person) -> mut i64 from p needs {} { mut p.age }
+fn age_of(p: mut person) -> mut i64 from p { mut p.age }
 
-fn same_age(p: mut person) -> mut i64 from p needs {} { mut age_of(mut p) }
+fn same_age(p: mut person) -> mut i64 from p { mut age_of(mut p) }
 
-fn read_out(p: mut person) -> i64 needs {} {
+fn read_out(p: mut person) -> i64 {
     defer p.age = 0
     age_of(mut p) + 0
 }
@@ -22,7 +22,7 @@ test "a lent place is changed where it is" {
     assert n == mine
 }
 
-fn named(m: map[string, i64], other: map[string, i64]) -> i64? from m, other needs {} {
+fn named(m: map[string, i64], other: map[string, i64]) -> i64? from m, other {
     if len(m) > 0 { return lookup(m, "a") }
     lookup(other, "a")
 }
@@ -33,7 +33,7 @@ test "what may be absent is passed on" {
     with n = named(m, m) { assert n == 3 } else { assert false }
 }
 
-fn fixed_words(s: str) -> items[str] from s needs {} { words("a b") }
+fn fixed_words(s: str) -> items[str] from s { words("a b") }
 
 test "words of a literal outlive the call" {
     var out = ""

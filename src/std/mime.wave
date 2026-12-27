@@ -43,7 +43,7 @@ impl show for mime_err {
     }
 }
 
-fn described(f: fault) -> str from f needs {} {
+fn described(f: fault) -> str from f {
     match f {
         no_type => "this is no type, such as `text/plain`",
         wrong_parameter => "this is no parameter, such as `charset=utf-8`",
@@ -137,11 +137,11 @@ pub fn read_type(value: str) -> media fails mime_err needs { alloc } {
 }
 
 // The value of a parameter, by its name in small letters.
-pub fn parameter_of(m: media, name: str) -> str? from m needs {} {
+pub fn parameter_of(m: media, name: str) -> str? from m {
     match place_of(m.parameters, name) { some(i) => some(m.parameters[i].value), none => none }
 }
 
-fn place_of(all_of: slice[parameter], name: str) -> option[i64] needs {} {
+fn place_of(all_of: slice[parameter], name: str) -> option[i64] {
     for i in 0..len(all_of) { if all_of[i].name == name { return some(i) } }
     none
 }
@@ -164,26 +164,26 @@ fn in_quotes(s: str) -> string needs { alloc }
     "\"{replace_all(replace_all(s, "\\", "\\\\"), "\"", "\\\"")}\""
 }
 
-fn is_blank(c: u8) -> bool needs {} { c == ' ' or c == '\t' }
-fn is_control(c: u8) -> bool needs {} { c < ' ' and c != '\t' or c == 0x7f }
+fn is_blank(c: u8) -> bool { c == ' ' or c == '\t' }
+fn is_control(c: u8) -> bool { c < ' ' and c != '\t' or c == 0x7f }
 
-fn holds_control(s: str) -> bool needs {} {
+fn holds_control(s: str) -> bool {
     for c in bytes(s) { if is_control(c) { return true } }
     false
 }
 
 // What a name is made of in every line of a head.
-fn is_letter(c: u8) -> bool needs {} {
+fn is_letter(c: u8) -> bool {
     c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= '0' and c <= '9' or is_some(bytes.find_byte(bytes("!#$%&'*+-.^_`|~"), c))
 }
 
-fn is_token(s: str) -> bool needs {} {
+fn is_token(s: str) -> bool {
     for c in bytes(s) { if not is_letter(c) { return false } }
     s != ""
 }
 
 // Where what begins at `from` is over.
-fn token_end(s: str, from: i64) -> i64 needs {}
+fn token_end(s: str, from: i64) -> i64
     requires from >= 0 and from <= len(s)
 {
     var i = from
@@ -191,7 +191,7 @@ fn token_end(s: str, from: i64) -> i64 needs {}
     i
 }
 
-fn past_blanks(s: str, from: i64) -> i64 needs {}
+fn past_blanks(s: str, from: i64) -> i64
     requires from >= 0 and from <= len(s)
 {
     var i = from
@@ -340,7 +340,7 @@ pub fn new_reader(content_type: str, most: limits) -> reader fails mime_err need
 
 fn no_entry() -> entry needs { alloc } { entry(name: "", file: none, kind: media(name: "text/plain", parameters: [])) }
 
-fn is_boundary(s: str) -> bool needs {}
+fn is_boundary(s: str) -> bool
     example is_boundary("----WebKitFormBoundary7MA4") and not is_boundary("") and not is_boundary("a ") and not is_boundary("a\"")
 {
     for c in bytes(s) {
@@ -386,12 +386,12 @@ pub fn next(r: mut reader) -> step fails mime_err needs { alloc }
 }
 
 // The entry that began last.
-pub fn current(r: reader) -> entry from r needs {} { r.current }
+pub fn current(r: reader) -> entry from r { r.current }
 
 // What the last `part` found, until the next call.
-pub fn data(r: reader) -> slice[u8] from r needs {} { r.src[r.from..r.to] }
+pub fn data(r: reader) -> slice[u8] from r { r.src[r.from..r.to] }
 
-fn wrong(r: reader, what: fault) -> mime_err needs {} { broken(max(r.passed + r.at, 0), what) }
+fn wrong(r: reader, what: fault) -> mime_err { broken(max(r.passed + r.at, 0), what) }
 
 fn go_on(r: mut reader) -> step fails mime_err needs { alloc } {
     while true {
@@ -435,7 +435,7 @@ fn go_on(r: mut reader) -> step fails mime_err needs { alloc } {
 }
 
 // The line of a boundary goes on with `--` if it is the last, and otherwise with blanks at most.
-fn pass_mark(r: mut reader) -> bool needs {} {
+fn pass_mark(r: mut reader) -> bool {
     let here = r.src[r.at..len(r.src)]
     if len(here) == 0 or here == bytes("-") { return false }
     if starts_with_bytes(here, "--") {
@@ -448,7 +448,7 @@ fn pass_mark(r: mut reader) -> bool needs {} {
 }
 
 // Over blanks and the end of a line. The last one may also have neither.
-fn pass_line_end(r: mut reader) -> bool fails mime_err needs {} {
+fn pass_line_end(r: mut reader) -> bool fails mime_err {
     while r.at < len(r.src) and is_blank(r.src[r.at]) { r.at += 1 }
     let here = r.src[r.at..len(r.src)]
     if len(here) == 0 or here == bytes("\r") { return false }
@@ -457,7 +457,7 @@ fn pass_line_end(r: mut reader) -> bool fails mime_err needs {} {
     true
 }
 
-fn starts_with_bytes(v: slice[u8], s: str) -> bool needs {} { len(v) >= len(s) and v[0..len(s)] == bytes(s) }
+fn starts_with_bytes(v: slice[u8], s: str) -> bool { len(v) >= len(s) and v[0..len(s)] == bytes(s) }
 
 // Up to the next boundary, or as far as none can begin. How much of it is data, or nothing if more bytes are needed.
 fn pass_data(r: mut reader) -> option[i64] fails mime_err needs { alloc } {

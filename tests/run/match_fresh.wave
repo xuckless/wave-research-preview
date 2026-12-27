@@ -21,12 +21,12 @@ fn shape_of(n: i64) -> shape needs { alloc } {
 
 fn find(n: i64) -> string fails bad needs { alloc } { if n > 0 { "found {n}" } else { fail missing("no {n}") } }
 
-fn end(t: move token) -> i64 needs {} {
+fn end(t: move token) -> i64 {
     let token(n) = move t
     n
 }
 
-fn issue(n: i64) -> kept needs {} { if n > 0 { held(token(n: n)) } else { let_go(n) } }
+fn issue(n: i64) -> kept { if n > 0 { held(token(n: n)) } else { let_go(n) } }
 
 fn named(n: i64) -> string needs { alloc } {
     match shape_of(n) {
@@ -54,7 +54,7 @@ fn told(n: i64) -> string needs { alloc } {
     }
 }
 
-fn used_up(n: i64) -> i64 needs {} {
+fn used_up(n: i64) -> i64 {
     match issue(n) {
         held(t) => end(move t),
         let_go(m) => m,
@@ -77,7 +77,7 @@ fn looked_at(n: i64, kept: option[string]) -> i64 needs { alloc } {
     }
 }
 
-fn lent(kept: vec[option[string]], i: i64) -> option[string] from kept needs {} { kept[i] }
+fn lent(kept: vec[option[string]], i: i64) -> option[string] from kept { kept[i] }
 
 fn copied(kept: vec[option[string]]) -> string needs { alloc } {
     match lent(kept, 0) {

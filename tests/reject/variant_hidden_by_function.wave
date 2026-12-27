@@ -1,3 +1,3 @@
 // E0122 a function of the file goes before a variant of the library
-fn refused(p: str) -> bool needs {} { p == "" }
-fn f() -> i64 fails net_err needs {} { fail refused }
+fn refused(p: str) -> bool { p == "" }
+fn f() -> i64 fails net_err { fail refused }

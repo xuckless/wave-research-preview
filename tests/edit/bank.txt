@@ -7,19 +7,19 @@ const sample: str = r#"{
 }"#
 
 // Not laid out, and left alone.
-fn  untouched( a:i64 )->i64 needs {} { a+1 }
+fn  untouched( a:i64 )->i64 { a+1 }
 
-pub fn pay(a: mut account, n: i64) needs {}
+pub fn pay(a: mut account, n: i64)
     requires n > 0
 {
     if n > 9 { return }
     a.cents -= n // all of it
 }
 
-interface shape { fn area(s: self) -> i64 needs {} }
+interface shape { fn area(s: self) -> i64 }
 type square = struct { side: i64 }
 impl shape for square {
-    fn area(s: square) -> i64 needs {} { s.side * s.side }
+    fn area(s: square) -> i64 { s.side * s.side }
 }
 
 test "sums" {

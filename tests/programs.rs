@@ -70,20 +70,20 @@ fn errors_show_the_line_and_its_repair() {
         ("for_await_missing", &["    >     for await x in rx { n += len(x) }"]),
         ("for_await_turned", &["    >     for await x in rx { n += len(x) }"]),
         ("name_hides_library", &["    fix: this `entry` hides the function `entry` of the library; rename yours to call that one"]),
-        ("variant_hidden_by_function", &["    > fn f() -> i64 fails net_err needs {} { fail net_err.refused }"]),
-        ("variant_hidden_by_constant", &["    > fn f(e: net_err) -> bool needs {} { e == net_err.denied }"]),
+        ("variant_hidden_by_function", &["    > fn f() -> i64 fails net_err { fail net_err.refused }"]),
+        ("variant_hidden_by_constant", &["    > fn f(e: net_err) -> bool { e == net_err.denied }"]),
         ("variant_hidden_by_struct", &["    fix: the `denied` of this file goes first; write `net_err.denied` for the variant"]),
         ("name_not_imported_written", &["    fix: add `import heap`"]),
         ("list_made_as_array", &["    >     var v: vec[i64] = [a, b]"]),
-        ("text_as_bytes", &["    > fn sent(reply: string) -> i64 needs {} { size(bytes(reply)) }"]),
+        ("text_as_bytes", &["    > fn sent(reply: string) -> i64 { size(bytes(reply)) }"]),
         ("option_of_view", &["    fix: `string?` with a `from` is a result that lends one or nothing, and `option[string]` gives one away"]),
         ("option_else", &["    fix: what an `option` holds is taken out by `match f() { some(x) => x, none => return none }`, or whatever leaves instead, and `f() else { … }` says the same in braces; `try f()` passes on a failure"]),
         ("while_let", &["    fix: a value is taken apart by `if x is some(y) { … }` or by `match x { some(y) => …, none => … }`, and in a `while true` an arm may `break`"]),
         ("capture_part_moved", &["    fix: a closure takes whole variables; take `ch` apart first, by its type: `let channel(tx, rx) = move ch` for a channel"]),
         ("main_passes_failure", &["    fix: `main` cannot fail: handle it with `catch e { … }`, once for all if they are in a function that `fails`"]),
         ("send_unmarked", &["    >         spawn(n, fn[move tx] { try await send(tx, 1) })"]),
-        ("field_unnamed", &["    > fn f() -> p needs {} { p(x: 1) }"]),
-        ("syntax_missing_needs", &["    > fn f() needs {} { }"]),
+        ("field_unnamed", &["    > fn f() -> p { p(x: 1) }"]),
+        ("needs_none_said", &["    > fn f() needs { io.term } { term.print(\"x\") }"]),
         ("linear_early_return", &["    fix: hand it to `await fs.close(move …)`, or `defer` that call where it is made"]),
         ("with_needs_else", &["    fix: say what happens then: `else { }` if that is nothing"]),
         ("loop_takes_array", &["    fix: leave `move` out, or take them out one by one with `drain(move c, fn(x: move t) { … })`"]),
@@ -94,14 +94,14 @@ fn errors_show_the_line_and_its_repair() {
         ("name_of_module_type", &["name_of_module_type.wave:2:6: E0102 `items` is a type of the library's module `items`"]),
         ("type_of_builtin_module", &["    > fn f(tx: channel.sender[i64]) -> i64 needs { par } { if offer(tx, 1) { 1 } else { 0 } }"]),
         ("struct_without_module", &["    >     let p = atomic.padded(value: 3)"]),
-        ("type_as_value", &["type_as_value.wave:2:62: E0101 `channel.closed` is an enum, and not one of its values; it has `closed` (in `give`)"]),
+        ("type_as_value", &["type_as_value.wave:2:53: E0101 `channel.closed` is an enum, and not one of its values; it has `closed` (in `give`)"]),
         ("match_fresh_linear", &["match_fresh_linear.wave:7:20: E0402 `f` must be used up on every path, and this one drops it (in `size`)"]),
         ("match_move_fresh", &["    fix: leave the `move` out", "    >     match make(1) { some(x) => x, none => \"\" }"]),
         ("move_fresh", &["    > fn f() needs { alloc } { eat(make()) }"]),
         ("move_fresh_in_parentheses", &["    > fn f() needs { alloc } { eat((make())) }"]),
         ("arm_statement", &["    fix: this is a statement; where a value stands, put it in braces: `{ … }`"]),
         ("arm_assignment", &["    fix: this is a statement; where a value stands, put it in braces: `{ … }`"]),
-        ("semicolon", &["    > fn f(a: i64) -> i64 needs {} { let b = a"]),
+        ("semicolon", &["    > fn f(a: i64) -> i64 { let b = a"]),
         ("move_one_path", &["    fix: use it up on both paths, or on neither"]),
         ("move_in_and", &["    fix: move a `copy`, or move it in an arm of an `if` or a `match`, whose other arms then drop it"]),
         ("given_then_used", &["3:5: a path that does not move it drops it here"]),
@@ -109,7 +109,7 @@ fn errors_show_the_line_and_its_repair() {
         ("from_missing_owned", &["    > fn first(n: i64) -> option[string] needs { alloc } { if n > 0 { some(\"a\") } else { none } }"]),
         ("root_returned_optional", &["    fix: `string?` only lends; return `option[string]` to give a value away"]),
         ("try_and_catch", &["    >     g(n) catch e { return }"]),
-        ("closure_parameter", &["closure_parameter.wave:8:14: E0110 expected `mut fn(i64, mut string) fails string`, found `mut fn(u8, mut string) needs {}` (in `f`)"]),
+        ("closure_parameter", &["closure_parameter.wave:8:14: E0110 expected `mut fn(i64, mut string) fails string`, found `mut fn(u8, mut string)` (in `f`)"]),
         ("closure_signature", &["    fix: what a closure gives, how it fails and what it needs follow from where it is passed, so it is `fn(x: i64) { … }`"]),
         ("hold_two_closures", &["    fix: a closure holds what it uses for the whole call; do both in one closure, or give each a variable of its own"]),
         ("access_option_opened", &["    fix: write `match x { some(y) => …, none => … }`"]),
@@ -117,33 +117,31 @@ fn errors_show_the_line_and_its_repair() {
         ("alternatives_next_line", &["    fix: to go on in the next line, end this one with `|`"]),
         ("catch_without_value", &["    fix: this gives no value: end it with a `i64`, or leave with `return` or `fail`"]),
         ("type_alias", &["    fix: a type has no second name; write it out where it is used, or put it into a `struct`"]),
-        ("syntax_brace_json", &["    > fn f() -> string needs {} { r#\"{\"a\": {\"b\": \"\\n\"}}\"# }"]),
+        ("syntax_brace_json", &["    > fn f() -> string { r#\"{\"a\": {\"b\": \"\\n\"}}\"# }"]),
         ("syntax_brace_empty", &["    fix: or write the whole text raw, where nothing is special: `r#\"…\"#`"]),
         ("syntax_brace_object", &["    fix: or write the whole text raw, where nothing is special: `r#\"…\"#`"]),
-        ("raw_without_marks", &["    > fn f() -> string needs {} { r#\"C:\\new\"# }"]),
-        ("raw_never_closed", &["raw_never_closed.wave:2:29: E0002 this raw text is never closed; it ends at the first `\"##`"]),
+        ("raw_without_marks", &["    > fn f() -> string { r#\"C:\\new\"# }"]),
+        ("raw_never_closed", &["raw_never_closed.wave:2:20: E0002 this raw text is never closed; it ends at the first `\"##`"]),
         ("raw_never_closed_in_value", &["raw_never_closed_in_value.wave:2:47: E0002 this raw text is never closed; it ends at the first `\"#`"]),
         ("raw_text_before", &["raw_text_before.wave:7:7: E0101 there is no `gone` here (in `f`)", "    | é\"#} {gone}\"", "    |       ^"]),
         ("unused_result", &["    fix: discard it with `_ = …`", "    >     _ = g()"]),
         ("const_breaks_contract", &["const_breaks_contract.wave:5:19: E0615 `each` cannot be computed: this `requires` of `share` is false: the sides are 0 and 0 (in `each`)", "const_breaks_contract.wave:3:14: it stops here, in `share`"]),
         ("variant_namesake", &["    fix: this `refused` is the one of `net_err`, and that of `bad` is written `bad.refused`"]),
-        ("variant_of_union", &["    > fn go() fails disk | line needs {} { fail disk.denied }", "    > fn go() fails disk | line needs {} { fail line.denied }"]),
+        ("variant_of_union", &["    > fn go() fails disk | line { fail disk.denied }", "    > fn go() fails disk | line { fail line.denied }"]),
         ("variant_of_uncovered", &["variant_of_uncovered.wave:6:28: E0111 this match does not cover `line.denied` (in `told`)"]),
-        ("name_of_two_interfaces", &["name_of_two_interfaces.wave:7:35: E0107 `left` and `right` each have a `get` for this argument, and the call does not say which (in `go`)"]),
+        ("name_of_two_interfaces", &["name_of_two_interfaces.wave:7:26: E0107 `left` and `right` each have a `get` for this argument, and the call does not say which (in `go`)"]),
         ("match_struct_error", &["match_struct_error.wave:9:23: E0111 this match does not cover `at` (in `told`)", "    fix: no pattern names the error `at`, which has no variants, so only an arm `_` covers it"]),
         ("match_open_error", &["    fix: `e` may stand for any error, so only an arm `_` covers it"]),
         ("effect_method_unknown", &["effect_method_unknown.wave:4:31: E0101 no bound of `s` has a method `drow`", "    > fn go[s: shape](x: s) needs { s.draw } { draw(x) }"]),
-        ("fails_method_unknown", &["    > fn go[s: job](x: s) fails s.run needs { } { run(x) catch _ { } }"]),
-        ("fn_type_open_stored", &["    fix: say what it may do at most, which is `needs {}` for nothing", "    > type job = struct { name: string, run: fnptr(i64) needs {} }"]),
-        ("fn_type_open_named", &["    >     let f: fn(i64) needs {} = fn(_x: i64) { }"]),
+        ("fails_method_unknown", &["    > fn go[s: job](x: s) fails s.run { run(x) catch _ { } }"]),
         ("range_open", &["    fix: a range has both its ends, and only between the brackets of a slice may one be left out: `v[a..]`, `v[..b]`"]),
-        ("error_in_module", &["error_in_module/geo/units.wave:1:33: E0110 expected `i64`, found `string` (in `mile`)", "    | pub fn mile() -> i64 needs {} { \"far\" }"]),
+        ("error_in_module", &["error_in_module/geo/units.wave:1:24: E0110 expected `i64`, found `string` (in `mile`)", "    | pub fn mile() -> i64 { \"far\" }"]),
         ("module_circle", &["module_circle/geo/units.wave:1:8: E0901 these modules import each other in a circle: `land` imports `geo.units` imports `land`"]),
         ("module_circle_first", &["these modules import each other in a circle: `module_circle_first` imports `land` imports `module_circle_first`"]),
         ("module_missing", &["tests/reject/module_missing/geo/shapes.wave`"]),
         ("module_twice", &["module_twice.wave:3:8: E0902 `units` is imported twice", "module_twice.wave:2:8: the first one"]),
-        ("module_type_bare", &["    > fn f(l: units.length) -> i64 needs {} { l.n }"]),
-        ("module_type_like_module", &["    > fn f(t: tree) -> i64 needs {} { t.n }"]),
+        ("module_type_bare", &["    > fn f(l: units.length) -> i64 { l.n }"]),
+        ("module_type_like_module", &["    > fn f(t: tree) -> i64 { t.n }"]),
         ("modules_same_type_name", &["the two sides differ: `land.mile` and `sea.mile` (in `f`)"]),
         ("private_field_read", &["E0127 the field `n` of `units.length` is private to the module `units` (in `f`)", "    fix: write `pub` in front of it there, or let a public function of `units` do this"]),
         ("impl_of_neither", &["    fix: move this to `shapes` or `units`"]),
@@ -175,7 +173,7 @@ fn errors_show_the_line_and_its_repair() {
 /// What follows from a mistake that was reported is not reported again.
 #[test]
 fn one_mistake_gives_one_error() {
-    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "match_uncaught", "match_after_try", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "fn_type_open_stored", "fn_type_open_boxed", "fn_type_open_named", "fn_type_open_given", "fn_type_open_closure", "private_field_built", "private_field_taken_apart", "module_circle", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported"];
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "match_uncaught", "match_after_try", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "private_field_built", "private_field_taken_apart", "module_circle", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported"];
     let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
         let text = check(&p).1;
         (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)
@@ -603,15 +601,15 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("raw", &["context", "raw.sample"], &[r##""source": "const sample: str = r#\"{\n  \"a\": [1, {}]\n}\"#"##, r#""callers": [{"def": "raw.third", "text": "let n = len(sample)"}"#]),
     // Signatures and clauses without bodies, whole types, the nearest tests that pass, and the line of each call.
     ("shop", &["context", "shop.sell"], &[r#""base": "h:"#, r#""checked": true"#, r#"{"def": "shop.item", "text": "type item = struct { name: string, count: i64 }\n    invariant count >= 0"}"#, r#""examples": [{"def": "shop.test \"a sale\"""#, r#"{"def": "shop.test \"all sales\"""#, r#""callers": [{"def": "shop.sell_all", "text": "for mut i in s.items { try sell(mut i) }"}], "omitted": []"#]),
-    ("shop", &["context", "shop.average"], &[r#""uses": [{"def": "shop.total", "text": "fn total(v: slice[i64]) -> i64 needs {}"}, {"def": "slice.len", "text": "fn len[t: any](v: slice[t]) -> i64 needs {}"}]"#]),
-    ("shop", &["context", "shop.halves"], &[r#"{"def": "shop.share", "text": "fn share(n: i64, of: i64) -> i64 needs {}\n    requires of > 0 and of < limit\n    example share(7, 2) == 3\n    traps share(7, 0)"}"#]),
+    ("shop", &["context", "shop.average"], &[r#""uses": [{"def": "shop.total", "text": "fn total(v: slice[i64]) -> i64"}, {"def": "slice.len", "text": "fn len[t: any](v: slice[t]) -> i64"}]"#]),
+    ("shop", &["context", "shop.halves"], &[r#"{"def": "shop.share", "text": "fn share(n: i64, of: i64) -> i64\n    requires of > 0 and of < limit\n    example share(7, 2) == 3\n    traps share(7, 0)"}"#]),
     // Two examples of its own are enough. One that fails is no example.
     ("shop", &["context", "shop.share"], &[r#""examples": []"#, r#"{"def": "shop.limit", "text": "const limit: i64 = 100"}"#]),
     ("shop", &["context", "shop.steps"], &[r#""examples": [], "callers": [{"def": "shop.test \"wrong\"", "text": "assert steps(3) == 4"}]"#]),
     ("shop", &["context", "shop.load"], &[r#"{"def": "fs.file", "text": "type fs.file = linear struct { }"}"#, r#"{"def": "fs.open""#]),
     ("shop", &["context", "shop.pricing for flat.price"], &[r#"{"def": "shop.cost", "text": "price(by, count)"}"#, r#"{"def": "shop.quote", "text": "price(by, 1)"}"#]),
     // A method that is known where it is called, and a function that waits for its tasks.
-    ("bells", &["context", "bells.ring"], &[r#""checked": true"#, r#"{"def": "bells.part for bell.seen", "text": "fn seen(p: bell) -> bool needs {}"}"#]),
+    ("bells", &["context", "bells.ring"], &[r#""checked": true"#, r#"{"def": "bells.part for bell.seen", "text": "fn seen(p: bell) -> bool"}"#]),
     ("bells", &["facts", "bells.ring"], &[r#"{"trap": "deadlock", "path": ["bells.ring"]}, {"trap": "cleanup", "path": ["bells.ring"]}, {"trap": "memory", "path": ["bells.ring"]}]"#, r#""task": {"bytes": "#, r#""states": "#]),
     // The frame of a function that is given from a variable comes from the heap.
     ("bells", &["facts", "bells.kept"], &[r#"{"effect": "alloc", "path": ["bells.kept"]}"#, r#"{"trap": "memory", "path": ["bells.kept"]}"#]),
@@ -623,7 +621,7 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("cores", &["facts", "cores.waits"], &[r#"{"effect": "par", "path": ["cores.waits"]}"#, r#"{"effect": "alloc", "path": ["cores.waits"]}"#, r#""cores": true}"#, r#"{"trap": "deadlock", "path": ["cores.waits"]}"#]),
     ("cores", &["facts", "cores.whole"], &[r#"{"effect": "par", "path": ["cores.whole", "cores.scale"]}"#, r#"{"trap": "memory", "path": ["cores.whole", "vec.new"]}"#]),
     // What lies in another file is named by its import, whoever asks.
-    ("../run/modules/modules", &["context", "geo.shapes.total"], &[r#"{"def": "geo.shapes.shape.area", "text": "fn area(s: self) -> i64 needs {}"}"#, r#""callers": [{"def": "modules.main""#]),
+    ("../run/modules/modules", &["context", "geo.shapes.total"], &[r#"{"def": "geo.shapes.shape.area", "text": "fn area(s: self) -> i64"}"#, r#""callers": [{"def": "modules.main""#]),
     ("../run/modules/modules", &["context", "modules.read"], &[r#"{"def": "jobs.err", "text": "pub type err = enum { bad(string), worse }"}"#, r#"{"def": "modules.err", "text": "type err = enum { bad(i64), odd }"}"#]),
     ("../run/modules/modules", &["facts", "geo.shapes.show for square.show"], &[r#"{"trap": "overflow", "path": ["geo.shapes.show for square.show", "geo.shapes.shape for square.area"]}"#]),
     ("../run/modules/modules", &["facts", "total"], &[r#"its full name is `geo.shapes.total`"#]),
@@ -641,7 +639,7 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("labels", &["facts", "labels.label"], &[r#"{"trap": "overflow", "path": ["labels.label", "labels.show for price.show"]}"#]),
     ("labels", &["facts", "labels.any_label"], &[r#"{"trap": "in how a `t` is shown", "path": ["labels.any_label"]}"#]),
     // A wrong body still has a context. Nothing ran, so there are no examples.
-    ("broken", &["context", "broken.half"], &[r#""checked": false"#, r#""uses": [{"def": "broken.one", "text": "fn one() -> i64 needs {}"}]"#, r#""examples": []"#, r#""callers": [{"def": "broken.test \"half\"""#]),
+    ("broken", &["context", "broken.half"], &[r#""checked": false"#, r#""uses": [{"def": "broken.one", "text": "fn one() -> i64"}]"#, r#""examples": []"#, r#""callers": [{"def": "broken.test \"half\"""#]),
 ];
 
 #[test]
@@ -921,8 +919,14 @@ fn every_module_is_explained() {
         let name = p.file_stem().unwrap().to_str().unwrap();
         let (_, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["explain", name]));
         let own = std::fs::read_to_string(&p).unwrap();
-        let mut heads = own.lines().filter(|l| l.starts_with("pub ")).map(|l| l.split_once("} { ").map_or(l.trim_end_matches([' ', '{']), |(head, _)| &l[..head.len() + 1]));
-        heads.find(|l| !text.contains(l)).map(|l| format!("{name} lacks {l}: {text}"))
+        // A body on the same line begins behind the clause, or at the first brace where there is none.
+        let head = |l: &str| match l.split_once("} { ") {
+            Some((head, _)) => l[..head.len() + 1].to_string(),
+            None if l.contains("needs {") => l.trim_end_matches([' ', '{']).to_string(),
+            None => l.split(" { ").next().unwrap().trim_end_matches([' ', '{']).to_string(),
+        };
+        let mut heads = own.lines().filter(|l| l.starts_with("pub ")).map(head);
+        heads.find(|l| !text.contains(l.as_str())).map(|l| format!("{name} lacks {l}: {text}"))
     });
     report(wrong.collect());
 }

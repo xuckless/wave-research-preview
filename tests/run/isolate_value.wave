@@ -2,7 +2,7 @@
 import isolate
 import term
 
-type settings = struct { name: string, sizes: vec[i64], how: fnptr(i64) -> i64 needs {} }
+type settings = struct { name: string, sizes: vec[i64], how: fnptr(i64) -> i64 }
 type counted[t] = struct { value: t, tries: i64 } derives eq, show
 type refused = copy enum { empty, much(i64) } derives eq, show
 
@@ -16,14 +16,14 @@ fn work[s, r](given: s, answer: fnptr(s) -> r needs { alloc }) -> r needs { allo
 // What is a number, or can be in an atomic, crosses as well.
 fn twice[n: number](x: n) -> n fails isolate.ended needs { io.clock, alloc } { try isolate.run(mb(1), ms(100), sum, x, x) }
 
-fn sum[n: number](a: n, b: n) -> n needs {} { a + b }
+fn sum[n: number](a: n, b: n) -> n { a + b }
 
 fn same[n: int, a: atomic.value](x: array[a, n]) -> array[a, n] fails isolate.ended needs { io.clock, alloc } { try isolate.run(mb(1), ms(100), itself, x) }
 
 fn itself[n: int, a: atomic.value](x: array[a, n]) -> array[a, n] needs { alloc } { copy x }
 
 // So does a list of such values, and a type around them.
-fn first[t: isolate.value](v: slice[counted[t]]) -> t? from v needs {} { if len(v) > 0 { some(v[0].value) } else { none } }
+fn first[t: isolate.value](v: slice[counted[t]]) -> t? from v { if len(v) > 0 { some(v[0].value) } else { none } }
 
 fn told(s: settings) -> string needs { alloc } {
     let how = s.how
@@ -34,7 +34,7 @@ fn length(s: settings) -> i64 needs { alloc } { 10 / (len(s.sizes) - 1) }
 
 fn check_it(s: settings) -> result[i64, refused] needs { alloc } { if len(s.sizes) == 0 { err(empty) } else { err(much(len(s.sizes))) } }
 
-fn halve(n: i64) -> i64 needs {} { n / 2 }
+fn halve(n: i64) -> i64 { n / 2 }
 
 fn main() needs { io.clock, io.term, alloc } {
     let s = settings(name: "a", sizes: [8], how: halve)

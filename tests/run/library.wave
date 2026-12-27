@@ -8,7 +8,7 @@ type shade = enum { light, dark(i64) } derives eq, order, show, hash
 
 const limit: i64 = double(21)
 
-fn double(x: i64) -> i64 needs {} { x * 2 }
+fn double(x: i64) -> i64 { x * 2 }
 
 test "numbers" {
     assert limit == 42
@@ -162,7 +162,7 @@ test "a constant has variables of its own" {
     assert a == 100 and r == 5
 }
 
-fn added(v: slice[i64], from: i64) -> i64 needs {} {
+fn added(v: slice[i64], from: i64) -> i64 {
     var total = from
     for x in v { total += x }
     total
@@ -181,7 +181,7 @@ test "a sum that comes back from the edge is right, whatever block it is in" {
     assert added([], 5) == 5
 }
 
-fn reads(s: str, x: f64) -> bool needs {} {
+fn reads(s: str, x: f64) -> bool {
     match parse_f64(s) {
         some(y) => x == y,
         none => false,

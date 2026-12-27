@@ -19,18 +19,18 @@ fn both(a: i64, b: i64, log: mut string) -> i64 fails e needs { alloc } {
     if a == b { return -1 }
     y.n - x.n
 }
-fn swap_name(h: mut holder, s: move string) -> string needs {} { replace(mut h.r.name, move s) }
+fn swap_name(h: mut holder, s: move string) -> string { replace(mut h.r.name, move s) }
 fn call_ptr(f: fnptr(i64, i64) -> i64, a: i64) -> i64 needs { alloc, f } { f(a, 2) }
 fn call_fn(f: fn(i64, i64) -> i64, a: i64) -> i64 needs { f } { call_again(f, a) }
 fn call_again(f: fn(i64, i64) -> i64 fails e, a: i64) -> i64 needs { f } { f(a, 3) catch q { 0 } }
-fn mul(a: i64, b: i64) -> i64 needs {} { a * b }
+fn mul(a: i64, b: i64) -> i64 { a * b }
 fn pass_ptr(f: fnptr(i64, i64) -> i64) -> i64 needs { alloc, f } { call_fn(f, 7) + call_ptr(f, 7) }
-fn keep_max[t: order](best: mut option[t], x: move t) needs {} {
+fn keep_max[t: order](best: mut option[t], x: move t) {
     let better = match best { none => true, some(b) => b < x }
     if not better { return }
     best = some(move x)
 }
-fn longest(v: slice[string]) -> string? from v needs {} {
+fn longest(v: slice[string]) -> string? from v {
     var at = -1
     var most = 0
     for i in 0..len(v) {
@@ -42,16 +42,16 @@ fn longest(v: slice[string]) -> string? from v needs {} {
     if at < 0 { return none }
     some(v[at])
 }
-fn head(s: str) -> str from s needs {} {
+fn head(s: str) -> str from s {
     for i in 0..len(s) { if s[i] == ' ' { return s[0..i] } }
     s
 }
-fn first_big(m: map[string, i64], least: i64) -> i64? from m needs {} {
+fn first_big(m: map[string, i64], least: i64) -> i64? from m {
     for k, v in m { if v > least { return some(v) } }
     none
 }
-fn pick(a: str, b: str, left: bool) -> str from a, b needs {} { if left { a } else { b } }
-fn spread(v: vec[vec[i64]]) -> i64 needs {} {
+fn pick(a: str, b: str, left: bool) -> str from a, b { if left { a } else { b } }
+fn spread(v: vec[vec[i64]]) -> i64 {
     var n = 0
     for row in v {
         for x in row {
@@ -62,7 +62,7 @@ fn spread(v: vec[vec[i64]]) -> i64 needs {} {
     n
 }
 fn nested(o: option[option[string]]) -> string needs { alloc } { match o { none => "a", some(none) => "b", some(some(s)) => copy s } }
-fn bump(v: mut slice[i64], by: i64) needs {} { for mut x in v { x += by } }
+fn bump(v: mut slice[i64], by: i64) { for mut x in v { x += by } }
 fn fill(m: mut map[string, vec[i64]], k: str, x: i64) needs { alloc } { with mut v = entry(mut m, k, vec.new[i64]()) { push(mut v, x) } }
 test "linear" {
     var log = ""
@@ -103,7 +103,7 @@ test "lent and kept" {
     let s = pick("left", best_or(best), false)
     assert s == "zebra"
 }
-fn best_or(o: option[string]) -> str from o needs {} { match o { some(s) => s, none => "" } }
+fn best_or(o: option[string]) -> str from o { match o { some(s) => s, none => "" } }
 test "nesting" {
     var v = vec.new[vec[i64]]()
     for i in 0..4 {

@@ -17,7 +17,7 @@ impl show for cut {
 }
 type both = struct { a: own, b: vec[cut] } derives show
 
-fn checked(n: i64) -> i64 fails wrong needs {} {
+fn checked(n: i64) -> i64 fails wrong {
     if n % 2 == 1 { fail odd(n) }
     n
 }
@@ -25,20 +25,20 @@ fn change(s: mut string) -> i64 needs { alloc } {
     append(mut s, "!")
     len(s)
 }
-fn bump(n: mut i64) -> i64 needs {} {
+fn bump(n: mut i64) -> i64 {
     n += 1
     n
 }
-fn moved(p: mut point) -> i64 needs {} {
+fn moved(p: mut point) -> i64 {
     p.at[0] += 1
     p.at[0]
 }
-fn eaten(s: move string) -> i64 needs {} { len(s) }
-fn cleared(v: mut vec[string]) -> i64 needs {} {
+fn eaten(s: move string) -> i64 { len(s) }
+fn cleared(v: mut vec[string]) -> i64 {
     clear(mut v)
     0
 }
-fn head(s: str) -> str from s needs {} { s[0..1] }
+fn head(s: str) -> str from s { s[0..1] }
 
 // ---- every kind of value, into every kind of place
 

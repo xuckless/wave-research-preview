@@ -1,7 +1,7 @@
 // longer each says in more words what the language has a word for
 type gone = enum { nothing } derives show, eq
 
-fn half(n: i64) -> i64 fails gone needs {} { if n % 2 == 1 { fail nothing } else { n / 2 } }
+fn half(n: i64) -> i64 fails gone { if n % 2 == 1 { fail nothing } else { n / 2 } }
 
 test "a failure ends the test" {
     assert (half(4) catch e {

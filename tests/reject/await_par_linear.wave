@@ -1,7 +1,7 @@
 // E0402 the caller may be cancelled while the loop runs, and `h` would be lost
 import clock
 type held = linear struct { n: i64 }
-fn done(h: move held) needs {} { let held(n) = move h
+fn done(h: move held) { let held(n) = move h
     _ = n }
 fn f() needs { suspend, par, alloc, io.clock } {
     let h = held(n: 1)

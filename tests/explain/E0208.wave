@@ -1,2 +1,2 @@
-fn g(s: move string) needs {} { }
+fn g(s: move string) { }
 fn f(s: move string) needs { alloc } { for i in 0..3 { g(copy s) } }

@@ -1,2 +1,2 @@
 // E0116 an empty array of what
-fn f() needs {} { let a = [] }
+fn f() { let a = [] }

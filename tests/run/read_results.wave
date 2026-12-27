@@ -1,7 +1,7 @@
 // A function may change its parameter and give back a view of it. While the view is there, the parameter can be read.
 type reader = struct { text: string, at: i64 }
 
-fn word(r: mut reader) -> str from r needs {} {
+fn word(r: mut reader) -> str from r {
     let start = r.at
     while r.at < len(r.text) and bytes(r.text)[r.at] != ' ' { r.at += 1 }
     let end = r.at
@@ -9,9 +9,9 @@ fn word(r: mut reader) -> str from r needs {} {
     r.text[start..end]
 }
 
-fn rest(r: reader) -> i64 needs {} { len(r.text) - r.at }
+fn rest(r: reader) -> i64 { len(r.text) - r.at }
 
-fn through(r: mut reader) -> str from r needs {} { word(mut r) }
+fn through(r: mut reader) -> str from r { word(mut r) }
 
 test "the source can be read beside the result" {
     var r = reader(text: "two words", at: 0)

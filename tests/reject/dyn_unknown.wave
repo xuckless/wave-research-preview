@@ -1,2 +1,2 @@
 // E0101 shape is not an interface
-fn f(x: dyn[shape]) needs {} { }
+fn f(x: dyn[shape]) { }

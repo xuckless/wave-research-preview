@@ -1,1 +1,1 @@
-fn f(v: move vec[i64]) -> i64 needs {} { len(v) }
+fn f(v: move vec[i64]) -> i64 { len(v) }

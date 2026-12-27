@@ -1,14 +1,14 @@
 // `v[a..]` and `v[..b]`: a slice with an end left out.
 import term
 
-fn tail(s: str, a: i64) -> str from s needs {} { s[a..] }
-fn head(s: str, b: i64) -> str from s needs {} { s[..b] }
-fn added(v: slice[i64]) -> i64 needs {} {
+fn tail(s: str, a: i64) -> str from s { s[a..] }
+fn head(s: str, b: i64) -> str from s { s[..b] }
+fn added(v: slice[i64]) -> i64 {
     var total = 0
     for x in v { total += x }
     total
 }
-fn zero(v: mut slice[i64]) needs {} { for mut x in v { x = 0 } }
+fn zero(v: mut slice[i64]) { for mut x in v { x = 0 } }
 
 fn made(seen: mut vec[i64]) -> vec[i64] needs { alloc } {
     push(mut seen, 1)

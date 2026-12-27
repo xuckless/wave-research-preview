@@ -5,33 +5,33 @@ import simd
 type slot = id
 type row = struct { n: i64 }
 
-fn core_abs(x: i64) -> i64 needs {} { abs(x) }
+fn core_abs(x: i64) -> i64 { abs(x) }
 
-fn vec_pop(v: mut vec[i64]) -> i64 needs {} { pop(mut v) }
+fn vec_pop(v: mut vec[i64]) -> i64 { pop(mut v) }
 
 fn vec_insert_at(v: mut vec[i64], i: i64) needs { alloc } { insert_at(mut v, i, 1) }
 
-fn vec_remove_at(v: mut vec[i64], i: i64) -> i64 needs {} { remove_at(mut v, i) }
+fn vec_remove_at(v: mut vec[i64], i: i64) -> i64 { remove_at(mut v, i) }
 
-fn slice_swap(v: mut slice[i64], i: i64) needs {} { swap(mut v, i, 0) }
+fn slice_swap(v: mut slice[i64], i: i64) { swap(mut v, i, 0) }
 
-fn slice_lift(v: mut slice[i64], i: i64) -> i64 needs {} { with free = lift(mut v, i) { lifted(free) } }
+fn slice_lift(v: mut slice[i64], i: i64) -> i64 { with free = lift(mut v, i) { lifted(free) } }
 
-fn slice_pull(v: mut slice[i64], i: i64) needs {} { with mut free = lift(mut v, 0) { pull(mut free, i) } }
+fn slice_pull(v: mut slice[i64], i: i64) { with mut free = lift(mut v, 0) { pull(mut free, i) } }
 
-fn slice_sum(v: slice[i64]) -> i64 needs {} { sum(v) }
+fn slice_sum(v: slice[i64]) -> i64 { sum(v) }
 
-fn slice_dot(v: slice[i64], w: slice[i64]) -> i64 needs {} { dot(v, w) }
+fn slice_dot(v: slice[i64], w: slice[i64]) -> i64 { dot(v, w) }
 
-fn slice_pair(v: mut slice[i64], i: i64) needs {} {
+fn slice_pair(v: mut slice[i64], i: i64) {
     with mut a, mut b = pair(mut v, i, 1) { a = b }
 }
 
-fn slice_split(v: mut slice[i64], i: i64) needs {} {
+fn slice_split(v: mut slice[i64], i: i64) {
     with mut a, mut b = split(mut v, i) { a[0] = b[0] }
 }
 
-fn slice_chunks(v: mut slice[i64], n: i64) needs {} {
+fn slice_chunks(v: mut slice[i64], n: i64) {
     for mut c in chunks(mut v, n) { c[0] = 1 }
 }
 
@@ -41,41 +41,41 @@ fn str_replace_all(s: str, old: str) -> string needs { alloc } { replace_all(s, 
 
 fn buf_new(n: i64) -> buf[i64] needs { alloc } { buf.new[i64](n) }
 
-fn buf_push(b: mut buf[i64]) needs {} { push(mut b, 1) }
+fn buf_push(b: mut buf[i64]) { push(mut b, 1) }
 
-fn buf_pop(b: mut buf[i64]) -> i64 needs {} { pop(mut b) }
+fn buf_pop(b: mut buf[i64]) -> i64 { pop(mut b) }
 
-fn buf_swap(b: mut buf[i64], i: i64) needs {} { swap(mut b, i, 0) }
+fn buf_swap(b: mut buf[i64], i: i64) { swap(mut b, i, 0) }
 
-fn buf_pair(b: mut buf[i64], i: i64) needs {} {
+fn buf_pair(b: mut buf[i64], i: i64) {
     with mut x, mut y = pair(mut b, i, 1) { x = y }
 }
 
 fn ring_new(n: i64) -> ringbuf[i64] needs { alloc } { ringbuf.new[i64](n) }
 
-fn ring_push_back(r: mut ringbuf[i64]) needs {} { push_back(mut r, 1) }
+fn ring_push_back(r: mut ringbuf[i64]) { push_back(mut r, 1) }
 
-fn ring_push_front(r: mut ringbuf[i64]) needs {} { push_front(mut r, 1) }
+fn ring_push_front(r: mut ringbuf[i64]) { push_front(mut r, 1) }
 
-fn ring_pop_back(r: mut ringbuf[i64]) -> i64 needs {} { pop_back(mut r) }
+fn ring_pop_back(r: mut ringbuf[i64]) -> i64 { pop_back(mut r) }
 
-fn ring_pop_front(r: mut ringbuf[i64]) -> i64 needs {} { pop_front(mut r) }
+fn ring_pop_front(r: mut ringbuf[i64]) -> i64 { pop_front(mut r) }
 
-fn ring_index(r: ringbuf[i64], i: i64) -> i64 needs {} { r[i] }
+fn ring_index(r: ringbuf[i64], i: i64) -> i64 { r[i] }
 
 fn store_add(s: mut store[slot, row]) -> slot needs { alloc } { add(mut s, row(n: 1)) }
 
 fn pool_add(p: mut pool[row]) -> handle[row] needs { alloc } { add(mut p, row(n: 1)) }
 
-fn pool_remove(p: mut pool[row], h: handle[row]) -> row needs {} { remove(mut p, h) }
+fn pool_remove(p: mut pool[row], h: handle[row]) -> row { remove(mut p, h) }
 
-fn pool_pair(p: mut pool[row], h: handle[row], g: handle[row]) needs {} {
+fn pool_pair(p: mut pool[row], h: handle[row], g: handle[row]) {
     with mut a, mut b = pair(mut p, h, g) { a.n = b.n } else { return }
 }
 
-fn simd_load(v: slice[u8], at: i64) -> i64 needs {} { simd.first(simd.load(v, at)) }
+fn simd_load(v: slice[u8], at: i64) -> i64 { simd.first(simd.load(v, at)) }
 
-fn rand_range(r: mut rand.repeatable, to: i64) -> i64 needs {} { rand.range(mut r, 0, to) }
+fn rand_range(r: mut rand.repeatable, to: i64) -> i64 { rand.range(mut r, 0, to) }
 
 fn rand_secret_range(to: i64) -> i64 needs { io.rand } { rand.secret_range(0, to) }
 
@@ -93,9 +93,9 @@ fn proc_stop(c: move proc.child) needs { suspend } { await proc.stop(move c) }
 
 fn proc_asked() -> proc.wish needs { suspend, io.proc } { await proc.asked() }
 
-fn fractions(a: slice[f64], b: slice[f64]) -> f64 needs {} { dot(a, b) }
+fn fractions(a: slice[f64], b: slice[f64]) -> f64 { dot(a, b) }
 
-fn own(a: i64, by: i64, v: slice[i64], p: pool[row], h: handle[row]) -> i64 needs {} {
+fn own(a: i64, by: i64, v: slice[i64], p: pool[row], h: handle[row]) -> i64 {
     assert a != 3
     let n = a << by
     let m = i64(i32(a))

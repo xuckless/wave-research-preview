@@ -8,7 +8,7 @@ pub fn new[t: any]() -> deque[t] needs { alloc } {
     deque(items: ringbuf.new[t](0))
 }
 
-pub fn len[t: any](d: deque[t]) -> i64 needs {} {
+pub fn len[t: any](d: deque[t]) -> i64 {
     ringbuf.len(d.items)
 }
 
@@ -34,14 +34,14 @@ pub fn push_front[t: any](d: mut deque[t], x: move t) needs { alloc }
     }
 }
 
-pub fn pop_back[t: any](d: mut deque[t]) -> t needs {}
+pub fn pop_back[t: any](d: mut deque[t]) -> t
     requires len(d) > 0
     audit ensures len(d) == old(len(d)) - 1
 {
     ringbuf.pop_back(mut d.items)
 }
 
-pub fn pop_front[t: any](d: mut deque[t]) -> t needs {}
+pub fn pop_front[t: any](d: mut deque[t]) -> t
     requires len(d) > 0
     audit ensures len(d) == old(len(d)) - 1
 {
@@ -49,21 +49,21 @@ pub fn pop_front[t: any](d: mut deque[t]) -> t needs {}
 }
 
 // The element that has `i` before it.
-pub fn at[t: any](d: deque[t], i: i64) -> t from d needs {}
+pub fn at[t: any](d: deque[t], i: i64) -> t from d
     requires 0 <= i and i < len(d)
 {
     d.items[i]
 }
 
 // The same, to change it.
-pub access fn mut_at[t: any](d: mut deque[t], i: i64) -> mut t from d needs {}
+pub access fn mut_at[t: any](d: mut deque[t], i: i64) -> mut t from d
     requires 0 <= i and i < len(d)
 {
     yield mut d.items[i]
 }
 
 // All of them, the first one first.
-pub iter fn each[t: any](d: deque[t]) -> t from d needs {} {
+pub iter fn each[t: any](d: deque[t]) -> t from d {
     for i in 0..len(d) { yield at(d, i) }
 }
 

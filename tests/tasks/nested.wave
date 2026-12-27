@@ -179,7 +179,7 @@ fn both(f: fn(i64) -> i64) -> i64 needs { suspend, alloc, await f } {
     a * 10 + b
 }
 
-fn a_third(_n: i64) needs {} { }
+fn a_third(_n: i64) { }
 
 test "one closure in several tasks" {
     let by = 2

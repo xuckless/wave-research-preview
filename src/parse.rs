@@ -432,8 +432,13 @@ impl Parser<'_> {
         };
         let fails = self.fails()?;
         let at = self.at();
-        let needs = self.needs()?;
-        Ok(Head { name, generics, params, ret, fails, needs, needs_at: self.since(at) })
+        let (needs, needs_at) = if self.is("needs") {
+            (self.needs()?, self.since(at))
+        } else {
+            let last = self.toks[self.i - 1].at;
+            (Vec::new(), Span { start: last.end, ..last })
+        };
+        Ok(Head { name, generics, params, ret, fails, needs, needs_at })
     }
 
     fn param(&mut self) -> Res<Param> {
@@ -485,12 +490,6 @@ impl Parser<'_> {
     }
 
     fn needs(&mut self) -> Res<Vec<Effect>> {
-        if self.is("{") {
-            let mut d = self.fail::<()>("`needs`").unwrap_err();
-            d.fix(Class::Semantic, "a signature says what the function may do: `needs {}` for nothing, `needs { alloc }` to make a `string` or a `vec`", vec![Edit::before(self.at(), "needs {} ")]);
-            self.slips.push(d);
-            return Ok(Vec::new());
-        }
         self.eat("needs")?;
         self.eat("{")?;
         self.list("}", |p| {

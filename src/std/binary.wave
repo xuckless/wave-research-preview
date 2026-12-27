@@ -10,7 +10,7 @@ import math
 // Which byte of a number stands first: the lowest, as in most files, or the highest, as in most of what goes over a network.
 pub type endian = copy enum { little, big } derives eq, show
 
-pub fn u16_at(v: slice[u8], at: i64, first: endian) -> u16 needs {}
+pub fn u16_at(v: slice[u8], at: i64, first: endian) -> u16
     example u16_at([1, 2, 3], 1, little) == 0x0302
 {
     let b = v[at..at + 2]
@@ -20,7 +20,7 @@ pub fn u16_at(v: slice[u8], at: i64, first: endian) -> u16 needs {}
     }
 }
 
-pub fn u32_at(v: slice[u8], at: i64, first: endian) -> u32 needs {}
+pub fn u32_at(v: slice[u8], at: i64, first: endian) -> u32
     example u32_at([1, 2, 3, 4], 0, big) == 0x01020304
 {
     let b = v[at..at + 4]
@@ -28,7 +28,7 @@ pub fn u32_at(v: slice[u8], at: i64, first: endian) -> u32 needs {}
     match first { little => x, big => u32(bits.reverse_bytes(u64(x)) >> 32) }
 }
 
-pub fn u64_at(v: slice[u8], at: i64, first: endian) -> u64 needs {}
+pub fn u64_at(v: slice[u8], at: i64, first: endian) -> u64
     example u64_at([1, 0, 0, 0, 0, 0, 0, 128], 0, little) == 0x8000_0000_0000_0001
 {
     let b = v[at..at + 8]
@@ -37,55 +37,55 @@ pub fn u64_at(v: slice[u8], at: i64, first: endian) -> u64 needs {}
 }
 
 // A fraction as IEEE 754 has it. What is not a number is written as `math.bits` gives it, whatever was read before.
-pub fn f32_at(v: slice[u8], at: i64, first: endian) -> f32 needs {}
+pub fn f32_at(v: slice[u8], at: i64, first: endian) -> f32
     example f32_at([0, 0, 0xc0, 0xbf], 0, little) == -1.5
 {
     math.from_bits32(u32_at(v, at, first))
 }
 
-pub fn f64_at(v: slice[u8], at: i64, first: endian) -> f64 needs {}
+pub fn f64_at(v: slice[u8], at: i64, first: endian) -> f64
     example f64_at([0x3f, 0xf8, 0, 0, 0, 0, 0, 0], 0, big) == 1.5
 {
     math.from_bits(u64_at(v, at, first))
 }
 
 // These write over what is there, such as a length that is known only at the end.
-pub fn set_u16(v: mut slice[u8], at: i64, x: u16, first: endian) needs {}
+pub fn set_u16(v: mut slice[u8], at: i64, x: u16, first: endian)
     requires at >= 0 and at <= len(v) - 2
     audit ensures u16_at(v, at, first) == x
 {
     set(mut v, at, 2, u64(x), first)
 }
 
-pub fn set_u32(v: mut slice[u8], at: i64, x: u32, first: endian) needs {}
+pub fn set_u32(v: mut slice[u8], at: i64, x: u32, first: endian)
     requires at >= 0 and at <= len(v) - 4
     audit ensures u32_at(v, at, first) == x
 {
     set(mut v, at, 4, u64(x), first)
 }
 
-pub fn set_u64(v: mut slice[u8], at: i64, x: u64, first: endian) needs {}
+pub fn set_u64(v: mut slice[u8], at: i64, x: u64, first: endian)
     requires at >= 0 and at <= len(v) - 8
     audit ensures u64_at(v, at, first) == x
 {
     set(mut v, at, 8, x, first)
 }
 
-pub fn set_f32(v: mut slice[u8], at: i64, x: f32, first: endian) needs {}
+pub fn set_f32(v: mut slice[u8], at: i64, x: f32, first: endian)
     requires at >= 0 and at <= len(v) - 4
     audit ensures u32_at(v, at, first) == math.bits32(x)
 {
     set(mut v, at, 4, u64(math.bits32(x)), first)
 }
 
-pub fn set_f64(v: mut slice[u8], at: i64, x: f64, first: endian) needs {}
+pub fn set_f64(v: mut slice[u8], at: i64, x: f64, first: endian)
     requires at >= 0 and at <= len(v) - 8
     audit ensures u64_at(v, at, first) == math.bits(x)
 {
     set(mut v, at, 8, math.bits(x), first)
 }
 
-fn set(v: mut slice[u8], at: i64, n: i64, x: u64, first: endian) needs {} {
+fn set(v: mut slice[u8], at: i64, n: i64, x: u64, first: endian) {
     with mut b = v[at..at + n] {
         for i in 0..n { b[i] = trunc[u8](x >> shift(i, n, first)) }
     }
@@ -127,7 +127,7 @@ fn put(out: mut vec[u8], n: i64, x: u64, first: endian) needs { alloc } {
 }
 
 // How far up in a number of `n` bytes the one stands that comes at place `i`.
-fn shift(i: i64, n: i64, first: endian) -> u64 needs {} {
+fn shift(i: i64, n: i64, first: endian) -> u64 {
     8 * u64(match first { little => i, big => n - 1 - i })
 }
 
@@ -140,7 +140,7 @@ pub type varint = copy struct { pub value: u64, pub after: i64 } derives eq, sho
 // `cut_short` may only mean that more has to come. `too_large` is what takes more than 64 bits.
 pub type binary_err = enum { cut_short, too_large } derives eq, show
 
-pub fn varint_at(v: slice[u8], at: i64) -> varint fails binary_err needs {}
+pub fn varint_at(v: slice[u8], at: i64) -> varint fails binary_err
     example (catch varint_at([0xac, 2], 0)) == ok(varint(value: 300, after: 2))
     example (catch varint_at([0xac], 0)) == err(cut_short)
 {
@@ -168,14 +168,14 @@ pub fn put_varint(out: mut vec[u8], x: u64) needs { alloc }
 }
 
 // A small number below zero would take ten bytes, so 0, -1, 1, -2 go as 0, 1, 2, 3.
-pub fn to_zigzag(n: i64) -> u64 needs {}
+pub fn to_zigzag(n: i64) -> u64
     example to_zigzag(-1) == 1
     example to_zigzag(-9223372036854775808) == 18446744073709551615
 {
     trunc[u64](n) << 1 ^ trunc[u64](n >> 63)
 }
 
-pub fn from_zigzag(x: u64) -> i64 needs {}
+pub fn from_zigzag(x: u64) -> i64
     example from_zigzag(3) == -2
 {
     trunc[i64](x >> 1) ^ -i64(x & 1)

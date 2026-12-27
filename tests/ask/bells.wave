@@ -1,9 +1,9 @@
 import signal
 
-interface part { fn seen(p: self) -> bool needs {} }
+interface part { fn seen(p: self) -> bool }
 type bell = struct { s: signal }
 impl part for bell {
-    fn seen(p: bell) -> bool needs {} { true }
+    fn seen(p: bell) -> bool { true }
 }
 
 fn ring(b: bell) needs { suspend, alloc } {

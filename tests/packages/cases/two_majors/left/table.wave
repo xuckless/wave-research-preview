@@ -1,1 +1,1 @@
-pub fn size() -> i64 needs {} { 100 }
+pub fn size() -> i64 { 100 }

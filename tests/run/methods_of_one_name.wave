@@ -2,16 +2,16 @@
 type low = enum { too_low }
 type high = enum { much_higher, too_high }
 type number = struct { n: i64 }
-interface above { fn get(x: self) -> i64 fails low needs {} }
-interface below { fn get(x: self) -> i64 fails high needs {} }
+interface above { fn get(x: self) -> i64 fails low }
+interface below { fn get(x: self) -> i64 fails high }
 impl above for number {
-    fn get(x: number) -> i64 fails low needs {} {
+    fn get(x: number) -> i64 fails low {
         if x.n < 1 { fail too_low }
         x.n
     }
 }
 impl below for number {
-    fn get(x: number) -> i64 fails high needs {} {
+    fn get(x: number) -> i64 fails high {
         if x.n > 9 { fail too_high }
         x.n + 100
     }

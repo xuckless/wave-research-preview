@@ -1,2 +1,2 @@
 // E0002 two comparisons chain only where both go one way
-fn f(a: i64) -> bool needs {} { 0 < a > 9 }
+fn f(a: i64) -> bool { 0 < a > 9 }
