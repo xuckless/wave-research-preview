@@ -36,6 +36,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tools/cores.py` | Programs with `par for` and atomics for `fuzz.py` and `tests/par.py`, and a model that knows what they print |
 | `tools/mutate.py` | Finds checks that no test would miss |
 | `tools/fuzz.py` | Runs random programs interpreted and compiled, and compares |
+| `tools/strangers.py` | Gives broken bytes to every module that reads what a stranger sends. Nothing may trap |
 | `tools/signs.py` | Programs for `holes.py` that hand functions on in many ways, and some try to hide an effect, a failure or a pause. What each run does is compared with the signatures |
 | `tools/core.py`, `tools/core_tasks.py`, `tools/judge.lean` | Random programs that are nearly right, judged by the rules proved in `proofs/Signs.lean`, or with `--tasks` in `proofs/Tasks.lean`, and by the checker. A difference that no row in it explains is a finding. Needs Lean, so `cargo test` does not run it |
 | `tools/shapes.py` | Puts every construct inside every other one, runs what is accepted, and compares |

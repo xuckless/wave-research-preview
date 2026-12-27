@@ -277,8 +277,15 @@ pub fn target(u: url) -> string needs { alloc } {
     if starts_with(rest, "/") { copy rest } else { "/{rest}" }
 }
 
+// Whether a part, or what somebody makes of it who takes the `/` or `\` in it for a border, is `.` or `..`.
+fn leads_up(part: str) -> bool needs { alloc } {
+    for piece in split(replace_all(part, "\\", "/"), "/") { if piece == "." or piece == ".." { return true } }
+    false
+}
+
 // The path cut at each `/`, and each part decoded. One that ends in `/` has an empty part at the end. A part may have a `/` in
-// it, which was `%2F`, so whoever makes a name of a file of it opens that with `fs.open_under`.
+// it, which was `%2F`, but `dots` is said of `..%2F..` as well. What it leads to by a link nobody sees here, so whoever makes a name
+// of a file of it opens that with `fs.open_under`.
 pub fn segments(u: url) -> vec[string] fails url_err needs { alloc } {
     var out: vec[string] = []
     var from = if u.path > u.front and bytes(u.text)[u.front] == '/' { u.front + 1 } else { u.front }
@@ -286,7 +293,7 @@ pub fn segments(u: url) -> vec[string] fails url_err needs { alloc } {
     while from <= u.path {
         let end = min(first_of(bytes(u.text), from, "/"), u.path)
         let part = try decoded(u.text, from, end, false)
-        if part == "." or part == ".." { fail dots }
+        if leads_up(part) { fail dots }
         push(mut out, move part)
         from = end + 1
     }
@@ -365,11 +372,11 @@ fn without_dots(path: str) -> string needs { alloc } {
 
 // ---- Writing
 
-// The same with another path, each part encoded. None may be `.` or `..`.
+// The same with another path, each part encoded. None may be `.` or `..`, or have one between two `/`.
 pub fn with_path(u: url, parts: slice[string]) -> url fails url_err needs { alloc } {
     var path = ""
     for part in parts {
-        if part == "." or part == ".." { fail dots }
+        if leads_up(part) { fail dots }
         append(mut path, "/{encode(part)}")
     }
     if u.host < 0 and starts_with(path, "//") { fail no_host }
@@ -438,7 +445,7 @@ fn pairs_in(s: str, from: i64, to: i64) -> vec[pair] fails url_err needs { alloc
     var at = from
     while at < to {
         let end = min(first_of(bytes(s), at, "&"), to)
-        let mark = min(first_of(bytes(s), at, "="), end)
+        let mark = first_of(bytes(s)[0..end], at, "=")
         if end > at { push(mut out, pair(name: try decoded(s, at, mark, true), value: try decoded(s, min(mark + 1, end), end, true))) }
         at = end + 1
     }
@@ -580,6 +587,8 @@ fn dots_hold() fails url_err needs { alloc } {
     let u = try read("http://a")
     assert catch with_path(u, [".."]) == err(dots) and catch with_path(try read("a:b"), ["", "evil.com"]) == err(no_host)
     assert "{try with_path(u, ["", "b"])}" == "http://a//b"
+    for up in ["/a/..", "/a/%2e%2E/b", "/a/..%2f..%2fetc%2fpasswd", "/a%2f..", "/..%5cb", "/."] { assert catch segments(try read(up)) == err(dots) }
+    assert catch segments(try read("/a%2f..b/...")) == ok(["a/..b", "..."])
     assert catch segments(try read("/a/%ff")) == err(not_text(3)) and catch pairs(try read("?a=%c3%28")) == err(not_text(3)) and catch read_pairs("a=%") == err(misplaced(2))
 }
 

@@ -543,6 +543,8 @@ fn check_target(h: head, hosts: i64) fails http_err needs {} {
     if method(h) == "CONNECT" { fail not_built }
     let from = scheme_end(target)
     if not starts_with(target, "/") and from == 0 and not (target == "*" and method(h) == "OPTIONS") { fail bad_target }
+    // Whoever reads `//a/b` as an address finds a host in it, and another path than one who takes it for a path.
+    if starts_with(path(h), "//") { fail bad_target }
     if hosts > 1 or hosts == 0 and h.minor > 0 { fail bad_host }
     with told = value_of(h, "host") {
         if not is_host(told) { fail bad_host }
@@ -1142,6 +1144,8 @@ test "what could be read in two ways, or is too much" {
         row(sent: "GET / HTTP/1.1\r\nHost: a@b\r\n\r\n", why: bad_host),
         row(sent: "GET a HTTP/1.1\r\nHost: a\r\n\r\n", why: bad_target),
         row(sent: "GET /a#b HTTP/1.1\r\nHost: a\r\n\r\n", why: bad_target),
+        row(sent: "GET //x/admin HTTP/1.1\r\nHost: a\r\n\r\n", why: bad_target),
+        row(sent: "GET http://a//x/admin HTTP/1.1\r\nHost: a\r\n\r\n", why: bad_target),
         row(sent: "GET /a\\b?c HTTP/1.1\r\nHost: a\r\n\r\n", why: bad_target),
         row(sent: "GET  / HTTP/1.1\r\nHost: a\r\n\r\n", why: bad_start),
         row(sent: "GET / HTTP/1.1 \r\nHost: a\r\n\r\n", why: bad_start),

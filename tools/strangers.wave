@@ -1,0 +1,329 @@
+// What `tools/strangers.py` runs: each function of the library that reads what a stranger sends, given bytes and nothing else.
+//
+// Errors are what is expected. A trap, or what a sanitizer says, is a mistake in the library: it costs a server the session.
+// The file has a letter for the kind, eight digits for a length and so many bytes, again and again.
+import bytes
+import clock
+import csv
+import dates
+import deflate
+import encodings
+import fs
+import http
+import json
+import lines
+import log
+import mime
+import paths
+import pattern
+import tar
+import term
+import text
+import url
+import utf8
+import zip
+
+const ROOM: i64 = 1 << 22
+
+fn use(s: str) -> i64 needs {} { len(s) }
+
+fn addresses(s: str) fails url_err needs { alloc } {
+    _ = catch url.read_pairs(s)
+    _ = catch url.decode(s)
+    assert (catch url.decode(url.encode(s))) == ok(copy s)
+    let base = try url.read("http://a/b/c?d")
+    let u = try url.read_with_user(s)
+    _ = use(url.scheme(u)) + use(url.user(u)) + use(url.host(u)) + use(url.authority(u)) + use(url.path(u)) + use(url.query(u)) + use(url.fragment(u))
+    _ = url.target(u)
+    _ = url.address(u)
+    // What was read is read again as the same.
+    assert (catch url.read_with_user("{u}")) == ok(copy u)
+    _ = url.same_origin(u, base)
+    _ = catch url.join(base, u)
+    _ = catch url.join(u, base)
+    _ = catch url.join(u, u)
+    _ = url.without_fragment(u)
+    let pairs = catch url.pairs(u)
+    match pairs { ok(p) => { _ = url.with_pairs(u, p) }, err(_) => { } }
+    let parts = try url.segments(u)
+    for p in parts { assert p != ".." and not starts_with(p, "../") and not contains(p, "/../") }
+    if len(parts) > 0 and url.host(u) != "" { assert (catch url.segments(try url.with_path(base, parts))) == ok(copy parts) }
+}
+
+fn names(s: str) needs { alloc } {
+    let cut = unwrap_or(find(s, "\n"), len(s) / 2)
+    var at = cut
+    while at < len(s) and s[at] & 0xc0 == 0x80 { at += 1 }
+    let a = s[0..at]
+    let b = s[at..len(s)]
+    _ = paths.matches(a, b)
+    let whole = paths.join(a, b)
+    _ = use(paths.name(whole)) + use(paths.folder(whole)) + use(paths.ending(whole))
+    assert paths.clean(paths.clean(whole)) == paths.clean(whole)
+    _ = paths.relative(a, b)
+    if paths.stays_below(b) { assert paths.is_within("/r", paths.join("/r", b)) }
+    _ = mime.of_path(whole)
+    let safe = mime.safe_name(s)
+    assert safe == "" or paths.stays_below(safe)
+    assert text.unquoted(text.quoted(s)) == some(copy s)
+    _ = text.unquoted(s)
+    _ = text.trim_start(s, a)
+    _ = text.trim_end(s, b)
+    _ = text.pad_end(a, len(b), " ")
+    for form in [log.form.text, log.form.json] {
+        let l = log.with_fields(log.new(log.level.info, form), [log.field(a, b)])
+        let said = log.line(l, log.level.info, s, [log.field(b, a), log.field(a, b)], clock.moment(seconds: 0, nanos: 0))
+        for c in utf8.chars(said) { assert not text.is_unseen(c) }
+        if form == log.form.json { assert is_ok(catch json.parse(said)) }
+    }
+    _ = parse_i64(s)
+    _ = parse_f64(s)
+    let now = clock.moment(seconds: 1_800_000_000, nanos: 0)
+    match catch dates.read_rfc3339(s) { ok(d) => { _ = dates.moment_of(d) }, err(_) => { } }
+    _ = catch dates.read_http_date(s, now)
+}
+
+fn is_ok[t: any, e: any](x: result[t, e]) -> bool needs {} { match x { ok(_) => true, err(_) => false } }
+
+fn raw(v: slice[u8]) needs { alloc } {
+    let s = utf8.repaired(v)
+    assert utf8.valid_length(bytes(s)) == len(s)
+    _ = catch encodings.from_hex(s)
+    for kind in [encodings.base64.common, encodings.base64.url] { _ = catch encodings.from_base64(s, kind) }
+    match catch dates.read_zone(v) {
+        ok(z) => {
+            for m in [0, -5_000_000_000, 5_000_000_000, 1_800_000_000] { _ = catch dates.in_zone(z, clock.moment(seconds: m, nanos: 0)) }
+        },
+        err(_) => { },
+    }
+    for f in bytes.fields(v) { _ = bytes.trimmed(f) }
+}
+
+// Values and their texts, cut into parts of `size`.
+fn values(v: slice[u8], size: i64) fails json_err needs { alloc } {
+    var r = json.new_reader()
+    var at = 0
+    while true {
+        let step = catch json.next(mut r)
+        match step {
+            ok(more) => {
+                let end = min(at + size, len(v))
+                json.give(mut r, v[at..end])
+                at = end
+            },
+            ok(over) => break,
+            ok(name) | ok(text) | ok(number) => { _ = use(json.said(r)) },
+            ok(_) => { },
+            err(e) => {
+                for c in utf8.chars("{e}") { assert not text.is_unseen(c) }
+                break
+            },
+        }
+    }
+    let s = match string.from_bytes(copy v) { some(s) => s, none => { return } }
+    let x = try json.parse(s)
+    let again = try json.written(x, json.layout.compact)
+    assert (try json.written(try json.parse(again), json.layout.compact)) == again
+    _ = catch json.i64_at(x, "")
+    _ = catch json.f64_at(x, "[0]")
+    _ = catch json.i64_at(x, s)
+    with found = json.at(x, s) { _ = json.kind(found) } else { }
+}
+
+fn tables(v: slice[u8], size: i64) needs { alloc } {
+    var r = csv.new_reader(1 << 16, ',')
+    var l = lines.new_reader(100)
+    for at in 0..len(v) / size + 2 {
+        let part = v[min(at * size, len(v))..min(at * size + size, len(v))]
+        csv.give(mut r, part)
+        while (match catch csv.next(mut r) { ok(s) => s == csv.step.row, err(_) => false }) {
+            var again = ""
+            let fields = csv.fields(r)
+            assert len(fields) == csv.count(r)
+            csv.put(mut again, fields, ',')
+        }
+        lines.give(mut l, part)
+        while (match catch lines.next(mut l) { ok(s) => s == lines.step.line, err(_) => false }) { _ = catch lines.text(l) }
+    }
+}
+
+fn unpacked(v: slice[u8], size: i64) needs { alloc } {
+    for wrap in [deflate.wrap.bare, deflate.wrap.zlib, deflate.wrap.gzip] {
+        let whole = catch deflate.unpack(v, wrap, ROOM)
+        var u = deflate.new_unpacker(wrap, ROOM)
+        var at = 0
+        var out: vec[u8] = []
+        var is_good = true
+        while true {
+            match catch deflate.next(mut u) {
+                ok(more) => {
+                    let end = min(at + size, len(v))
+                    deflate.give(mut u, v[at..end])
+                    at = end
+                },
+                ok(part) => append(mut out, deflate.unpacked(u)),
+                ok(over) => break,
+                err(_) => {
+                    is_good = false
+                    break
+                },
+            }
+        }
+        match whole { ok(w) => { assert is_good and w == out }, err(_) => { assert not is_good } }
+    }
+    assert (catch deflate.unpack(deflate.pack(v, deflate.wrap.zlib), deflate.wrap.zlib, len(v))) == ok(copy v)
+}
+
+fn archives(v: slice[u8], size: i64) needs { alloc } {
+    let most = zip.limits(entries: 1000, each: ROOM, all_together: ROOM)
+    match catch zip.list(v, most) {
+        ok(all_of) => {
+            for e in all_of {
+                assert paths.stays_below(text.without_end(e.name, "/"))
+                _ = catch zip.unpack(v, e)
+            }
+        },
+        err(_) => { },
+    }
+    match catch zip.list_any_names(v, most) { ok(all_of) => { for e in all_of { _ = catch zip.unpack(v, e) } }, err(_) => { } }
+    for takes_all in [false, true] {
+        let limits = tar.limits(entries: 1000, each: ROOM, all_together: ROOM)
+        var r = if takes_all { tar.new_reader_any_names(limits) } else { tar.new_reader(limits) }
+        var at = 0
+        while true {
+            match catch tar.next(mut r) {
+                ok(more) => {
+                    let end = min(at + size, len(v))
+                    tar.give(mut r, v[at..end])
+                    at = end
+                },
+                ok(begins) => { assert takes_all or paths.stays_below(tar.current(r).name) },
+                ok(part) => { _ = len(tar.data(r)) },
+                ok(over) | err(_) => break,
+            }
+        }
+    }
+}
+
+// The first line is the type that the sender told.
+fn forms(v: slice[u8], size: i64) needs { alloc } {
+    let cut = unwrap_or(bytes.find_byte(v, '\n'), len(v))
+    let told = utf8.repaired(v[0..cut])
+    match catch mime.read_type(told) {
+        ok(m) => match catch mime.write_type(m) { ok(w) => { assert (catch mime.read_type(w)) == ok(copy m) }, err(_) => { } },
+        err(_) => { },
+    }
+    var r = mime.new_reader(told, mime.limits(parts: 100, head: 4096, each: ROOM, all_together: ROOM)) catch _ { return }
+    var at = min(cut + 1, len(v))
+    while true {
+        match catch mime.next(mut r) {
+            ok(more) => {
+                let end = min(at + size, len(v))
+                mime.give(mut r, v[at..end])
+                at = end
+            },
+            ok(begins) => match copy mime.current(r).file { some(file) => { assert file == "" or paths.stays_below(file) }, none => { } },
+            ok(part) => { _ = len(mime.data(r)) },
+            ok(over) | err(_) => break,
+        }
+    }
+}
+
+fn messages(v: slice[u8], size: i64) needs { alloc } {
+    for side in [http.side.requests, http.side.replies] {
+        var r = http.new_reader(side, http.limits(line: 400, head: 2000, fields: 20, body: 10_000))
+        if side == http.side.replies { http.asks(mut r, "GET") }
+        var at = 0
+        while true {
+            match catch http.next(mut r) {
+                ok(more) => {
+                    let end = min(at + size, len(v))
+                    http.give(mut r, v[at..end])
+                    at = end
+                },
+                ok(head) => {
+                    let h = http.take_head(mut r)
+                    if side == http.side.requests {
+                        _ = use(http.method(h)) + use(http.host(h)) + use(http.query(h))
+                        // Two readers of a target find the same path, and none finds a host in it that is not the one asked for.
+                        match catch url.read(http.target(h)) {
+                            ok(u) => {
+                                assert url.path(u) == http.path(h) or url.path(u) == "" and http.path(h) == "/"
+                                assert url.host(u) == "" or ascii_lower(url.authority(u)) == ascii_lower(http.host(h)) and not starts_with(http.target(h), "/")
+                            },
+                            err(_) => { },
+                        }
+                        var w = http.new_writer()
+                        _ = catch http.put_reply(mut w, http.asked_in(r, true), 200, [http.field(name: "location", value: copy http.target(h))], http.size.nothing)
+                    }
+                    for i in 0..http.count(h) { _ = use(http.name_at(h, i)) + use(http.value_at(h, i)) }
+                },
+                ok(body) => { _ = len(http.part(r)) },
+                ok(end) => if side == http.side.replies { http.asks(mut r, "HEAD") },
+                ok(over) => break,
+                err(e) => {
+                    _ = http.status_of(e)
+                    break
+                },
+            }
+        }
+    }
+}
+
+// The first line is the pattern.
+fn searches(s: str) needs { alloc } {
+    let cut = unwrap_or(find(s, "\n"), len(s))
+    let p = pattern.new_within(s[0..cut], 500) catch _ { return }
+    let rest = s[min(cut + 1, len(s))..len(s)]
+    var n = 0
+    for m in pattern.all_in(p, rest) {
+        assert m.start >= 0 and m.start <= m.end and m.end <= len(rest)
+        for k in 0..pattern.count_parts(p) { _ = use(pattern.part_of(p, m, rest, "{k + 1}")) }
+        n += 1
+        if n > 100 { break }
+    }
+}
+
+fn run(kind: u8, v: slice[u8]) needs { alloc } {
+    let size = if len(v) % 3 == 0 { 1 } else if len(v) % 3 == 1 { 7 } else { 1 << 16 }
+    let s = utf8.repaired(v)
+    match kind {
+        'u' => { _ = catch addresses(s) },
+        'n' => names(s),
+        'r' => raw(v),
+        'j' => { _ = catch values(v, size) },
+        'c' => tables(v, size),
+        'd' => unpacked(v, size),
+        'a' => archives(v, size),
+        'f' => forms(v, size),
+        'h' => messages(v, size),
+        'p' => searches(s),
+        _ => { },
+    }
+}
+
+fn whole_file(path: str) -> vec[u8] fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    var out: vec[u8] = []
+    while true {
+        let part = try await fs.read(mut f, 1 << 16)
+        if len(part) == 0 { return out }
+        append(mut out, part)
+    }
+}
+
+// Which files to read. The number of each case is written before it runs, so the last one is the one that trapped.
+pub fn main(args: vec[string]) needs { suspend, io, alloc } {
+    let data = await whole_file(args[1]) catch e {
+        term.print("{e}")
+        return
+    }
+    var at = 0
+    while at < len(data) {
+        term.print("{at}")
+        let size = unwrap_or(parse_i64(unwrap_or(string.from_bytes(copy data[at + 1..at + 9]), "")), 0)
+        run(data[at], data[at + 9..at + 9 + size])
+        at += 9 + size
+    }
+}
