@@ -44,6 +44,7 @@ fn signed_kept(v: option[i64], k: int_kind) -> option[u64] {
 // The result of an operator on two numbers of one type, or `none` where it traps.
 pub fn binary(op: tree.bin_op, a: u64, b: u64, k: int_kind) -> option[u64]
     requires k.bits >= 8 and k.bits <= 64
+    requires fits(a, k) and fits(b, k)
     audit ensures if result is some(n) { fits(n, k) } else { true }
 {
     let x = trunc[i64](a)
