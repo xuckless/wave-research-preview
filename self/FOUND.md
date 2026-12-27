@@ -46,19 +46,6 @@ gives the real path of a file, so `self/` cannot refuse either. A `fs.real_path`
 `std.wave` and `std/` are the one source of what the library offers, and `self/` can only read them when it runs, from
 `src/` below where it is started. Rust has `include_str!`. A constant that holds a file of the package would do.
 
-### A view of one field holds the whole value
-
-```wave
-fn text_at(p: parser, i: i64) -> str from p { p.tree.src[...] }
-
-let word = text_at(p, p.i)
-p.i += 1                        // E0312 `p` is held
-```
-
-The view is into `p.tree.src`, but `from` names a parameter, so all of `p` is held. A parser is one struct with the source
-in it, so no name can be given to a piece of the source; it is written out at each use, or copied. Wanted:
-`-> str from p.tree.src`.
-
 ### `is` is only the whole condition
 
 ```wave
@@ -67,14 +54,13 @@ if single and second_bound(p, op) is some(second) { }     // E0110 expected `boo
 
 Written as a `let` of an `if` that gives `none`, then `if x is some(second)`. Wanted: the line above.
 
-### Tables of texts, and texts that live for ever
+### Texts that live for ever
 
 ```wave
-const keywords: array[str, 58] = [...]                    // E0201
 fn says(w: why) -> str { "..." }                          // E0301 must say `from` which parameter
 ```
 
-Both work with `string`, since a literal owns nothing, but the types then say something that is not meant.
+It works with `string`, since a literal owns nothing, but the type then says something that is not meant.
 
 ### Variants carry nothing by name
 
@@ -97,8 +83,6 @@ by printing the tree and reading the lines back (`dump.nested`). Each later pass
   `say(mut w, …)` is `E0312`. What is asked for is copied into a `var` first. And `lookup` cannot stand after `if … is`
   (`E0114`), only after `with`.
 - **More words of the language** stood in the way in 2a: `all`, `within` and `interface`.
-- **`unsaid`** tells of each `pub fn` that changes a `mut` parameter without `changes`: 31 remarks here, all of parser
-  functions whose purpose is to change the parser. An error is hard to find among them.
 - **Words of the language** cannot be names, also of fields and labels: `fails`, `needs`, `audit`, `derives`, `within`,
   `all`, `any`, `par`, `nursery`. A compiler wants each of these for the part of the tree that is it. The tree says
   `failing`, `needed`, `audited`, `derived`.
