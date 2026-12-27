@@ -517,8 +517,9 @@ test "greeted" {
 - In a `test` the network is in memory and the clock is virtual, so that ten seconds take no time. `wave run` uses the real ones.
 
 `import http` has HTTP/1.1: `try await http.serve(move l, http.server_defaults(), settings, answer)` and `http.get(address, http.client_defaults())`.
-`serve` runs `answer` in an isolate, where it cannot reach what requests change, such as a store: such a server has its own loop on `net`,
-with `http.reader` and `http.writer`. SPEC.md, "HTTP".
+`serve` runs `answer` in an isolate, where it cannot reach what requests change, such as a store. For that there is
+`http.serve_asking(move l, limits, settings, answer, outside)`: `answer(m, settings, ask)` calls `await ask(question)`, which runs `outside`, and
+gets a copy of its answer. The store stands in a `mutex` that `outside` captures. SPEC.md, "HTTP", has a whole one.
 
 ```wave
 import proc
