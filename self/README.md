@@ -62,11 +62,17 @@ It builds `self/` once, under the sanitizers and with `--audit`, and for every `
 mistake of these passes. Then `self names` and `wave dump --names`: the types with their fields, kinds and derived things,
 signatures, constants, impls and where each name leads, or the stage that refused (`parse`, `scope`, `imports`,
 `declarations`) with the code and place of each mistake. What this compiler refuses later, or for C (`E08..`), its dump
-marks and the test leaves aside. The files that differ are rows of `NOT_YET` in the test, with a count and a reason, and a row
-that no longer holds fails it: programs that use dependencies of a package, mistakes in a `wave.toml`, and a link that leads
+marks and the test leaves aside. The files that differ are rows of `NOT_YET` in the test, each a folder and a reason, and a row
+that no file needs any more fails it: programs that use dependencies of a package, mistakes in a `wave.toml`, and a link that leads
 out of the folder, which Wave cannot see. Then `self typed` and `wave dump --typed`, definition by definition: the whole typed tree, with every type, local and
-place, or the codes and places of the mistakes. What `self/` does not check yet is counted by reason in the rows of
-`UNBUILT`, and the files with findings that the Rust compiler only makes when it looks at the whole program in `WHOLE`.
+place, or the codes and places of the mistakes. What `self/` does not check yet has a reason, and each reason a row of
+`UNBUILT`, with the folders where it must not come up. `WHOLE` names the folders whose files the Rust compiler refuses
+only when it looks at the program as a whole.
+The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,415 definitions in 2,114 files, 4,027 were
+checked and agreed, and 5,388 were not checked, by the first reason met: a generic call 2,531, a contract 939, C 707, a
+function value 479, a nursery 217, `par for` 122, `yield` 97, a type argument 80, `isolate` 74, an invariant 60, a closure
+35, `dyn` 25, a channel 14, `for in move` 8.
+
 Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`). By hand:
 
 ```sh
