@@ -148,7 +148,7 @@ So `append(mut s, trim(s))` is an error because `s` is held twice, and `for word
 
 ### Evaluation order
 
-1. All value operands, including index expressions and the right side of an assignment, are evaluated left to right. An operand whose value is second-class holds its roots from the moment it is evaluated. So does what a call lends in front of an index: `row(v)[clear_all(mut v)]` is refused.
+1. All value operands, including index expressions and the right side of an assignment, are evaluated left to right. An operand whose value is second-class holds its roots from the moment it is evaluated. So does what a call lends in front of an index: `row(v)[clear_all(mut v)]` is refused. The arguments of a call are worked out from left to right, and each is worth what it was at its turn: what is copied anyway is a copy, and what is lent stays lent until the call. A later argument may read it, as in `push(mut v, len(v))`, and may not change it, so `f(x, bump(mut x))` is refused (`E0312`).
 2. Then places are resolved left to right. Bounds, stale-handle and moved-value checks happen here.
 3. Then the remaining holds begin and the call or assignment runs.
 
@@ -156,7 +156,7 @@ Once an operand has moved or produced a linear value, no later operand of that e
 
 4. `a <= x < b` is `a <= x and x < b` with `x` worked out once: `a`, then `x`, then `b`, and `b` only where the first comparison holds. Only two comparisons chain, and both go one way, with `<` or `<=`, or with `>` or `>=`. Any other row of them is refused (`E0002`).
 
-So `push(mut v, len(v))` is fine, and in `f(mut v[0], clear(mut v))` the bounds check sees the cleared vector and traps.
+So `v[0] = take_all(mut v)` traps, since the bounds check sees what `take_all` left.
 
 ### Returned references
 
@@ -3137,6 +3137,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `ok(s)` of a view, which a caught view gave its type, as in `if c { caught } else { ok(s) }` | The `result` held nothing, so `s` could be changed or freed while it was looked at | `E0312` |
 | A public function that handed back a broken value inside a struct or an `option`, had one there as `mut`, or, interpreted, was generic over its type | The invariant was not looked at, and code that trusted it went on with a value that broke it | A trap |
 | A public function that was cancelled while what it had as `mut` was broken | It handed the broken value back to code that trusts it | A trap |
+| `f(x, bump(mut x))`, where `x` is lent and `bump` changes it | `f` saw what `bump` left, and not what stood there | `E0312` |
 | `x == y` and `x < y` on errors of two types that look alike, such as two ids or two structs | Interpreted they could be equal, or stopped the interpreter, and compiled they were not | They differ, and go by the names of their types |
 | An `errdefer` that takes a value which was moved before it | The value was freed twice | `E0214` |
 | An `invariant` about a `pub` field | A caller broke it, and nobody noticed before the next public function | `E0608` |

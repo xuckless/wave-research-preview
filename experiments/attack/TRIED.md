@@ -58,6 +58,11 @@ Nothing here is proved; "held" means the programs that were written did not get 
   capture, generic, channel, temporary and isolate by `move`: refused. A task and an isolate that only read one: as with
   any view. 2026-12-27.
 
+- `f(x, bump(mut x))` for an array, a struct with one, a string, a slice: `f` saw the changed `x`. `E0312` now, also
+  where `x` is lent as `mut`. Fields of a struct being built, items of a list, pieces of a text, sides of an operator
+  and indexes were worth what they were already. `x[bump(mut x)]`, `x[0] += bump(mut x)` and `x[bump(mut x)] = x`
+  still see the change: the place is resolved after the operands. 2026-12-27.
+
 ## Every kind of expression, and where the roots of a view of that kind come from
 
 Since 2026-12-27 the class of the type decides: what is a view refers into all that its parts do. Every build stops
