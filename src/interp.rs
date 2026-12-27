@@ -985,9 +985,9 @@ impl<'a> Interp<'a> {
                 Ok(v) => v,
                 Err(_) => unreachable!("a nursery that fails is marked"),
             },
-            ExKind::Spawn { nursery, task, times, .. } => {
+            ExKind::Spawn { nursery, task, wait, times } => {
                 for _ in 0..*times {
-                    self.spawn(*nursery, task)?;
+                    self.spawn(*nursery, task, *wait != crate::ast::Wait::No, e.at)?;
                 }
                 Value::Unit
             }
@@ -1737,7 +1737,7 @@ impl<'a> Interp<'a> {
     fn failing(&mut self, e: &Ex) -> Run<Result<Value, Value>> {
         match &e.kind {
             ExKind::Call { callee, args, .. } => self.call(callee, args, e),
-            ExKind::Nursery { name, within, body, .. } => self.nursery(*name, within.as_deref(), body, e.at),
+            ExKind::Nursery { name, size, within, body, .. } => self.nursery(*name, *size, within.as_deref(), body, e.at),
             _ => unreachable!("`try` and `catch` mark a call or a nursery"),
         }
     }

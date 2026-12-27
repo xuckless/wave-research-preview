@@ -1,0 +1,6 @@
+// E0108 callers of the interface hold nothing, so no implementation may lend from a parameter
+type a = struct { n: string }
+
+interface named { fn name(x: self) -> str from const }
+
+impl named for a { fn name(x: a) -> str from x { x.n } }

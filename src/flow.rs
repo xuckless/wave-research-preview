@@ -1244,6 +1244,10 @@ impl<'a> Walk<'a> {
 
     fn outlives(&mut self, p: &Place, at: Span) {
         let (name, born) = (self.name(p), self.locals[p.local].at);
+        // What leaves the body itself is what is given back.
+        if self.lasting() && self.scopes.len() == 1 {
+            return self.passes(&format!("`{name}`"), at, vec![(born, format!("`{name}` is declared here"))]);
+        }
         // What an `else` takes out of a value without a name has no name either.
         if name == "else" {
             return self.say("E0304", at, "this refers into what `else` takes from a value without a name, which ends here".into(), vec![(born, "the value without a name".into())], Some("give that value a name with `let` first, or take out a `copy`"));
@@ -1259,6 +1263,16 @@ impl<'a> Walk<'a> {
         }
     }
 
+    fn lasting(&self) -> bool {
+        self.sig.is_some_and(Sig::lasting)
+    }
+
+    /// What `from const` cannot give, since it ends before the program does.
+    fn passes(&mut self, found: &str, at: Span, because: Vec<(Span, String)>) {
+        let why = format!("this refers into {found}, and `from const` gives only what lasts as long as the program");
+        self.say("E0306", at, why, because, Some("give a literal, a constant or a part of one, or what another `from const` function gives"));
+    }
+
     /// A returned reference may point only into the parameters named in `from`.
     fn returned(&mut self, roots: &[Root], at: Span) {
         self.rooted(roots, at, false);
@@ -1268,12 +1282,18 @@ impl<'a> Walk<'a> {
     fn rooted(&mut self, roots: &[Root], at: Span, stays: bool) {
         let mut todo = roots.to_vec();
         let mut seen = Vec::new();
+        // Under `from const` whatever a root leads back to is refused, since what lasts has none.
+        let lasting = self.lasting();
         while let Some(root) = todo.pop() {
             if seen.contains(&root) {
                 continue;
             }
             seen.push(root.clone());
             let p = match root {
+                Root::Temporary(born) if lasting => {
+                    self.passes("a value that ends with the statement", at, vec![(born, "the value without a name".into())]);
+                    continue;
+                }
                 Root::Temporary(born) => {
                     let own = self.sig.filter(|s| matches!(s.lends, Some((false, true)))).map(|s| format!("`{0}?` only lends; return `option[{0}]` to give a value away", s.ret));
                     self.say("E0303", at, "this refers into a value that ends with the statement".into(), vec![(born, "the value without a name".into())], own.as_deref());
@@ -1288,7 +1308,10 @@ impl<'a> Walk<'a> {
                 }
             };
             let Some(sig) = self.sig else { continue };
-            if let Some((name, mode, _)) = sig.params.get(p.local) {
+            if lasting && (sig.params.get(p.local).is_some() || self.locals[p.local].origin.owns() && self.class(&self.locals[p.local].ty) != Class::View) {
+                let found = format!("`{}`", self.path_text(&p));
+                self.passes(&found, at, vec![]);
+            } else if let Some((name, mode, _)) = sig.params.get(p.local) {
                 if *mode == Mode::Move {
                     self.outlives(&p, at);
                 } else if !sig.from.iter().any(|r| r.param == *name && covers(&r.fields, &p)) {

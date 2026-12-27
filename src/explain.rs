@@ -177,7 +177,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0305", "reject/from_path_private", "explain/E0305",
         "What `from` names in a public function is a promise to its callers, so each field on the way to it is one that they can see.";
     "E0306", "reject/root_not_named", "explain/E0306",
-        "A returned reference points only into the parameters that `from` names, and where it names a path of fields, only into the place that this leads to.";
+        "A returned reference points only into the parameters that `from` names, and where it names a path of fields, only into the place that this leads to. Under `from const` it gives only what lasts as long as the program.";
     "E0307", "reject/access_leaves_block", "explain/E0307",
         "What an `access fn` lends ends with the block that opened it, because the rest of the function runs then. The same holds for what an `iter fn` with a `mut` parameter gives to a loop.";
     "E0308", "reject/access_let", "explain/E0308",

@@ -9,7 +9,8 @@ heaps, chains and flags. A program is a tree of statements `op id a b { … }`:
 
   S sleep a ms     W wait for signal a     N notify it          E fail
   T reserve in channel a, run the block, then put an item if b                O offer     R recv     D drain     X drop the sender
-  Y nursery, within a ms unless a is -1; b says that its failure goes on       F defer the block      L repeat the block a times
+  Y nursery, within a ms unless a is -1; the lowest bit of b says that its failure goes on, and the rest how many places it has,
+    0 if it grows                                                             F defer the block      L repeat the block a times
   P spawn the block in the a-th nursery from inside; b says which senders are copied (lower bits) and moved (upper bits)
 """
 import os, random, re, signal, subprocess, sys, tempfile, time
@@ -47,51 +48,57 @@ class Maker:
         r = self.r
         self.loops = 0
         seed = r.randrange(1, 2**63) if r.random() < 0.5 else 0
-        body = [self.nursery(5, 0)]
+        body = [self.nursery(5, ())]
         for _ in range(r.randrange(3)):
-            body.insert(r.randrange(len(body) + 1), r.choice([lambda: self.nursery(4, 0), lambda: self.simple(0)])())
+            body.insert(r.randrange(len(body) + 1), r.choice([lambda: self.nursery(4, ()), self.simple])())
         return seed, [r.choice([1, 1, 2, 3, 8]) for _ in range(CHANNELS)], body
 
-    def nursery(self, size, depth, deferred=False):
+    def nursery(self, size, around, deferred=False):
+        """`around` has what a task may be spawned into, the innermost last: "grows" for any task, "mine" for one of a fixed
+        size whose block this is, and "theirs" for one that only its block spawns into, and this is a task in it."""
         r = self.r
-        body = self.block(size, depth + 1, deferred)
+        places = r.choice([0, 0, 0, 1, 2, 3])
+        inside = (*around, "mine" if places else "grows")
+        body = self.block(size, inside, deferred)
         for _ in range(r.randrange(1, 4)):
-            body.insert(r.randrange(len(body) + 1) if r.random() < 0.4 else 0, self.spawn(depth + 1))
-        return self.node("Y", r.choice([-1, -1, -1, 0, 1, 3, 5, 8, 12, 5000]), 0 if deferred else r.randrange(2), body)
+            body.insert(r.randrange(len(body) + 1) if r.random() < 0.4 else 0, self.spawn(inside))
+        return self.node("Y", r.choice([-1, -1, -1, 0, 1, 3, 5, 8, 12, 5000]), (0 if deferred else r.randrange(2)) + 2 * places, body)
 
-    def spawn(self, depth):
+    def spawn(self, around):
         r = self.r
-        a = r.randrange(depth) if r.random() < 0.3 else 0
+        may = [a for a in range(len(around)) if around[-1 - a] != "theirs"]
+        if not may: return self.simple()
+        a = r.choice(may) if r.random() < 0.3 else may[0]
         senders = 0
         for i in range(CHANNELS):
             senders |= r.choice([0, 1, 1, 1 << CHANNELS]) << i
-        return self.node("P", a, senders, self.block(4, depth - a))
+        return self.node("P", a, senders, self.block(4, tuple("grows" if n == "grows" else "theirs" for n in around[:len(around) - a])))
 
-    def simple(self, depth):
+    def simple(self, around=()):
         r, c = self.r, self.r.randrange(CHANNELS)
         op = r.choices("SWNRTODX", [6, 1.5, 3, 5, 6, 3, 1.5, 0.7])[0]
         if op == "S": return self.node("S", r.choice([0, 1, 1, 2, 3, 4, 5, 5, 8]))
         if op in "WN": return self.node(op, r.randrange(SIGNALS))
-        if op == "T": return self.node("T", c, r.random() < 0.8, [self.node("S", r.choice([1, 2, 5])), *self.block(1, depth)] if r.random() < 0.4 else ())
+        if op == "T": return self.node("T", c, r.random() < 0.8, [self.node("S", r.choice([1, 2, 5])), *self.block(1, around)] if r.random() < 0.4 else ())
         return self.node(op, c)
 
-    def block(self, size, depth, deferred=False):
-        """`depth` is how many nurseries a task may be spawned in here, 0 inside a deferred statement."""
+    def block(self, size, around, deferred=False):
+        """`around` is as in `nursery`, and empty inside a deferred statement."""
         r, out = self.r, []
         for _ in range(r.randrange(size + 1)):
             kind = r.random()
             small = max(1, size - 2)
-            if kind < 0.62 or size < 2: out.append(self.simple(depth) if not deferred else self.quiet())
-            elif kind < 0.70 and depth and not deferred: out.append(self.spawn(depth))
-            elif kind < 0.78 and depth < 4: out.append(self.nursery(small, depth, deferred))
-            elif kind < 0.88 and sum(s[0] == "F" for s in out) < 5: out.append(self.node("F", body=self.block(2, 0, True)))
+            if kind < 0.62 or size < 2: out.append(self.simple(around) if not deferred else self.quiet())
+            elif kind < 0.70 and around and not deferred: out.append(self.spawn(around))
+            elif kind < 0.78 and len(around) < 4: out.append(self.nursery(small, around, deferred))
+            elif kind < 0.88 and sum(s[0] == "F" for s in out) < 5: out.append(self.node("F", body=self.block(2, (), True)))
             elif kind < 0.93 and self.loops < 2:
                 self.loops += 1
                 if r.random() < 0.5:
                     g = r.randrange(SIGNALS)
                     out.append(self.node("L", r.choice([20, 31, 32, 33, 64, 70]), body=r.choice([
                         [self.node("N", g), self.node("W", g)], [self.node("S")], [self.node("O", 0), self.node("R", 0)], [self.node("S" if deferred else "T")]])))
-                else: out.append(self.node("L", r.randrange(1, 4), body=self.block(small, depth, deferred)))
+                else: out.append(self.node("L", r.randrange(1, 4), body=self.block(small, around, deferred)))
             elif kind < 0.97 and not deferred: out.append(self.node("E"))
         return out
 
@@ -123,14 +130,14 @@ class Fails(Exception):
     pass
 
 
-NAMES = {"S": "`clock.sleep`", "W": "`wait`", "R": "`recv`", "T": "`reserve`", "D": "`drain`", "Y": "a nursery for its tasks"}
+NAMES = {"P": "`spawn` for a place in a nursery", "S": "`clock.sleep`", "W": "`wait`", "R": "`recv`", "T": "`reserve`", "D": "`drain`", "Y": "a nursery for its tasks"}
 
 
 class Scope:
-    """A nursery, a shield or the program. `ended` is why a nursery was cancelled itself, and `limit` how it stands with the time for its cleanup."""
+    """A nursery, a shield or the program. `free` is how many places it has left, if it has so many, `ended` is why a nursery was cancelled itself, and `limit` how it stands with the time for its cleanup."""
     def __init__(self, up, owner, at=0, shield=False):
         self.up, self.owner, self.at, self.shield = up, owner, at, shield
-        self.tasks, self.ended, self.deadline, self.limit, self.joining = [], None, None, None, None
+        self.tasks, self.ended, self.deadline, self.limit, self.joining, self.free = [], None, None, None, None, None
 
     def around(self):
         while self:
@@ -187,7 +194,7 @@ class Model:
                 except StopIteration:
                     if task is main: break
                     task.home.tasks.remove(task)
-                    self.maybe_over(task.home)
+                    self.give_back(task.home)
             for c in self.channels:
                 if not c.drained: self.out += [f"~{i}" for i in c.items]
             return " ".join(self.out + ["end"])
@@ -248,7 +255,8 @@ class Model:
             if self.cleaning(t, nursery): self.limit(t)
             else:
                 op, _, place = t.wait
-                if op == "Y": continue
+                # Every spawned task starts, so its `spawn` waits for a place under any cancel.
+                if op in "YP": continue
                 if op == "S": self.timers = [x for x in self.timers if x[3] is not t]
                 else: place.remove(t)
                 self.end_wait(t, "gone")
@@ -271,6 +279,13 @@ class Model:
 
     def overrun(self, nursery):
         raise Trap(f"t:{nursery.at}:1: trap: this nursery was cancelled, and its cleanup took more than five seconds")
+
+    def give_back(self, home):
+        """A task of it has ended. Its place passes on to the `spawn` that waits for one."""
+        owner = home.owner
+        if owner.wait and owner.wait[0] == "P" and owner.wait[2] is home: return self.end_wait(owner, "happened")
+        if home.free is not None: home.free += 1
+        self.maybe_over(home)
 
     def maybe_over(self, nursery):
         if nursery.tasks or not nursery.joining: return
@@ -454,8 +469,18 @@ class Model:
         elif op == "P":
             self.count += 1
             if self.count > MOST_TASKS: return
-            self.spawned += 1
             home = nurseries[-1 - a]
+            sized = home.free is not None
+            if sized:
+                if not home.free:
+                    # Not through `pause`, which lists what it waits for in a line: no cancel takes it out of this one.
+                    task.wait = (op, i, home)
+                    self.limit(task)
+                    yield
+                else:
+                    home.free -= 1
+                    yield from self.turn(task)
+            self.spawned += 1
             child = Task(home, self.spawned, i, [None] * CHANNELS)
             child.nurseries = nurseries[:len(nurseries) - a]
             for k, chan in enumerate(self.channels):
@@ -469,8 +494,10 @@ class Model:
             child.life = self.task(child, body)
             home.tasks.append(child)
             self.queue.append(child)
+            if sized and self.cancelled(task): raise Cut
         elif op == "Y":
             n = task.scope = Scope(task.scope, task, i)
+            n.free = (b >> 1) or None
             if a >= 0: self.timer(self.now + a * MS, "within", n)
             try: yield from self.block(task, body, nurseries + [n])
             except Fails:
@@ -486,7 +513,7 @@ class Model:
                 if gone: raise Cut
                 yield from self.turn(task)
             self.note(task, i, n.ended or "over")
-            if n.ended and b: raise Fails
+            if n.ended and b & 1: raise Fails
 
 
 # ---- comparing
@@ -524,9 +551,10 @@ def build(room, name, runtime=None):
     return out
 
 
-# What random programs hardly ever hit: a slot is held for eight seconds while a task drains its channel. No cancel cuts that
+# A slot that is given back unused goes to the task that waits for room. Then what random programs hardly ever hit: a slot is held for eight seconds while a task drains its channel. No cancel cuts that
 # short, and it counts as cleanup, so the nursery that ended after one second has it for five more.
-FIXED = [(1, [1, 1, 1], [("Y", 1, -1, 0, [
+FIXED = [(0, [1, 1, 1], [("Y", 1, -1, 0, [("P", 2, 0, 1, [("T", 3, 0, False, [("S", 4, 2, 0, [])])]), ("P", 5, 0, 1, [("T", 6, 0, True, [])])])]),
+         (1, [1, 1, 1], [("Y", 1, -1, 0, [
     ("P", 2, 0, 1, [("T", 3, 0, False, [("S", 4, 8000, 0, [])])]),
     ("S", 5, 10, 0, []),
     ("Y", 6, 1000, 0, [("P", 7, 0, 0, [("F", 8, 0, 0, [("S", 9, 10, 0, [])]), ("W", 10, 0, 0, [])]),
@@ -586,7 +614,11 @@ MISTAKES = [
     ("cleanup that was waiting already has no limit", "if (cleans) { wave_clean_up(t); continue; }", "if (cleans) continue;"),
     ("cleanup that begins after its time is up has no limit", "    else if (!n->timer.place) wave_timer_set(t->x, &n->timer, CLEANUP, wave_later(t->x, 0));\n", ""),
     ("exactly five seconds are too long", "WAVE_CLEANUP_TIME + 1", "WAVE_CLEANUP_TIME"),
-    ("a finished task's memory is not used again", "  t->next = n->free;\n  n->free = t;\n  WAVE_HIDE(t + 1, n->room);\n  if (!n->s.first", "  if (!n->s.first"),
+    ("a place that comes free is not kept", "  t->next = n->free, n->free = t;\n", ""),
+    ("a `spawn` that waits for a place is not woken", "    wave_over(w, HAPPENED);\n    return;", "    return;"),
+    ("a place that passed on is free as well", "    n->block = NULL, w->into = t;\n", "    n->block = NULL, w->into = t, t->next = n->free, n->free = t;\n"),
+    ("a task of a cancelled nursery keeps its place", "  wave_wait *w = n->block;\n", "  wave_wait *w = n->block;\n  if (n->s.cancelled && w && w->kind == IN_PLACE) return;\n"),
+    ("a cancel calls off the wait for a place", "  [IN_PLACE] = {\"`spawn` for a place in a nursery\", STAYS},", "  [IN_PLACE] = {\"`spawn` for a place in a nursery\", LEAVES_HEAP},"),
     ("a slot counts twice once it holds an item", "  c->reserved--;\n  if (w ||", "  if (w ||"),
     ("drain does not wait for reserved slots", "  bool waits = c->reserved;", "  bool waits = false;"),
     ("a sender that moves keeps its old holder", "{ WAVE_SHARED; if (s) s->holder = holder; }", "{ (void)s, (void)holder; }"),

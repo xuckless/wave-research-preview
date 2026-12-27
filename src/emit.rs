@@ -213,6 +213,8 @@ struct Gate {
     /// The body that these variables are in.
     owner: usize,
     err: Ty,
+    /// Whether it has so many places, and `spawn` waits for one.
+    fixed: bool,
     /// What each kind of task takes along.
     rooms: Vec<String>,
     ways: Ways,

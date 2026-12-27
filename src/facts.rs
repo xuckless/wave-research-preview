@@ -311,7 +311,7 @@ fn reached<'a>(w: &'a World, p: &'a Program, f: &'a Func) -> Vec<Step<'a>> {
                         }
                     }
                 }
-                ExKind::Box(_) | ExKind::Dyn(_) | ExKind::Spawn { .. } => alloc(),
+                ExKind::Box(_) | ExKind::Dyn(_) | ExKind::Spawn { wait: Wait::No, .. } => alloc(),
                 ExKind::Copy(e) if !w.copies_at_once(&e.ty) => alloc(),
                 ExKind::Array(parts) if x.ty.is("vec") && !parts.is_empty() => alloc(),
                 ExKind::FnName(name) => found.extend(function(p, apart(name).0, apart(name).1).map(|f| (f, HashMap::new()))),
