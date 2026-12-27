@@ -249,7 +249,7 @@ SHARES = [("shares", [], [("waits", [HUP]), *[("hung_up", [HUP])] * AGAIN, ("hun
 # Programs of tests/tasks that have the network of a test, or none.
 IN_MEMORY = ["loopback", "halves", "limits", "isolates_ask"]
 # Programs whose tests have children that are made up, and what stands in front of what the seeds may change.
-TESTED = {"processes": None, "cut": "the sides are "}
+TESTED = {"processes": None, "cut": "the sides are ", "serve_asking": None}
 
 
 def in_proc(there):
@@ -489,6 +489,71 @@ def asked(command, rows=ASKED):
         assert (p.returncode, got) == (code, said), f"{how}, {[(l, [s.name for s in all]) for l, all in steps]}: code {p.returncode}, {got}, {err[:1500]}"
 
 
+def asking(command):
+    """`http.serve_asking`: what stays outside is one for all cores, and a mistake in an answer costs its client a 500."""
+    def sent(port, path, body=""):
+        s = socket.create_connection(("127.0.0.1", port), timeout=PATIENCE)
+        s.sendall(f"POST {path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: {len(body)}\r\n\r\n{body}".encode())
+        return s
+
+    def heard(s):
+        with s:
+            got = b""
+            while part := s.recv(1 << 16):
+                got += part
+        head, _, body = got.decode(errors="replace").partition("\r\n\r\n")
+        return f"{head.split(' ')[1]} {body}" if head else ""
+
+    ask = lambda port, path, body="": heard(sent(port, path, body))
+    broke = "500 500 Internal Server Error\n"
+    for cores in (1, 4):
+        server = Server(command, [cores])
+        try:
+            port = int(server.line())
+            clients, problems = [], []
+            def twice():
+                try:
+                    said = ask(port, "/twice").split()
+                    assert said[:2] == ["200", "a"] and int(said[2]) < int(said[3]), said
+                except Exception as e:
+                    problems.append(f"{type(e).__name__}: {e}")
+            clients = [threading.Thread(target=twice) for _ in range(40)]
+            for t in clients:
+                t.start()
+            for t in clients:
+                t.join()
+            assert not problems, f"{cores} cores: {problems[:3]}"
+            got = [ask(port, p, b) for p, b in [("/add", ""), ("/trap", ""), ("/add", ""), ("/large", ""), ("/asks_large", ""), ("/echo", "hi"), ("/sleep", "")]]
+            assert got == ["200 a 81", broke, "200 a 182", broke, broke, "200 a hi", "200 a slept"], f"{cores} cores: {got}"
+            # One that leaves in the middle of a question costs nobody else anything.
+            sent(port, "/sleep").close()
+            assert ask(port, "/add") == "200 a 183", f"{cores} cores: after one that left"
+            # A question without an end, and the server is asked to end.
+            hung = sent(port, "/hang")
+            server.until("hangs")
+            server.p.send_signal(signal.SIGTERM)
+            assert server.until("ended") == ["left the question"], f"{cores} cores"
+            assert heard(hung) == "", f"{cores} cores: a reply to a question without an end"
+            server.p.wait(PATIENCE)
+            why = server.why()
+            # Those of `/trap`, `/large` and `/asks_large`, each told once.
+            assert server.p.returncode == 0 and why.count(": trap: ") == 3, why
+            without_report(why)
+            server.stop()
+            # A mistake in what stays outside is one of the server, also while a mutex is held.
+            server = Server(command, [cores])
+            port = int(server.line())
+            hung = sent(port, "/hang")
+            server.until("hangs")
+            assert ask(port, "/boom") == "", f"{cores} cores: a reply from a server that is gone"
+            why = server.why()
+            assert server.p.returncode == 101 and why.count(": trap: ") == 1, why
+            without_report(why)
+            hung.close()
+        finally:
+            server.stop()
+
+
 def tested(command, name):
     for seed in map(str, range(4 * SEEDS)):
         # Each test is a child of its own, and has threads.
@@ -521,7 +586,7 @@ def rows(run, built, only=None):
     """What went wrong, by row. `run` gives the command for a program."""
     wrong = {}
     every = [*((r[0], lambda r=r: meet(run("serve"), r)) for r in PEERS), *((n, lambda n=n: alone(run(n), n)) for n in ALONE if built or not ALONE[n]), *([("leased", lambda: leased(run("leased")))] if sys.platform == "linux" else [])]
-    for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY), *((n, lambda n=n: tested(run(n), n)) for n in TESTED)] if built else []), ("raise", lambda: leaves_nobody(run("raise"))), ("asked", lambda: asked(run("asked"))), ("shares", lambda: asked(run("shares"), SHARES))]:
+    for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY), *((n, lambda n=n: tested(run(n), n)) for n in TESTED)] if built else []), ("raise", lambda: leaves_nobody(run("raise"))), ("asked", lambda: asked(run("asked"))), ("shares", lambda: asked(run("shares"), SHARES)), ("asking", lambda: asking(run("asking")))]:
         if not only or name in only:
             try:
                 one()
@@ -533,11 +598,11 @@ def rows(run, built, only=None):
 # ---- building
 
 # What `compiled` builds as it ships, besides the server.
-NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "asked", "shares", "crowd", "leased", "ready", "away", "contained")
+NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "asked", "shares", "crowd", "leased", "ready", "away", "contained", "asking")
 
 
 def program(name):
-    return os.path.join(ROOT, "tests", "tasks" if name in IN_MEMORY else "run" if name == "processes" else "net", name + ".wave")
+    return os.path.join(ROOT, "tests", "tasks" if name in (*IN_MEMORY, "serve_asking") else "run" if name == "processes" else "net", name + ".wave")
 
 
 def clang(args, text=None, cwd=None):
@@ -594,6 +659,7 @@ MISTAKES = [
     ("the wait for a place outlives the work", "  if (w->call.w.timer.place) wave_timer_unset(t->x, &w->call.w.timer);\n", "", "address,undefined", ["away"]),
     ("what an operation makes for all tasks lies in an isolate", "  wave_side_is(other);\n  *other = now;\n", "  (void)now;\n", "address,undefined", ["contained"]),
     ("a deadline outlives the isolate that it is in", "    if (t->scope->kind == NURSERY) wave_timer_unset(t->x, &((nursery *)t->scope)->timer);\n", "", "address,undefined", ["contained"]),
+    ("the time of work goes on while it asks", "s->work.own.due = wave_due(wave_moment(), left);\n  int64_t due", "int64_t due", "address,undefined", ["asking"]),
     ("an answer is not counted", "  if (!t->stay || !text.cap) return text;\n", "  return text;\n", "address,undefined", ["contained"]),
     ("a helper ends the isolate around its work", "  if (s->here) return true;\n", "", "thread", ["contained"]),
     ("what a helper made is not the isolate's", "  if (!t->side) return w->run(w);\n", "  return w->run(w);\n", "address,undefined", ["contained"]),

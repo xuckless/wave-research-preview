@@ -1,0 +1,73 @@
+// `http.serve_asking` on real sockets: what changes is behind a mutex outside of the isolates. `tests/net.py` asks it, and reads
+// what it prints. The argument says on how many cores.
+import channel
+import clock
+import http
+import net
+import term
+import utf8
+
+type question = enum { plus(i64), text(string), large(i64), sleep, hang, boom }
+
+fn answer(m: http.message, name: string, ask: fn(question) -> string needs { suspend, alloc }) -> http.reply needs { suspend, alloc } {
+    let said = match http.path(m.head) {
+        "/add" => await ask(plus(1)),
+        "/twice" => "{await ask(plus(1))} {await ask(plus(1))}",
+        "/trap" => {
+            let total = await ask(plus(100))
+            assert len(total) == 0
+            total
+        },
+        "/large" => "{len(await ask(large(20_000_000)))}",
+        "/asks_large" => await ask(text(repeat("q", 3 << 20))),
+        "/echo" => await ask(text(utf8.repaired(m.body))),
+        "/sleep" => await ask(sleep),
+        "/boom" => await ask(boom),
+        _ => await ask(hang),
+    }
+    http.text(200, "{name} {said}")
+}
+
+pub fn main(args: vec[string]) needs { suspend, par, lock, io.net.listen, io.clock, io.proc, io.term, alloc } {
+    var l = await net.listen("127.0.0.1:0") catch e {
+        term.print("{e}")
+        return
+    }
+    term.print("{net.port(l)}")
+    var most = http.server_defaults()
+    most.cores = unwrap_or(parse_i64(args[1]), 1)
+    // `wave run` counts its own values, which are larger, and allows that much more. So the large answer is far above.
+    most.memory = 1 << 18
+    // Shorter than a question may take.
+    most.work = ms(100)
+    most.grace = sec(1)
+    let total = mutex.new(0)
+    let channel(never, nobody) = channel.new[i64](1)
+    await http.serve_asking(move l, most, "a", answer, fn(q: question) {
+        match q {
+            plus(n) => with mut t = lock(total) {
+                t += n
+                "{t}"
+            },
+            text(s) => copy s,
+            large(n) => repeat("x", n),
+            sleep => {
+                await clock.sleep(ms(300))
+                "slept"
+            },
+            hang => {
+                defer term.print("left the question")
+                term.print("hangs")
+                _ = await recv(nobody)
+                "came back"
+            },
+            // A mistake out here is one of the server.
+            boom => with mut t = lock(total) {
+                t += 1
+                assert t < 0
+                "{t}"
+            },
+        }
+    }) catch e { term.print("{e}") }
+    term.print("ended")
+}
