@@ -851,8 +851,9 @@ fn what_nobody_sees_is_refused_by_number() {
     std::fs::create_dir_all(&dir).unwrap();
     let ends = RANGES.iter().flat_map(|r| [(r.0, true), (r.1, true)]).chain(FINE.iter().map(|c| (*c, false)));
     let places = [("comment", "// a@b\nfn main() needs {} { }\n"), ("text", "fn main() needs {} { _ = \"a@b\" }\n"), ("raw", "fn main() needs {} { _ = r#\"a@b\"# }\n"), ("name", "fn a@b() needs {} { }\n")];
-    let all: Vec<_> = ends.flat_map(|(c, bad)| places.map(|(place, text)| (c, bad || place == "name", place, text))).collect();
-    all_of(&all, |(c, bad, place, text)| {
+    // A range of one sign ends where it begins, and two rows must not write one file.
+    let all: std::collections::BTreeSet<_> = ends.flat_map(|(c, bad)| places.map(|(place, text)| (c, bad || place == "name", place, text))).collect();
+    all_of(&all.into_iter().collect::<Vec<_>>(), |(c, bad, place, text)| {
         let (path, sign) = (dir.join(format!("{place}_{c:x}.wave")), char::from_u32(*c).unwrap());
         std::fs::write(&path, text.replace('@', &sign.to_string())).unwrap();
         let (python, _) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).arg(&path));
