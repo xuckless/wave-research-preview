@@ -1,0 +1,12 @@
+// E0312 `match mut` lends the part, also where it is a number
+type what = enum { nothing, number(i64) }
+
+fn f(w: mut what) {
+    match mut w {
+        number(n) => {
+            w = nothing
+            n += 1
+        },
+        nothing => { },
+    }
+}

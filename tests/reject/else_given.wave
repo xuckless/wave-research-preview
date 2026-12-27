@@ -1,0 +1,5 @@
+// E0212 the text is only lent from the variable, as by `match`
+fn f(want: option[string]) needs { alloc } {
+    let name: string = want else { return }
+    _ = len(name)
+}

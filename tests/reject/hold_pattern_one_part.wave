@@ -1,0 +1,12 @@
+// E0312 one name of the arm refers, so the whole value is held, though the other is a copy
+type what = enum { nothing, pair(i64, string) }
+
+fn f(w: mut what) needs { alloc } {
+    match w {
+        pair(n, s) => {
+            w = nothing
+            _ = len(s) + n
+        },
+        nothing => { },
+    }
+}

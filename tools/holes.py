@@ -13,11 +13,14 @@ it likes and ends the linear values in sight, or forgets to.
 Some loops run their items on every core. When one of them fails the function ends, and whatever is linear and open around
 it must be used up then too.
 
-Every fourth program has nurseries. `tasks.py` plays through those that pass every check, and they run with some seeds. So
-does one more in four, whose tasks say what they do: `turns.py` knows what each seed must print.
+Every fifth program has nurseries. `tasks.py` plays through those that pass every check, and they run with some seeds. So
+does one more in five, whose tasks say what they do: `turns.py` knows what each seed must print.
 
-The last one in four hands functions on in every way there is and says whenever something is done. `signs.py` compares that
+One in five hands functions on in every way there is and says whenever something is done. `signs.py` compares that
 with the signatures. Such a program that lies nowhere must also be accepted.
+
+The last one in five changes what was matched inside the arm. `patterns.py` knows what each name must then say and which
+of the changes a checker has to refuse. Those that pass run, and one in four of them also compiled with the sanitizers.
 
 One program in three of each kind is read again with its declarations in another order, imports included. That may change
 where things are, and which test, example or constant comes first. The errors are the same, and so is all that `main` says.
@@ -26,12 +29,14 @@ import os, random, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import paths, signs, tasks, turns, verdict
+import cache, paths, patterns, signs, tasks, turns, verdict
 
 WAVE = Path(__file__).resolve().parent.parent / "target" / "debug" / "wave"
 JOBS = int(os.environ.get("JOBS", 4))
 # Seconds between two lines that say how far it is, so a run that is stopped has said how much it tried.
 EVERY = 300
+# Plain programs, and those of `turns.py`, `signs.py`, `tasks.py` and `patterns.py`, by the seed.
+KINDS = 5
 # How often a program with tasks is played through.
 RUNS = 200
 # With what seeds a program with tasks runs.
@@ -689,6 +694,8 @@ def broken(model, path):
     """What is wrong with a run of a program with tasks, if anything is."""
     if isinstance(model, tasks.Program) and (wrong := model.broken(RUNS)):
         return wrong
+    if isinstance(model, patterns.Program):
+        return unequal(path, int(path.stem) // KINDS % 4 == 0)
     for seed in SEEDS:
         try:
             ran = subprocess.run([WAVE, "run", "--seed", str(seed), path], capture_output=True, text=True, timeout=60)
@@ -705,6 +712,18 @@ def broken(model, path):
         if isinstance(model, turns.Program) and (said, trap) != (must := turns.Run(model.body, seed).all()):
             at = next((i for i, (a, b) in enumerate(zip(said, must[0])) if a != b), min(len(said), len(must[0])))
             return f"seed {seed}: line {at + 1} is {said[at:at + 1]} and must be {must[0][at:at + 1]}, and it ends with {trap!r} and must with {must[1]!r}"
+
+
+def unequal(path, compiled):
+    """Whether what the names say, interpreted or compiled with the sanitizers, is not what the generator knows. The C
+    compiler takes its time, so only some are `compiled`."""
+    built = path.with_suffix("")
+    for command in ([WAVE, "run", path], *[[WAVE, "build", "--sanitize", path, "-o", built], [built]] * compiled):
+        ran = subprocess.run(command, capture_output=True, text=True, timeout=120, errors="replace")
+        if ran.returncode:
+            built.unlink(missing_ok=True)
+            return f"{command[1] if len(command) > 1 else 'compiled'}: {ran.stdout}{ran.stderr}"
+    built.unlink(missing_ok=True)
 
 
 ITEM = re.compile(r"(import|pub|type|const|interface|impl|access|iter|fn|extern|test)\b")
@@ -755,7 +774,7 @@ def ordered(source, path, seed, errors, model):
 
 
 def attempt(seed, folder):
-    model = {1: turns.Program, 2: signs.Program, 3: tasks.Program}.get(seed % 4, lambda _: None)(seed)
+    model = {1: turns.Program, 2: signs.Program, 3: tasks.Program, 4: patterns.Program}.get(seed % KINDS, lambda _: None)(seed)
     source = model.text if model else Writer(seed).program()
     path = Path(folder) / f"{seed}.wave"
     path.write_text(source)
@@ -768,7 +787,10 @@ def attempt(seed, folder):
         hole, text = True, wrong
     if errors and isinstance(model, signs.Program) and model.honest():
         hole = True
-    if not hole and seed // 4 % 3 == 0 and (wrong := ordered(source, path, seed, errors, model)):
+    # It is refused exactly when it pries.
+    if isinstance(model, patterns.Program) and (out.returncode != 0) != model.pries:
+        hole = True
+    if not hole and seed // KINDS % 3 == 0 and (wrong := ordered(source, path, seed, errors, model)):
         hole, text = True, wrong
     if not hole:
         path.unlink()
@@ -780,10 +802,10 @@ def main():
     folder = tempfile.mkdtemp(prefix="wave-holes-")
     end = time.time() + seconds
     tried = accepted = ran = played = 0
-    codes, holes, kinds = {}, [], [0] * 4
+    codes, holes, kinds = {}, [], [0] * KINDS
 
     def so_far():
-        return f"{tried} programs tried, {ran} accepted by the checks and run, {accepted} of them without a trap, and {played} with tasks or signatures accepted and played through; {len(holes)} holes"
+        return f"{tried} programs tried, {ran} accepted by the checks and run, {accepted} of them without a trap, and {played} with tasks, signatures or patterns accepted and played through; {len(holes)} holes"
 
     told = time.time()
     with ThreadPoolExecutor(JOBS) as pool:
@@ -791,7 +813,7 @@ def main():
             for s, hole, ok, passed, errors, text in pool.map(lambda s: attempt(s, folder), range(seed, seed + 200)):
                 tried += 1
                 accepted += ok
-                kinds[s % 4] += ok
+                kinds[s % KINDS] += ok
                 played += passed
                 # A trap that the program earned, such as an index past the end, comes after the checks.
                 ran += ok or errors == ["E0613"]

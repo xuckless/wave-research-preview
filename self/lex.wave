@@ -9,10 +9,16 @@ import utf8
 // What one step of the lexer read. Blanks and comments are no token.
 type step = copy struct { kind: option[token.kind], width: i64 }
 
+// Whether `i` cuts no character of `src` in two.
+fn between(src: str, i: i64) -> bool
+    requires 0 <= i and i <= len(src)
+{ i == len(src) or src[i] < 0x80 or src[i] >= 0xC0 }
+
 // Lexes `src[from.start..from.end]`, with places counted from `from`. What is wrong but has a plain meaning goes to
 // `slips`, and lexing goes on.
 pub fn lex(src: str, from: span, slips: mut vec[diag]) -> vec[token] fails diag needs { alloc }
     requires span.is_place(from) and from.start <= from.end and from.end <= len(src)
+    requires between(src, from.start) and between(src, from.end)
     audit ensures in_order(result, from)
     audit ensures covers(src, from, result)
     changes slips

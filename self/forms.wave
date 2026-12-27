@@ -89,7 +89,8 @@ pub fn otherwise(p: program, c: mut context.cx, inner: tree.expr_id, body: tree.
             if op == u_try { value = some(infer.expr(p, mut c, inner, none)) }
         }
     }
-    let got = context.opt(value) else { return context.bad(mut c, "E0120", inner_at) }
+    // No call stands there, and `else` behind another value is not checked here yet.
+    let got = context.opt(value) else { return context.unbuilt(mut c, "else of a value", at) }
     if len(operators.failures_of(c, got)) > 0 { return handled(p, mut c, got, body, want, at) }
     let ty = context.ty_of(c, got)
     if ty != c.usual.never and not context.is_a(c, ty, "option") { return context.bad(mut c, "E0120", inner_at) }

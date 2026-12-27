@@ -1671,9 +1671,11 @@ impl Cx<'_> {
             }
             Origin::Ref { .. } => {
                 let name = self.locals[i].name.clone();
-                let d = self.say("E0212", e.at, format!("`{name}` is only lent here, so it cannot be given away"));
+                // No program has the name of what an `else` takes out, which stands for the value in front of it.
+                let (what, copy) = if name == "else" { ("what this option holds".to_string(), "`copy` it".to_string()) } else { (format!("`{name}`"), format!("`copy {name}`")) };
+                let d = self.say("E0212", e.at, format!("{what} is only lent here, so it cannot be given away"));
                 if !once {
-                    d.put(e.at, "copy ", format!("`copy {name}`"));
+                    d.put(e.at, "copy ", copy);
                 }
                 self.owning(i);
             }
@@ -1685,7 +1687,7 @@ impl Cx<'_> {
         let front = self.matched.get(&self.locals[i].at.start).copied();
         let d = self.diags.last_mut().unwrap();
         match front {
-            Some(at) => drop(d.put(at, "move ", "take what is matched apart with `match move …`")),
+            Some(at) => drop(d.put(at, "move ", if self.locals[i].name == "else" { "write `move` in front, and `else` takes what it holds" } else { "take what is matched apart with `match move …`" })),
             None if i < self.params => drop(d.hint("take the parameter by `move`")),
             None => {}
         }
@@ -3808,9 +3810,14 @@ impl Cx<'_> {
         }
     }
 
-    /// `f() else { … }`. A call that can fail is a `catch` whose error has no name. An `option` is a `match` of two arms.
+    /// `e else { … }`. A call that can fail is a `catch` whose error has no name. An `option` is a `match` of two arms.
     fn otherwise(&mut self, inner: &Expr, body: &ast::Block, want: Option<&Ty>, at: Span) -> Ex {
         let (wait, call) = awaited(inner);
+        // Of an `option` it is the `match`, so `move x else { … }` takes `x` as `match move x` does.
+        let (mode, inner) = match &inner.kind {
+            ExprKind::Unary(UnOp::Move, taken) => (Mode::Move, &**taken),
+            _ => (Mode::Read, inner),
+        };
         let value = match self.marked(call, want, Marks { handled: true, wait, front: at }) {
             Some(mut value) if matches!(&value.kind, ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. } if !fails.is_empty()) => {
                 if !matches!(self.w.class(&value.ty), Class::View) && value.lends(self.w).is_none() {
@@ -3824,12 +3831,17 @@ impl Cx<'_> {
                 return self.chosen(Ex { at, ty, kind: ExKind::CatchBlock(Box::new(value), error, body) });
             }
             Some(value) => value,
-            None if matches!(call.kind, ExprKind::Unary(UnOp::Try, _)) => self.expr(inner, None),
-            None => return self.bad("E0120", inner.at, "`else` stands behind one call, which can fail or gives an `option`".into()),
+            None => self.expr(inner, None),
         };
-        if value.ty != Ty::Never && !value.ty.is("option") {
-            return self.bad("E0120", inner.at, format!("`else` stands behind a call that can fail or gives an `option`, and this gives a `{}`", value.ty));
+        if value.ty != Ty::Never && !peel(&value.ty).is("option") {
+            return self.bad("E0120", inner.at, format!("`else` stands behind what gives an `option`, or a call that can fail, and this gives a `{}`", value.ty));
         }
+        let mode = if mode == Mode::Move && value.fresh(self.w) {
+            self.free_to_take(at, "", &value);
+            Mode::Read
+        } else {
+            mode
+        };
         // A word of the language, so no program has this name. It stands in the C, so it is one word.
         let held = Name { at: inner.at, text: "else".into() };
         let arm = |name: &str, parts, body| {
@@ -3840,7 +3852,7 @@ impl Cx<'_> {
             arm("some", vec![ast::Pattern { at: inner.at, kind: PatternKind::Name(held.text.clone()) }], Expr { at: inner.at, kind: ExprKind::Name(held.text) }),
             arm("none", vec![], Expr { at: body.at, kind: ExprKind::Block(body.clone()) }),
         ];
-        self.matched(Mode::Read, value, &arms, want, at)
+        self.matched(mode, value, &arms, want, at)
     }
 
     fn matching(&mut self, mode: Mode, written: &Expr, arms: &[ast::Arm], want: Option<&Ty>, at: Span) -> Ex {
@@ -3989,7 +4001,11 @@ impl Cx<'_> {
                     return Pat::Any;
                 }
                 let known = self.scopes.last().unwrap().iter().find(|s| s.0 == *n).map(|s| s.1).filter(|_| again);
-                Pat::Bind(known.unwrap_or_else(|| self.declare(&Name { at: p.at, text: n.clone() }, ty.clone(), origin)))
+                if let Some(first) = known.map(|i| self.locals[i].ty.clone()).filter(|first| first != ty && ![first, ty].contains(&&Ty::Never)) {
+                    self.say("E0110", p.at, format!("`{n}` is a `{first}` in the first alternative and a `{ty}` here")).hint("give each its own arm");
+                }
+                let local = known.unwrap_or_else(|| self.declare(&Name { at: p.at, text: n.clone() }, ty.clone(), origin));
+                if origin == (Origin::Ref { mutable: false }) && self.w.copied(ty) { Pat::Copied(local) } else { Pat::Bind(local) }
             }
             PatternKind::Variant(path, parts) => {
                 let hit = match path.parts.as_slice() {
@@ -4057,9 +4073,9 @@ impl Cx<'_> {
             let open = self.w.caseless(ty).map(|t| (Pat::Variant(String::new(), 0, vec![]), t.to_string(), vec![]));
             all.iter().map(|(o, i, n, tys)| (Pat::Variant(o.clone(), *i, vec![]), named(o, n), tys.clone())).chain(open).collect()
         };
-        let head = only.map(|o| o[0]).filter(|p| !matches!(p, Pat::Any | Pat::Bind(_)));
+        let head = only.map(|o| o[0]).filter(|p| !matches!(p, Pat::Any | Pat::Bind(_) | Pat::Copied(_)));
         // Cases that no row tells apart are one case. Going into them would never end for a type that holds itself.
-        let ctors = if head.is_none() && rows.iter().all(|r| matches!(r[0], Pat::Any | Pat::Bind(_))) { vec![] } else { ctors };
+        let ctors = if head.is_none() && rows.iter().all(|r| matches!(r[0], Pat::Any | Pat::Bind(_) | Pat::Copied(_))) { vec![] } else { ctors };
         // Numbers and text have no end of cases: a literal is one, and everything else is the other.
         let ctors = match head {
             Some(p) if ctors.is_empty() => vec![(p.clone(), String::new(), vec![])],
@@ -4067,7 +4083,7 @@ impl Cx<'_> {
             None => ctors,
         };
         if ctors.is_empty() {
-            let open = rows.iter().filter(|r| matches!(r[0], Pat::Any | Pat::Bind(_))).map(|r| r[1..].to_vec()).collect::<Vec<_>>();
+            let open = rows.iter().filter(|r| matches!(r[0], Pat::Any | Pat::Bind(_) | Pat::Copied(_))).map(|r| r[1..].to_vec()).collect::<Vec<_>>();
             let mut found = self.missing(&open, rest, only.map(|o| &o[1..]))?;
             found.insert(0, "_".into());
             return Some(found);
@@ -4076,7 +4092,7 @@ impl Cx<'_> {
         ctors.iter().find_map(|(ctor, name, parts)| {
             let inside = |row: &[&'_ Pat]| -> Option<Vec<Pat>> {
                 let mut out: Vec<Pat> = match row[0] {
-                    Pat::Any | Pat::Bind(_) => parts.iter().map(|_| any.clone()).collect(),
+                    Pat::Any | Pat::Bind(_) | Pat::Copied(_) => parts.iter().map(|_| any.clone()).collect(),
                     Pat::Variant(_, _, ps) if same_ctor(ctor, row[0]) => ps.clone(),
                     p if same_ctor(ctor, p) => vec![],
                     _ => return None,
@@ -4117,7 +4133,7 @@ fn same_ctor(a: &Pat, b: &Pat) -> bool {
 
 fn binds(p: &Pat) -> Vec<usize> {
     let mut out = match p {
-        Pat::Bind(i) => vec![*i],
+        Pat::Bind(i) | Pat::Copied(i) => vec![*i],
         Pat::Variant(_, _, ps) => ps.iter().flat_map(binds).collect(),
         Pat::Any | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => vec![],
     };

@@ -1,0 +1,9 @@
+// E0312 a `copy` type with an array in it is lent, not copied
+type row = copy struct { all_of: array[i64, 4] }
+
+fn f(w: mut option[row]) {
+    if w is some(r) {
+        w = none
+        _ = r.all_of[0]
+    }
+}

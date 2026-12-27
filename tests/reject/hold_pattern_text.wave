@@ -1,0 +1,9 @@
+// E0312 the name refers to the text, so the value is held for the arm
+type what = enum { number(i64), text(string) }
+
+fn f(w: mut what) needs { alloc } {
+    if w is text(s) {
+        w = number(1)
+        _ = len(s)
+    }
+}

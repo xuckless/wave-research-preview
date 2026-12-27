@@ -1,0 +1,137 @@
+// What is matched is held only in an arm with a name that refers to it. A name that gets a copy was copied before the
+// arm began, so it keeps what was there.
+
+import clock
+import term
+
+type what = enum { nothing, number(i64), text(string), pair(i64, string), both(i64, i64) }
+
+type node = copy struct { n: i64 }
+type key = id
+
+type ctx = struct {
+    at: what,
+    list: vec[what],
+    nodes: store[key, what],
+    in_box: box[what],
+    word: string,
+    code: i64,
+    lent: option[i64],
+}
+
+fn change(c: mut ctx) { c.code += 1 }
+
+fn renew(c: mut ctx)
+{
+    change(mut c)
+    c.at = number(c.code * 100)
+}
+
+fn nothing_bound(c: mut ctx) needs { io.term, alloc } {
+    c.at = number(1)
+    if c.at is number(_) { renew(mut c) }
+    match c.at {
+        number(_) => { renew(mut c) },
+        nothing | text(_) | pair(_, _) | both(_, _) => { },
+    }
+    term.print("{c.code}")
+    match c.word {
+        "a" => { c.word = "b" },
+        _ => { c.word = "a" },
+    }
+    match c.code {
+        2 | 3 => { c.code = 10 },
+        _ => { c.code = 20 },
+    }
+    term.print("{c.code}")
+}
+
+fn copies(c: mut ctx) needs { io.term, alloc } {
+    if c.at is number(n) {
+        renew(mut c)
+        term.print("{n}")
+    }
+    match c.at {
+        number(n) | both(n, _) => {
+            renew(mut c)
+            term.print("{n}")
+        },
+        pair(n, _) => {
+            c.at = nothing
+            term.print("{n}")
+        },
+        nothing | text(_) => { },
+    }
+    // One part is copied and the other is not asked for.
+    c.at = pair(5, "five")
+    if c.at is pair(n, _) {
+        c.at = text("gone")
+        term.print("{n}")
+    }
+    c.at = both(6, 7)
+    if c.at is both(a, b) {
+        c.at = nothing
+        term.print("{a * 10 + b}")
+    }
+}
+
+fn elements(c: mut ctx) needs { io.term, alloc } {
+    c.list = [number(7)]
+    if c.list[0] is number(n) {
+        c.list = [text("other"), number(9)]
+        term.print("{n}")
+    }
+    let first = add(mut c.nodes, number(8))
+    if c.nodes[first] is number(n) {
+        for _ in 0..40 { _ = add(mut c.nodes, text("more")) }
+        c.nodes[first] = nothing
+        term.print("{n}")
+    }
+    c.in_box = box number(11)
+    if c.in_box is number(n) {
+        c.in_box = box text("new")
+        term.print("{n}")
+    }
+    c.lent = some(12)
+    if c.lent is some(n) {
+        c.lent = none
+        term.print("{n}")
+    }
+}
+
+fn some_of(v: vec[i64]) -> option[i64] {
+    if len(v) == 0 { none } else { some(v[0]) }
+}
+
+fn results() needs { io.term, alloc } {
+    var v: vec[i64] = [13]
+    if some_of(v) is some(n) {
+        v = [14]
+        term.print("{n + v[0]}")
+    }
+    var opts: vec[option[node]] = [some(node(n: 15))]
+    if opts[0] is some(it) {
+        opts[0] = some(node(n: 16))
+        term.print("{it.n}")
+    }
+}
+
+// The same where the arm pauses, so that the name lives on in the frame.
+fn pausing(c: mut ctx) needs { io.term, io.clock, suspend, alloc } {
+    c.at = number(21)
+    if c.at is number(n) {
+        await clock.sleep(ms(1))
+        renew(mut c)
+        await clock.sleep(ms(1))
+        term.print("{n}")
+    }
+}
+
+fn main() needs { io.term, io.clock, alloc, suspend } {
+    var c = ctx(at: nothing, list: [], nodes: store.new(), in_box: box nothing, word: "a", code: 0, lent: none)
+    nothing_bound(mut c)
+    copies(mut c)
+    elements(mut c)
+    results()
+    await pausing(mut c)
+}

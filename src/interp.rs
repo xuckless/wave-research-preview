@@ -604,10 +604,6 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn copied(&self, ty: &Ty) -> bool {
-        self.w.class(ty) == Class::Copy && !self.w.holds_array(ty)
-    }
-
     fn keep(&mut self, v: Value) -> Place {
         match v {
             Value::Ref(p) => p,
@@ -1200,7 +1196,7 @@ impl<'a> Interp<'a> {
 
     fn matches(&self, pattern: &Pat, p: &Place) -> bool {
         match (pattern, self.look(p)) {
-            (Pat::Any | Pat::Bind(_), _) => true,
+            (Pat::Any | Pat::Bind(_) | Pat::Copied(_), _) => true,
             (Pat::Int(n), Look::Value(Value::Int(m, _))) => n == m,
             (Pat::Bool(b), Look::Value(Value::Bool(c))) => b == c,
             (Pat::Str(s), Look::Text(t)) => s == t,
@@ -1218,6 +1214,7 @@ impl<'a> Interp<'a> {
                 let v = if mode == Mode::Move { std::mem::replace(self.at_mut(p), Value::Unit) } else { Value::Ref(p.clone()) };
                 self.slots[self.base + i] = Some(v);
             }
+            Pat::Copied(i) => self.slots[self.base + i] = Some(self.own(Value::Ref(p.clone()))),
             Pat::Variant(_, _, parts) => parts.iter().enumerate().for_each(|(k, q)| self.bind(q, &p.then(Step::Part(k)), mode)),
             Pat::Any | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => {}
         }
@@ -1738,7 +1735,7 @@ impl<'a> Interp<'a> {
         let mut early: Vec<(Vec<Value>, Option<Value>)> = Vec::new();
         for (mode, a) in args {
             let mut keys = vec![];
-            let waits = *mode != Mode::Move && Self::is_place(a) && (*mode == Mode::Mut || self.glance(a).and_then(small).is_none() && !self.copied(&a.ty));
+            let waits = *mode != Mode::Move && Self::is_place(a) && (*mode == Mode::Mut || self.glance(a).and_then(small).is_none() && !self.w.copied(&a.ty));
             early.push(if waits {
                 self.keys(a, &mut keys)?;
                 (keys, None)
@@ -1756,7 +1753,7 @@ impl<'a> Interp<'a> {
             values.push(match v {
                 Some(v @ (Value::Closure(..) | Value::Fn(_) | Value::Ref(_) | Value::Int(..) | Value::Float(..) | Value::Bool(_))) => v,
                 Some(v) if *mode == Mode::Move => v,
-                Some(v) if self.copied(&a.ty) => v,
+                Some(v) if self.w.copied(&a.ty) => v,
                 Some(v) => Value::Ref(self.keep(v)),
                 None => {
                     let p = self.resolve(a, &mut keys.into_iter())?;
