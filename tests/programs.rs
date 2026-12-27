@@ -1225,6 +1225,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/json/suite", &["tests/json/JSONTestSuite/test_transform"], TRANSFORMED, 0),
     ("tests/run/drops", &[], "100010\n", 0),
     ("tests/run/memory", &[], "8191 8191 99999 1\n22602 526199 74034 22180 51015\n", 0),
+    ("tests/run/const_edges", &[], "127 -128 4611686018427387904 -1 2147483648 -4\n44 4294967295 18446744073709551613 -1 255\n10 2 2 2 1\n0.33333334 0.3333333432674408 0.30000000000000004 1.8446744073709552e19 255 -9223372036854775808 true 9998\n5 4 3642105 4.25\n", 0),
 ];
 
 /// What the reader of the library makes of the JSONTestSuite. Only what goes against its names is printed of the first
@@ -1471,8 +1472,9 @@ const UNBUILT: &[(&str, &[&str])] = &[
     ("isolate", &[]),
     ("channel", &["self/"]),
     ("for in move", &["self/"]),
-    ("else of a value", &["self/"]),
-    ("alternatives of two types", &["self/"]),
+    ("const number", &["self/"]),
+    ("const call", &["self/"]),
+    ("const library", &["self/"]),
 ];
 
 /// Where this compiler refuses something only when it looks at the program as a whole, which `self/` does not do yet: the
@@ -1482,8 +1484,8 @@ const WHOLE: &[(&str, &str)] = &[
     ("experiments/", "programs kept for the mistake that such a check finds"),
 ];
 
-/// What `self/` also says of a program as a whole: what is too large.
-const SAID_OF_SIZES: &[&str] = &["  error E0104 ", "  error E0126 "];
+/// What `self/` also says of a program as a whole: what is too large, and a constant that cannot be computed.
+const SAID_ALSO: &[&str] = &["  error E0104 ", "  error E0126 ", "  error E0615 "];
 
 /// The parts of a dump of typed trees for one file: how far it got, what each definition says, and what is said of the
 /// program as a whole.
@@ -1526,14 +1528,19 @@ fn same_bodies(root: &Path, program: &Path, files: &[&Path]) {
     let mut checked = 0;
     for (file, (a, b)) in files.iter().zip(ours.iter().zip(&theirs)) {
         let path = file.to_string_lossy().replace('\\', "/");
-        let ((a_head, a, mut a_whole), (b_head, b, b_whole)) = (definitions(a), definitions(b));
-        // Where all of a file is built, sizes are said alike. What else is said of a whole program has a row.
+        let ((a_head, a, mut a_whole), (b_head, mut b, mut b_whole)) = (definitions(a), definitions(b));
+        // Ownership is not checked there yet, and here a program that breaks its rules has no constant computed.
+        if a_whole.contains(&"  later flow") {
+            b.values_mut().for_each(|y| y.retain(|line| !line.starts_with("  value ")));
+            b_whole.retain(|line| !line.starts_with("  error E0615 "));
+        }
+        // Where all of a file is built, sizes and constants are said alike. What else is said of a whole program has a row.
         if b.values().all(|y| !y.first().is_some_and(|line| line.starts_with("  unbuilt "))) {
-            let sizes = a_whole.iter().copied().filter(|line| SAID_OF_SIZES.iter().any(|code| line.starts_with(code))).collect::<Vec<_>>();
-            if sizes != b_whole {
-                wrong.push(format!("{path}: of the whole program {sizes:?} here and {b_whole:?} there"));
+            let also = a_whole.iter().copied().filter(|line| SAID_ALSO.iter().any(|code| line.starts_with(code))).collect::<Vec<_>>();
+            if also != b_whole {
+                wrong.push(format!("{path}: of the whole program {also:?} here and {b_whole:?} there"));
             }
-            a_whole.retain(|line| !sizes.contains(line));
+            a_whole.retain(|line| !also.contains(line));
         }
         if !a_whole.is_empty() {
             match WHOLE.iter().position(|row| path.starts_with(row.0)) {
@@ -1552,9 +1559,23 @@ fn same_bodies(root: &Path, program: &Path, files: &[&Path]) {
             wrong.push(format!("{path}: not the same definitions"));
             continue;
         }
-        for ((head, x), y) in a.into_iter().zip(b.into_values()) {
+        // Constants are computed when nothing is wrong. Where something is not built, only this compiler may know of it.
+        let partial = b.values().any(|y| y.first().is_some_and(|line| line.starts_with("  unbuilt ")));
+        for ((head, mut x), mut y) in a.into_iter().zip(b.into_values()) {
             if !seen.insert(head.to_string()) {
                 continue;
+            }
+            // A value that is not computed there is counted by its reason, like a body that is not checked.
+            if let Some(why) = y.last().and_then(|line| line.strip_prefix("  value unbuilt ")) {
+                match UNBUILT.iter().position(|row| row.0 == why) {
+                    Some(row) => unbuilt[row] += 1,
+                    None => wrong.push(format!("{path}, {head}: no row says that `{why}` is not built")),
+                }
+                y.pop();
+                x.pop_if(|line| line.starts_with("  value "));
+            }
+            if partial && !x.iter().any(|line| line.starts_with("  value ")) {
+                y.pop_if(|line| line.starts_with("  value "));
             }
             match y.first().and_then(|line| line.strip_prefix("  unbuilt ")) {
                 Some(why) => match UNBUILT.iter().position(|row| row.0 == why) {

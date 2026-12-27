@@ -1,6 +1,7 @@
 // The check of bodies: every definition of every part, in the order they are written.
 import clauses
 import context
+import eval
 import doing
 import facts
 import fit
@@ -14,6 +15,7 @@ import bodies
 import collect
 import span
 import tree
+import value
 import world
 
 pub type shown_case = struct { pub trapping: bool, pub value: hir.ex_id }
@@ -58,6 +60,49 @@ pub type checked = struct {
     pub defs: vec[done],
     // What is said of the program as a whole.
     pub whole: vec[world.finding],
+    // The plain form of each constant, or why it is not computed here, by its name.
+    pub values: map[string, string],
+}
+
+// Every constant is computed, used or not. One that only uses a wrong one is not wrong itself.
+fn constants(p: program, k: kinds, defs: slice[done], values: mut map[string, string], whole: mut vec[world.finding]) needs { alloc } {
+    let cd = eval.index(defs)
+    var wrong: map[string, bool] = map.new()
+    for d in defs {
+        if d.outcome is done_tree(made) {
+            for one in made {
+                if one.kind is low_const(name) {
+                    match eval.compute(defs, cd, k, name) {
+                        o_value(found) => {
+                            let shown = value.plain(found)
+                            insert(mut values, copy name, move shown)
+                        },
+                        o_unbuilt(why) => insert(mut values, copy name, "unbuilt {why}"),
+                        o_trapped(stack) => {
+                            var told = false
+                            for x in stack { if contains(wrong, x) { told = true } }
+                            if told { continue }
+                            // The innermost of them is the one that cannot be computed.
+                            let inner = stack[len(stack) - 1]
+                            for other in defs {
+                                if other.outcome is done_tree(its) {
+                                    for x in its {
+                                        if x.kind is low_const(n) {
+                                            if n == inner {
+                                                push(mut whole, world.finding(part: other.part, code: "E0615", at: x.named_at))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            insert(mut wrong, copy inner, true)
+                        },
+                    }
+                }
+            }
+        }
+    }
+    in_order(mut whole)
 }
 
 fn bare(kind: move low_kind, body: move hir.body) -> lowered needs { alloc } {
@@ -72,7 +117,7 @@ pub fn check(p: program) -> checked needs { alloc } {
     var declared = true
     // What stands between Wave and C is told apart, and dropped.
     for f in w.found { if not starts_with(f.code, "E08") { declared = false } }
-    if not declared { return checked(declared: false, w: move w, defs: [], whole: []) }
+    if not declared { return checked(declared: false, w: move w, defs: [], whole: [], values: map.new()) }
     var c = context.new(move w)
     var defs: vec[done] = []
     for part in 0..len(p.parts) {
@@ -135,7 +180,11 @@ pub fn check(p: program) -> checked needs { alloc } {
         if len(found) == 0 { found = sizes.limits(p, mut c, code) }
         append_moved(mut whole, move found)
     }
-    checked(declared: true, w: copy_out(move c), defs: move defs, whole: move whole)
+    var values: map[string, string] = map.new()
+    var clean = len(whole) == 0
+    for d in defs { if d.outcome is done_refused(_) { clean = false } }
+    if clean { constants(p, c.w.kinds, defs, mut values, mut whole) }
+    checked(declared: true, w: copy_out(move c), defs: move defs, whole: move whole, values: move values)
 }
 
 // By place, and at one place by code.
@@ -182,6 +231,7 @@ fn constant(p: program, c: mut context.cx, name: tree.name, value: tree.expr_id,
         if computed_text(mut c, e, ty) is some(at) { context.say(mut c, "E0201", at) }
     }
     var one = bare(low_const(move whole), replace(mut c.body, hir.new()))
+    one.named_at = p.parts[c.part].tree.exprs[value].at
     one.fallback = some(e)
     push(mut made, move one)
 }

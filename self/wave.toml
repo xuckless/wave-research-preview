@@ -1,0 +1,8 @@
+# The evaluator of constants allows 10,000 calls of what it computes, as the Rust compiler does, and each takes a few
+# of its own.
+[package]
+name = "self"
+version = "0.1.0"
+toolchain = "0.3"
+calls = 400000
+needs = ["alloc", "suspend", "par", "io.fs.read", "io.term", "io.env", "io.clock"]

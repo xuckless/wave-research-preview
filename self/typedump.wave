@@ -57,6 +57,12 @@ pub fn typed(l: load.loaded) -> string needs { alloc } {
                 for one in made {
                     let lowered_text = tree_text(checked.w.kinds, one)
                     append(mut p.out, lowered_text)
+                    if one.kind is low_const(name) {
+                        with found = lookup(checked.values, name) {
+                            let said = "value {found}"
+                            line(mut p, 1, said)
+                        } else { }
+                    }
                 }
             },
         }
@@ -283,6 +289,7 @@ fn pattern(found: hir.pat) -> string needs { alloc } {
     match found {
         pt_any => "_",
         pt_bind(i) => "bind {i}",
+        pt_copied(i) => "copied {i}",
         pt_int(below, n) => {
             let sign = if below { "-" } else { "" }
             "{sign}{wide.decimal(n)}"

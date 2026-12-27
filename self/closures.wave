@@ -21,7 +21,7 @@ pub fn closure(p: program, c: mut context.cx, captures: slice[tree.capture], par
     if want is some(w) {
         if copy c.w.kinds.types[w] is y_fn(f) { wanted = some(copy f) }
     }
-    let f = context.opt(wanted) else { return context.bad(mut c, "E0116", at) }
+    let f = copy wanted else { return context.bad(mut c, "E0116", at) }
     var listed: vec[hir.captured] = []
     for x in captures {
         let name = program.text(p, c.part, x.name)
@@ -175,7 +175,7 @@ pub fn call_value(p: program, c: mut context.cx, i: i64, args: slice[tree.arg], 
     let ty = c.body.locals[i].ty
     var held: option[kinds.fn_ty] = none
     if copy c.w.kinds.types[ty] is y_fn(f) { held = some(copy f) }
-    let f = context.opt(held) else {
+    let f = copy held else {
         if ty == c.usual.never { return lookup.nothing(mut c, at) }
         return context.bad(mut c, "E0105", name_at)
     }
@@ -198,7 +198,7 @@ pub fn call_value(p: program, c: mut context.cx, i: i64, args: slice[tree.arg], 
     if f.pointer and marks.wait == w_inside { context.say(mut c, "E0703", at) }
     var made: option[hir.call] = none
     if copy c.body.exprs[call].kind is x_call(x) { made = some(copy x) }
-    let inner = context.opt(made) else { return call }
+    let inner = copy made else { return call }
     var callee = context.add(mut c, name_at, ty, x_local(i))
     push(mut c.named, callee)
     // The one call uses it up.

@@ -1,0 +1,3 @@
+// E0615 one more than the type holds is a trap, not the other end of it
+const top: i8 = 126 + 1
+const over: i8 = top + 1

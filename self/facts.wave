@@ -192,6 +192,26 @@ pub fn inside(w: world, t: kinds.ty_id) -> vec[string] needs { alloc } {
     seen
 }
 
+// Whether an array is in it, also through fields and variants. A slice of one must point at the original.
+pub fn holds_array(w: world, t: kinds.ty_id) -> bool needs { alloc } {
+    var todo: vec[kinds.ty_id] = [t]
+    var seen = vec.new[string]()
+    while len(todo) > 0 {
+        let next = pop(mut todo)
+        if w.kinds.types[next] is y_named(name, args) {
+            if name == "array" { return true }
+            if name == "handle" { continue }
+            append(mut todo, args)
+            if not kinds.holds(seen, name) {
+                var found = parts(w, name)
+                append_moved(mut todo, move found)
+                push(mut seen, copy name)
+            }
+        }
+    }
+    false
+}
+
 // Whether something in it can change through a read reference.
 pub fn holds_shared(w: world, t: kinds.ty_id) -> bool needs { alloc } {
     let every = inside(w, t)

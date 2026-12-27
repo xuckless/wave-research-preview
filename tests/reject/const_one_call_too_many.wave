@@ -1,0 +1,10 @@
+// E0615 the constant and 10,000 calls are one more than the stack holds
+fn down(n: i64) -> i64 {
+    if n > 0 {
+        let below = down(n - 1)
+        return below + 1
+    }
+    0
+}
+
+const deep: i64 = down(9999)

@@ -1,0 +1,4 @@
+// E0615 the index one past the last is outside
+const three: array[i64, 3] = [1, 2, 3]
+const last: i64 = three[2]
+const over: i64 = three[len(three)]

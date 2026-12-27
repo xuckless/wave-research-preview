@@ -153,7 +153,7 @@ fn changed_path(p: program, c: mut context.cx, sig: world.sig_id, path: tree.pat
         let of = context.peel(c, ty)
         var next: option[kinds.ty_id] = none
         for f in facts.fields(mut c.w, of) { if f.name == parts[step] { next = some(f.ty) } }
-        let into = context.opt(next) else {
+        let into = next else {
             context.say(mut c, "E0117", path.at)
             return
         }

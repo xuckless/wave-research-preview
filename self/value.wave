@@ -1,0 +1,78 @@
+// What a constant can be, and the one plain form of it that both compilers print. The C backend reads the same.
+import typedump
+
+pub type val = enum {
+    v_unit,
+    // Whether the type has a sign, and the 64 bits of the number in two's complement.
+    v_int(bool, u64),
+    // The bits of an `f64`, also where the type is `f32`.
+    v_float(u64),
+    v_bool(bool),
+    v_str(string),
+    // An array.
+    v_list(vec[val]),
+    v_struct(vec[val]),
+    // The number of the variant and what it carries.
+    v_variant(i64, vec[val]),
+    // From the first up to the second, and whether they have a sign.
+    v_range(bool, u64, u64),
+    v_fn(string),
+}
+
+pub fn plain(v: val) -> string needs { alloc } {
+    var out = ""
+    put(mut out, v)
+    out
+}
+
+fn put(out: mut string, v: val) needs { alloc } {
+    match v {
+        v_unit => append(mut out, "()"),
+        v_int(signed, bits) => {
+            let shown = if signed { "{trunc[i64](bits)}" } else { "{bits}" }
+            append(mut out, shown)
+        },
+        v_float(bits) => {
+            // Chips and compilers leave different bits for what is not a number.
+            let nan = (bits >> 52 & 0x7ff) == 0x7ff and (bits & 0x000f_ffff_ffff_ffff) != 0
+            let shown = if nan { "nan" } else { "f{bits}" }
+            append(mut out, shown)
+        },
+        v_bool(x) => append(mut out, "{x}"),
+        v_str(s) => {
+            let shown = typedump.escaped(s)
+            append(mut out, "\"{shown}\"")
+        },
+        v_list(every) => several(mut out, "[", every, "]"),
+        v_struct(every) => several(mut out, "(", every, ")"),
+        v_variant(i, every) => {
+            append(mut out, "#{i}")
+            several(mut out, "(", every, ")")
+        },
+        v_range(signed, a, b) => {
+            let low = if signed { "{trunc[i64](a)}" } else { "{a}" }
+            let high = if signed { "{trunc[i64](b)}" } else { "{b}" }
+            append(mut out, "{low}..{high}")
+        },
+        v_fn(name) => append(mut out, "fn {name}"),
+    }
+}
+
+fn several(out: mut string, open: str, every: slice[val], close: str) needs { alloc } {
+    append(mut out, open)
+    for i, v in every {
+        if i > 0 { append(mut out, ", ") }
+        put(mut out, v)
+    }
+    append(mut out, close)
+}
+
+// How many values `v` is made of, which is what it costs to copy.
+pub fn cells(v: val) -> i64 {
+    var n = 1
+    match v {
+        v_list(every) | v_struct(every) | v_variant(_, every) => { for x in every { n += cells(x) } },
+        v_unit | v_int(_, _) | v_float(_) | v_bool(_) | v_str(_) | v_range(_, _, _) | v_fn(_) => { },
+    }
+    n
+}

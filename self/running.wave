@@ -1,0 +1,281 @@
+// Statements, and calls of the functions of the program and of the library.
+import check
+import eval
+import hir
+import kinds
+import places
+import value
+import wide
+
+pub fn block(prog: slice[check.done], cd: eval.code, k: kinds, s: mut eval.run, b: hir.body, id: hir.block_id) -> value.val fails eval.stop needs { alloc } {
+    for one in b.blocks[id].stmts { try stmt(prog, cd, k, mut s, b, one.kind) }
+    if b.blocks[id].value is some(v) { return try eval.ex(prog, cd, k, mut s, b, v) }
+    value.val.v_unit
+}
+
+fn hold(s: mut eval.run, i: i64, v: move value.val) fails eval.stop needs { alloc } {
+    let n = value.cells(v)
+    s.cells += n - value.cells(s.frame[i])
+    if s.cells > eval.most_cells { fail eval.stop.s_trap }
+    try eval.spend(mut s, n)
+    s.frame[i] = move v
+}
+
+// One round of a loop. Whether the loop goes on.
+fn round(prog: slice[check.done], cd: eval.code, k: kinds, s: mut eval.run, b: hir.body, id: hir.block_id) -> bool fails eval.stop needs { alloc } {
+    let outer = s.nesting
+    _ = block(prog, cd, k, mut s, b, id) catch e {
+        match e {
+            s_break => {
+                s.nesting = outer
+                return false
+            },
+            s_continue => {
+                s.nesting = outer
+                return true
+            },
+            s_trap => fail eval.stop.s_trap,
+            s_unbuilt(why) => fail eval.stop.s_unbuilt(copy why),
+            s_return(v) => fail eval.stop.s_return(copy v),
+            s_fail(v) => fail eval.stop.s_fail(copy v),
+        }
+    }
+    true
+}
+
+fn stmt(prog: slice[check.done], cd: eval.code, k: kinds, s: mut eval.run, b: hir.body, kind: hir.st_kind) fails eval.stop needs { alloc } {
+    try eval.spend(mut s, 1)
+    match kind {
+        st_let(i, v) => {
+            let found = try eval.ex(prog, cd, k, mut s, b, v)
+            try hold(mut s, i, move found)
+        },
+        st_destructure(listed, v) => {
+            let found = try eval.ex(prog, cd, k, mut s, b, v)
+            for n, i in listed {
+                let one = try places.part(found, [n], 0)
+                try hold(mut s, i, move one)
+            }
+        },
+        st_assign(op, into, v) => {
+            var found = try eval.ex(prog, cd, k, mut s, b, v)
+            let at = try places.resolve(prog, cd, k, mut s, b, into) else { fail eval.unbuilt("const place") }
+            if at.local < 0 { fail eval.unbuilt("const place") }
+            if op is some(o) {
+                let old = try places.read(s, at)
+                let t = try eval.needed_type(k, b.exprs[into].ty)
+                found = try eval.operated(s, o, old, found, t)
+            }
+            try eval.spend(mut s, value.cells(found))
+            try places.put(mut s.frame[at.local], at.path, 0, move found)
+        },
+        st_do(e) | st_discard(e) => { _ = try eval.ex(prog, cd, k, mut s, b, e) },
+        st_assert(e) => { if not try eval.truth(prog, cd, k, mut s, b, e) { fail eval.stop.s_trap } },
+        st_while(cond, body) => {
+            while try eval.truth(prog, cd, k, mut s, b, cond) {
+                if not try round(prog, cd, k, mut s, b, body) { break }
+            }
+        },
+        st_for(binds, seq, body) => {
+            let over = try eval.ex(prog, cd, k, mut s, b, seq)
+            match over {
+                v_range(signed, from, to) => {
+                    var i = from
+                    while (if signed { trunc[i64](i) < trunc[i64](to) } else { i < to }) {
+                        s.frame[binds[0]] = value.val.v_int(signed, i)
+                        try eval.spend(mut s, 1)
+                        if not try round(prog, cd, k, mut s, b, body) { break }
+                        i = i +% 1
+                    }
+                },
+                v_list(every) => {
+                    for n, one in every {
+                        if len(binds) == 2 { s.frame[binds[0]] = value.val.v_int(true, u64(n)) }
+                        try hold(mut s, binds[len(binds) - 1], copy one)
+                        if not try round(prog, cd, k, mut s, b, body) { break }
+                    }
+                },
+                v_unit | v_int(_, _) | v_float(_) | v_bool(_) | v_str(_) | v_struct(_) | v_variant(_, _) | v_fn(_) => fail eval.unbuilt("const loop"),
+            }
+        },
+        st_defer(_, _) | st_par(_, _) | st_await_par(_, _, _, _) | st_failed(_) | st_yield(_) => fail eval.unbuilt("const form"),
+    }
+}
+
+// What the library does that is computed here, by module and name.
+pub type known = copy enum { l_filled, l_len, l_bytes, l_min, l_max }
+
+type known_row[s] = struct { module: s, name: s, does: known }
+
+const library: array[known_row[str], 8] = [
+    known_row(module: "array", name: "filled", does: l_filled), known_row(module: "array", name: "len", does: l_len),
+    known_row(module: "vec", name: "len", does: l_len), known_row(module: "slice", name: "len", does: l_len),
+    known_row(module: "str", name: "len", does: l_len), known_row(module: "str", name: "bytes", does: l_bytes),
+    known_row(module: "core", name: "min", does: l_min), known_row(module: "core", name: "max", does: l_max),
+]
+
+pub fn called(prog: slice[check.done], cd: eval.code, k: kinds, s: mut eval.run, b: hir.body, id: hir.ex_id, c: hir.call) -> value.val fails eval.stop needs { alloc } {
+    match c.callee {
+        to_fn(module, name) => {
+            let key = "{module}|{name}"
+            var found: option[eval.at_def] = none
+            with at = lookup(cd.functions, key) { found = some(copy at) } else { }
+            if found is some(at) { return try entered(prog, cd, k, mut s, b, c.args, at) }
+            for row in library {
+                if row.module == module and row.name == name { return try provided(prog, cd, k, mut s, b, id, c.args, row.does) }
+            }
+            fail eval.unbuilt("const library")
+        },
+        to_value(f) => {
+            let held = try eval.ex(prog, cd, k, mut s, b, f)
+            if held is v_fn(key) {
+                var found: option[eval.at_def] = none
+                with at = lookup(cd.functions, key) { found = some(copy at) } else { }
+                if found is some(at) { return try entered(prog, cd, k, mut s, b, c.args, at) }
+            }
+            fail eval.unbuilt("const call")
+        },
+        to_method(_, _) => fail eval.unbuilt("const call"),
+    }
+}
+
+fn provided(prog: slice[check.done], cd: eval.code, k: kinds, s: mut eval.run, b: hir.body, id: hir.ex_id, args: slice[hir.arg], does: known) -> value.val fails eval.stop needs { alloc } {
+    var given = vec.with_room[value.val](len(args))
+    for a in args {
+        let v = try eval.ex(prog, cd, k, mut s, b, a.value)
+        push(mut given, move v)
+    }
+    match does {
+        l_filled => {
+            // The length is part of the type.
+            var n: option[u64] = none
+            if copy k.types[b.exprs[id].ty] is y_named(_, of) {
+                if len(of) == 2 {
+                    if k.types[of[1]] is y_int(written) { n = wide.narrow(written) }
+                }
+            }
+            let count = match n { some(x) => x, none => fail eval.unbuilt("const form") }
+            if count > u64(eval.most_cells) { fail eval.stop.s_trap }
+            let size = i64(count)
+            let each_one = value.cells(given[0])
+            try eval.spend(mut s, size * min(each_one, eval.most_steps))
+            var out = vec.with_room[value.val](size)
+            for _ in 0..size { push(mut out, copy given[0]) }
+            value.val.v_list(move out)
+        },
+        l_len => {
+            let n = try places.length(given[0], [], 0)
+            value.val.v_int(true, u64(n))
+        },
+        l_bytes => {
+            if given[0] is v_str(text) {
+                try eval.spend(mut s, len(text) + 1)
+                var out = vec.with_room[value.val](len(text))
+                for byte in bytes(text) { push(mut out, value.val.v_int(false, u64(byte))) }
+                return value.val.v_list(move out)
+            }
+            fail eval.unbuilt("const form")
+        },
+        l_min => {
+            let second = try eval.order(given[1], given[0]) < 0
+            copy given[if second { 1 } else { 0 }]
+        },
+        l_max => {
+            let second = try eval.order(given[1], given[0]) > 0
+            copy given[if second { 1 } else { 0 }]
+        },
+    }
+}
+
+// A call of a function of the program. What is lent to be changed is moved in, and back when it returns.
+fn entered(prog: slice[check.done], cd: eval.code, k: kinds, s: mut eval.run, b: hir.body, args: slice[hir.arg], at: eval.at_def) -> value.val fails eval.stop needs { alloc } {
+    // The constants that are being computed count with the calls.
+    if s.calls + len(s.computing) >= eval.most_calls { fail eval.stop.s_trap }
+    var given = vec.with_room[value.val](len(args))
+    var back: vec[option[eval.place]] = []
+    for a in args {
+        if a.mode == m_mut {
+            let into = try places.resolve(prog, cd, k, mut s, b, a.value) else { fail eval.unbuilt("const place") }
+            if into.local < 0 { fail eval.unbuilt("const place") }
+            let v = try places.read(s, into)
+            try eval.spend(mut s, value.cells(v))
+            push(mut given, move v)
+            push(mut back, some(move into))
+        } else {
+            let v = try eval.ex(prog, cd, k, mut s, b, a.value)
+            push(mut given, move v)
+            push(mut back, none)
+        }
+    }
+    if prog[at.d].outcome is done_tree(made) {
+        var frame = eval.blank(len(made[at.k].body.locals))
+        for i in 0..len(given) { frame[i] = replace(mut given[i], value.val.v_unit) }
+        let outer = replace(mut s.frame, move frame)
+        let held = s.cells
+        let nested = s.nesting
+        s.calls += 1
+        var failed: option[eval.stop] = none
+        var out = value.val.v_unit
+        let ran = catch whole_call(prog, cd, k, mut s, made[at.k])
+        match ran {
+            ok(v) => { out = copy v },
+            err(e) => {
+                match e {
+                    s_return(v) => { out = copy v },
+                    s_trap => { failed = some(eval.stop.s_trap) },
+                    s_unbuilt(why) => { failed = some(eval.stop.s_unbuilt(copy why)) },
+                    s_fail(v) => { failed = some(eval.stop.s_fail(copy v)) },
+                    s_break | s_continue => { failed = some(eval.unbuilt("const form")) },
+                }
+            },
+        }
+        var inner = replace(mut s.frame, move outer)
+        s.calls -= 1
+        s.nesting = nested
+        s.cells = held
+        if failed is some(e) { fail copy e }
+        for i, into in back {
+            if into is some(there) {
+                let v = replace(mut inner[i], value.val.v_unit)
+                try places.put(mut s.frame[there.local], there.path, 0, move v)
+            }
+        }
+        return out
+    }
+    fail eval.unbuilt("const call")
+}
+
+// The contracts and the body, with the parameters in place.
+fn whole_call(prog: slice[check.done], cd: eval.code, k: kinds, s: mut eval.run, f: check.lowered) -> value.val fails eval.stop needs { alloc } {
+    try clauses(prog, cd, k, mut s, f.body, f.pre)
+    try clauses(prog, cd, k, mut s, f.body, f.audit_pre)
+    var out = value.val.v_unit
+    if f.block is some(body) {
+        out = block(prog, cd, k, mut s, f.body, body) catch e {
+            match e {
+                s_return(v) => copy v,
+                s_trap => fail eval.stop.s_trap,
+                s_unbuilt(why) => fail eval.stop.s_unbuilt(copy why),
+                s_fail(v) => fail eval.stop.s_fail(copy v),
+                s_break => fail eval.stop.s_break,
+                s_continue => fail eval.stop.s_continue,
+            }
+        }
+    }
+    if len(f.post) > 0 or len(f.audit_post) > 0 {
+        s.frame[f.result] = copy out
+        try clauses(prog, cd, k, mut s, f.body, f.post)
+        try clauses(prog, cd, k, mut s, f.body, f.audit_post)
+    }
+    out
+}
+
+fn clauses(prog: slice[check.done], cd: eval.code, k: kinds, s: mut eval.run, b: hir.body, listed: slice[hir.ex_id]) fails eval.stop needs { alloc } {
+    for e in listed {
+        let outer = s.in_clause
+        s.in_clause = true
+        let holds = try eval.truth(prog, cd, k, mut s, b, e)
+        s.in_clause = outer
+        if not holds { fail eval.stop.s_trap }
+    }
+}

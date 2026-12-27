@@ -1078,6 +1078,10 @@ impl<'a> Interp<'a> {
         if self.calls.contains(&name.as_str()) {
             return self.trap(e.at, format!("`{name}` is defined by itself"));
         }
+        // It is computed as `check` computes it, whoever reads it first: the value lies in the program, so the calls and
+        // frames of the reader do not count. A constant that another one needs does count those of the other.
+        let inside = self.calls.first().is_some_and(|c| self.p.consts.iter().any(|k| k.0 == *c));
+        let reader = (!inside).then(|| (std::mem::take(&mut self.calls), std::mem::take(&mut self.frames)));
         self.calls.push(name);
         let outer = (self.base, self.slots.len(), std::mem::replace(&mut self.contracts, Contracts::Checked));
         self.base = self.slots.len();
@@ -1087,6 +1091,9 @@ impl<'a> Interp<'a> {
         (self.base, self.contracts) = (outer.0, outer.2);
         self.slots.truncate(outer.1);
         self.calls.pop();
+        if let Some(reader) = reader {
+            (self.calls, self.frames) = reader;
+        }
         self.consts.insert(name, v.clone());
         Ok(v)
     }

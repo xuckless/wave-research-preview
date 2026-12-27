@@ -1,0 +1,391 @@
+// Computes a constant by walking the typed tree of its value and of the functions that it calls. One way in,
+// `compute`: a constant goes in, and a value, a refusal or what is not built here comes out. It never guesses: what it
+// does not know ends it as unbuilt. It ends always, by its limits on steps, calls and the values that it holds.
+import arithmetic
+import check
+import floats
+import hir
+import kinds
+import math
+import places
+import running
+import tree
+import value
+import wide
+
+// As the Rust compiler has them where it counts the same thing. A step is one expression, or one value that is made or
+// copied. FOUND.md says where the two count differently.
+pub const most_steps: i64 = 50000000
+pub const most_calls: i64 = 10000
+// Values held at once by the locals of all calls.
+pub const most_cells: i64 = 8000000
+// Expressions inside each other, across all calls. Each takes a few calls of this program, whose own stack `wave.toml`
+// sets. The Rust compiler has no such count, so past it a constant is not computed here.
+pub const most_nesting: i64 = 40000
+
+pub type at_def = copy struct { pub d: i64, pub k: i64 }
+
+// Where each function and constant of the program is among the checked definitions.
+pub type code = struct { pub functions: map[string, at_def], pub consts: map[string, at_def] }
+
+pub fn index(prog: slice[check.done]) -> code needs { alloc } {
+    var out = code(functions: map.new(), consts: map.new())
+    for d, done in prog {
+        if done.outcome is done_tree(made) {
+            for k, one in made {
+                match one.kind {
+                    low_fn(name) => insert(mut out.functions, copy name, at_def(d: d, k: k)),
+                    low_const(name) => insert(mut out.consts, copy name, at_def(d: d, k: k)),
+                    low_test | low_invariant => { },
+                }
+            }
+        }
+    }
+    out
+}
+
+pub type outcome = enum {
+    o_value(value.val),
+    // A trap or a limit, with the constants that were being computed, the one asked for first.
+    o_trapped(vec[string]),
+    // Why it is not computed here.
+    o_unbuilt(string),
+}
+
+pub type stop = enum {
+    s_trap,
+    s_unbuilt(string),
+    s_return(value.val),
+    s_break,
+    s_continue,
+    s_fail(value.val),
+}
+
+pub type run = struct {
+    // The locals of the function that runs.
+    pub frame: vec[value.val],
+    pub steps: i64,
+    pub calls: i64,
+    pub nesting: i64,
+    pub cells: i64,
+    pub computing: vec[string],
+    pub memo: map[string, value.val],
+    // Set in a contract, where the Rust compiler has 128 bits.
+    pub in_clause: bool,
+}
+
+pub fn compute(prog: slice[check.done], cd: code, k: kinds, name: str) -> outcome needs { alloc } {
+    var s = run(frame: [], steps: most_steps, calls: 0, nesting: 0, cells: 0, computing: [], memo: map.new(), in_clause: false)
+    let found = constant(prog, cd, k, mut s, name) catch e {
+        return match e {
+            s_trap | s_fail(_) => outcome.o_trapped(copy s.computing),
+            s_unbuilt(why) => outcome.o_unbuilt(copy why),
+            s_return(_) | s_break | s_continue => outcome.o_unbuilt("const form"),
+        }
+    }
+    outcome.o_value(move found)
+}
+
+pub fn spend(s: mut run, steps: i64) fails stop {
+    if steps >= s.steps { fail stop.s_trap }
+    s.steps -= steps
+}
+
+pub fn unbuilt(why: str) -> stop needs { alloc } { stop.s_unbuilt("{why}") }
+
+pub fn constant(prog: slice[check.done], cd: code, k: kinds, s: mut run, name: str) -> value.val fails stop needs { alloc } {
+    with known = lookup(s.memo, name) { return copy known } else { }
+    var found: option[at_def] = none
+    with at = lookup(cd.consts, name) { found = some(copy at) } else { }
+    let at = match found { some(x) => x, none => fail unbuilt("const call") }
+    for one in s.computing {
+        if one == name { fail stop.s_trap }
+    }
+    push(mut s.computing, "{name}")
+    var out = value.val.v_unit
+    if prog[at.d].outcome is done_tree(made) {
+        if made[at.k].fallback is some(e) {
+            let outer = replace(mut s.frame, blank(len(made[at.k].body.locals)))
+            out = try ex(prog, cd, k, mut s, made[at.k].body, e)
+            _ = replace(mut s.frame, move outer)
+        }
+    }
+    _ = pop(mut s.computing)
+    insert(mut s.memo, "{name}", copy out)
+    out
+}
+
+pub fn blank(n: i64) -> vec[value.val] needs { alloc } {
+    var out = vec.with_room[value.val](n)
+    for _ in 0..n { push(mut out, value.val.v_unit) }
+    out
+}
+
+fn single(k: kinds, t: kinds.ty_id) -> bool { kinds.is_named(k, t, "f32") }
+
+fn fraction(k: kinds, t: kinds.ty_id) -> bool { single(k, t) or kinds.is_named(k, t, "f64") }
+
+fn number_type(k: kinds, t: kinds.ty_id) -> option[arithmetic.int_kind] needs { alloc } {
+    if k.types[t] is y_named(n, _) { return arithmetic.int_named(n) }
+    none
+}
+
+pub fn needed_type(k: kinds, t: kinds.ty_id) -> arithmetic.int_kind fails stop needs { alloc } {
+    let found = number_type(k, t) else { fail unbuilt("const number") }
+    found
+}
+
+fn int_of(v: value.val) -> u64 fails stop needs { alloc } {
+    if v is v_int(_, bits) { return bits }
+    fail unbuilt("const form")
+}
+
+fn whole(bits: u64, t: arithmetic.int_kind) -> value.val { value.val.v_int(t.signed, bits) }
+
+pub fn truth(prog: slice[check.done], cd: code, k: kinds, s: mut run, b: hir.body, id: hir.ex_id) -> bool fails stop needs { alloc } {
+    let v = try ex(prog, cd, k, mut s, b, id)
+    if v is v_bool(x) { return x }
+    fail unbuilt("const form")
+}
+
+fn compared(op: tree.bin_op, order: i64) -> bool {
+    match op {
+        op_eq => order == 0,
+        op_ne => order != 0,
+        op_lt => order < 0,
+        op_le => order <= 0,
+        op_gt => order > 0,
+        op_ge => order >= 0,
+        op_or | op_and | op_range | op_add | op_sub | op_add_wrap | op_sub_wrap | op_bit_or | op_bit_xor | op_mul | op_div |
+            op_rem | op_mul_wrap | op_bit_and | op_shl | op_shr => false,
+    }
+}
+
+fn compares(op: tree.bin_op) -> bool {
+    match op {
+        op_eq | op_ne | op_lt | op_le | op_gt | op_ge => true,
+        op_or | op_and | op_range | op_add | op_sub | op_add_wrap | op_sub_wrap | op_bit_or | op_bit_xor | op_mul | op_div |
+            op_rem | op_mul_wrap | op_bit_and | op_shl | op_shr => false,
+    }
+}
+
+// Below zero, zero or above, for two whole numbers, truth values or texts.
+pub fn order(a: value.val, b: value.val) -> i64 fails stop needs { alloc } {
+    match a {
+        v_int(signed, x) => {
+            let y = try int_of(b)
+            if x == y { return 0 }
+            let less = if signed { trunc[i64](x) < trunc[i64](y) } else { x < y }
+            return if less { -1 } else { 1 }
+        },
+        v_bool(x) => {
+            if b is v_bool(y) { return if x == y { 0 } else if y { -1 } else { 1 } }
+        },
+        v_str(x) => {
+            if b is v_str(y) { return if x == y { 0 } else if x < y { -1 } else { 1 } }
+        },
+        v_unit | v_float(_) | v_list(_) | v_struct(_) | v_variant(_, _) | v_range(_, _, _) | v_fn(_) => { },
+    }
+    fail unbuilt("const compare")
+}
+
+pub fn operated(s: run, op: tree.bin_op, a: value.val, b: value.val, t: arithmetic.int_kind) -> value.val fails stop needs { alloc } {
+    let x = try int_of(a)
+    let y = try int_of(b)
+    if arithmetic.binary(op, x, y, t) is some(n) { return whole(n, t) }
+    // A sum in a contract that leaves its type is no trap for the Rust compiler.
+    if s.in_clause { fail unbuilt("const wide") }
+    fail stop.s_trap
+}
+
+fn binary(prog: slice[check.done], cd: code, k: kinds, s: mut run, b: hir.body, op: tree.bin_op, x: hir.ex_id, y: hir.ex_id) -> value.val fails stop needs { alloc } {
+    if op == op_and { return value.val.v_bool(try truth(prog, cd, k, mut s, b, x) and try truth(prog, cd, k, mut s, b, y)) }
+    if op == op_or { return value.val.v_bool(try truth(prog, cd, k, mut s, b, x) or try truth(prog, cd, k, mut s, b, y)) }
+    let left = try ex(prog, cd, k, mut s, b, x)
+    let right = try ex(prog, cd, k, mut s, b, y)
+    if left is v_float(first) {
+        if right is v_float(second) {
+            if compares(op) { return value.val.v_bool(floats.compared(op, first, second)) }
+            if floats.binary(op, first, second, single(k, b.exprs[x].ty)) is some(n) { return value.val.v_float(n) }
+        }
+        fail unbuilt("const number")
+    }
+    if compares(op) { return value.val.v_bool(compared(op, try order(left, right))) }
+    let t = try needed_type(k, b.exprs[x].ty)
+    try operated(s, op, left, right, t)
+}
+
+// A checked conversion between numbers.
+fn converted(k: kinds, v: value.val, to: kinds.ty_id) -> value.val fails stop needs { alloc } {
+    match v {
+        v_int(signed, bits) => {
+            let negative = signed and trunc[i64](bits) < 0
+            if fraction(k, to) {
+                let x = if signed { f64(trunc[i64](bits)) } else { f64(bits) }
+                return value.val.v_float(floats.rounded(x, single(k, to)))
+            }
+            let t = try needed_type(k, to)
+            let fit = if negative { t.signed and arithmetic.fits(bits, t) } else {
+                arithmetic.fits(bits, t) and not (t.signed and trunc[i64](bits) < 0)
+            }
+            if not fit { fail stop.s_trap }
+            return whole(bits, t)
+        },
+        v_float(bits) => {
+            if fraction(k, to) { return value.val.v_float(floats.rounded(math.from_bits(bits), single(k, to))) }
+            let t = try needed_type(k, to)
+            if floats.whole(bits, t) is some(n) { return whole(n, t) }
+            fail stop.s_trap
+        },
+        v_unit | v_bool(_) | v_str(_) | v_list(_) | v_struct(_) | v_variant(_, _) | v_range(_, _, _) | v_fn(_) => { },
+    }
+    fail unbuilt("const number")
+}
+
+// A local, or a constant where `local` is below zero, and the parts that lead on from there.
+pub type place = struct { pub local: i64, pub constant: string, pub path: vec[i64] }
+
+pub fn ex(prog: slice[check.done], cd: code, k: kinds, s: mut run, b: hir.body, id: hir.ex_id) -> value.val fails stop needs { alloc } {
+    if s.nesting >= most_nesting { fail unbuilt("const depth") }
+    s.nesting += 1
+    // What leaves by a failure is set back by who catches it.
+    let found = try evaluated(prog, cd, k, mut s, b, id)
+    s.nesting -= 1
+    found
+}
+
+fn evaluated(prog: slice[check.done], cd: code, k: kinds, s: mut run, b: hir.body, id: hir.ex_id) -> value.val fails stop needs { alloc } {
+    try spend(mut s, 1)
+    let ty = b.exprs[id].ty
+    match b.exprs[id].kind {
+        x_int(below, n) => {
+            let t = try needed_type(k, ty)
+            let small = wide.narrow(n) else { fail unbuilt("const number") }
+            whole(if below { 0 -% small } else { small }, t)
+        },
+        x_float(bits) => value.val.v_float(floats.rounded(math.from_bits(bits), single(k, ty))),
+        x_bool(x) => value.val.v_bool(x),
+        x_str(text) => value.val.v_str(copy text),
+        x_local(i) => {
+            let found = copy s.frame[i]
+            try spend(mut s, value.cells(found))
+            found
+        },
+        x_const(name) => {
+            let found = try constant(prog, cd, k, mut s, name)
+            try spend(mut s, value.cells(found))
+            found
+        },
+        x_fn_name(name) => value.val.v_fn(copy name),
+        x_field(of, i) => {
+            if try places.resolve(prog, cd, k, mut s, b, id) is some(at) { return try places.read(s, at) }
+            let base = try ex(prog, cd, k, mut s, b, of)
+            try places.part(base, [i], 0)
+        },
+        x_index(of, index) => {
+            if try places.resolve(prog, cd, k, mut s, b, id) is some(at) { return try places.read(s, at) }
+            let base = try ex(prog, cd, k, mut s, b, of)
+            let i = try places.indexed(prog, cd, k, mut s, b, index, try places.length(base, [], 0))
+            try places.part(base, [i], 0)
+        },
+        x_range(x, y) => {
+            let low = try ex(prog, cd, k, mut s, b, x)
+            let high = try ex(prog, cd, k, mut s, b, y)
+            if low is v_int(signed, from) { return value.val.v_range(signed, from, try int_of(high)) }
+            fail unbuilt("const form")
+        },
+        x_call(c) => try running.called(prog, cd, k, mut s, b, id, c),
+        x_struct(parts) => value.val.v_struct(try each(prog, cd, k, mut s, b, parts)),
+        x_variant(i, parts) => value.val.v_variant(i, try each(prog, cd, k, mut s, b, parts)),
+        x_array(parts) => value.val.v_list(try each(prog, cd, k, mut s, b, parts)),
+        x_neg(x) => {
+            let v = try ex(prog, cd, k, mut s, b, x)
+            if v is v_float(bits) { return value.val.v_float(bits ^ 0x8000_0000_0000_0000) }
+            let t = try needed_type(k, ty)
+            if arithmetic.negated(try int_of(v), t) is some(n) { return whole(n, t) }
+            if s.in_clause { fail unbuilt("const wide") }
+            fail stop.s_trap
+        },
+        x_not(x) => value.val.v_bool(not try truth(prog, cd, k, mut s, b, x)),
+        x_bit_not(x) => {
+            let v = try ex(prog, cd, k, mut s, b, x)
+            if v is v_bool(on) { return value.val.v_bool(not on) }
+            let t = try needed_type(k, ty)
+            whole(arithmetic.wrapped(~try int_of(v), t), t)
+        },
+        x_binary(op, x, y) => try binary(prog, cd, k, mut s, b, op, x, y),
+        x_convert(x) => {
+            let v = try ex(prog, cd, k, mut s, b, x)
+            try converted(k, v, ty)
+        },
+        x_truncate(x) => {
+            let v = try ex(prog, cd, k, mut s, b, x)
+            let t = try needed_type(k, ty)
+            whole(arithmetic.wrapped(try int_of(v), t), t)
+        },
+        // A box is where a value lives, not another value.
+        x_box(x) | x_copy(x) => try ex(prog, cd, k, mut s, b, x),
+        x_move(x) => {
+            if b.exprs[x].kind is x_local(i) { return replace(mut s.frame[i], value.val.v_unit) }
+            try ex(prog, cd, k, mut s, b, x)
+        },
+        x_block(body) => try running.block(prog, cd, k, mut s, b, body),
+        x_if(cond, then, other) => {
+            if try truth(prog, cd, k, mut s, b, cond) { return try running.block(prog, cd, k, mut s, b, then) }
+            if other is some(o) { return try ex(prog, cd, k, mut s, b, o) }
+            value.val.v_unit
+        },
+        x_match(mode, found, arms) => {
+            if mode == m_mut { fail unbuilt("const form") }
+            let v = try ex(prog, cd, k, mut s, b, found)
+            for arm in arms {
+                for pattern in arm.patterns {
+                    if places.matches(mut s, pattern, v) { return try ex(prog, cd, k, mut s, b, arm.body) }
+                }
+            }
+            fail unbuilt("const pattern")
+        },
+        x_quant(every, bind, range, body) => {
+            let over = try ex(prog, cd, k, mut s, b, range)
+            if over is v_range(signed, from, to) {
+                var i = from
+                while (if signed { trunc[i64](i) < trunc[i64](to) } else { i < to }) {
+                    s.frame[bind] = value.val.v_int(signed, i)
+                    // The first one that decides ends it.
+                    let one = try running.block(prog, cd, k, mut s, b, body)
+                    if one is v_bool(holds) {
+                        if holds != every { return value.val.v_bool(not every) }
+                    }
+                    i = i +% 1
+                }
+                return value.val.v_bool(every)
+            }
+            fail unbuilt("const form")
+        },
+        x_return(found) => {
+            var v = value.val.v_unit
+            if found is some(x) { v = try ex(prog, cd, k, mut s, b, x) }
+            fail stop.s_return(move v)
+        },
+        x_fail(x) => {
+            let v = try ex(prog, cd, k, mut s, b, x)
+            fail stop.s_fail(move v)
+        },
+        x_try(x) => try ex(prog, cd, k, mut s, b, x),
+        x_break => fail stop.s_break,
+        x_continue => fail stop.s_continue,
+        x_join(_) => fail unbuilt("const text"),
+        x_bad | x_some_ref(_) | x_no_ref | x_dyn(_) | x_old(_) | x_mut_ref(_) | x_catch_result(_) | x_end |
+            x_catch_block(_, _, _) | x_with(_, _, _, _) | x_lock(_) | x_nursery(_, _, _, _) | x_spawn(_, _, _, _) |
+            x_closure(_) => fail unbuilt("const form"),
+    }
+}
+
+fn each(prog: slice[check.done], cd: code, k: kinds, s: mut run, b: hir.body, parts: slice[hir.ex_id]) -> vec[value.val] fails stop needs { alloc } {
+    var out = vec.with_room[value.val](len(parts))
+    for x in parts {
+        let v = try ex(prog, cd, k, mut s, b, x)
+        push(mut out, move v)
+    }
+    out
+}
