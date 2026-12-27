@@ -100,6 +100,8 @@ python3 tools/holes.py 10            # so do `choices` and `mangle`, each for SE
 - Every rule has one program it accepts and one it rejects.
 - Never lock in a bug. If an expectation looks odd, fix the code.
 - Say plainly what is proved, what is tested and what is neither.
+- No test passes or fails by how fast something was. A time limit only guards against hanging, and is generous.
+- A generator of random programs stays while it finds bugs, and is run for a few seconds.
 
 ## Commits
 
