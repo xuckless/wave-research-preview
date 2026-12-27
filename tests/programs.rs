@@ -60,6 +60,15 @@ fn later_examples_are_refused_as_later() {
     report(wrong.map(|((_, text), p)| format!("{}: {text}", p.display())).collect());
 }
 
+#[test]
+fn explain_names_the_modules_that_it_explains() {
+    let explain = |word: &[&str]| output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("explain").args(word)).1;
+    let said = explain(&[]);
+    let listed = said.split_once("modules of the library: ").unwrap().1.trim_end().trim_end_matches('.');
+    assert!(listed.contains("http") && listed.contains("json"), "{said}");
+    all_of(&listed.split(", ").collect::<Vec<_>>(), |name| Some(explain(&[name])).filter(|text| text.starts_with("there is no")));
+}
+
 /// An error shows its line, and the line as each fix would leave it.
 #[test]
 fn errors_show_the_line_and_its_repair() {
