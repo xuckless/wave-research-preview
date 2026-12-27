@@ -2369,6 +2369,8 @@ fn hello(name: str) -> string fails template_err needs { alloc } {
 | In a `style` attribute | Only a number: `width: {{n}}%` |
 | Anywhere else | The template is refused: in an attribute without quotes, one that runs code such as `onclick`, or one that is not known, in the name of a tag or an attribute, in a remark, in a `style` element, in a text, a pattern or a remark of a script; and at the beginning of an address from where code is loaded, such as that of a script or a frame |
 
+- **htmx** is known, as `hx-…` and as `data-hx-…`. What `hx-get`, `hx-post`, `hx-put`, `hx-patch`, `hx-delete`, `hx-push-url` and `hx-replace-url` name is loaded into the page, so it is the address from where code is loaded; `hx-prompt` is text; and every other one takes no value, also `hx-confirm`, which htmx 4 runs if it begins with `js:`.
+- **Other libraries** that read `data-…` are not protected, such as Bootstrap, which shows `data-bs-content` as HTML once `html` is turned on, or Alpine or htmx told to read them under a `data-` prefix of your own.
 - **`{{unsafe body}}`** writes a text as it is, for HTML that was made or cleaned elsewhere. It stands only between tags. It is the one word to search for in a review: without it, no value makes a tag, an attribute, code or an address of another kind.
 - **`about:invalid`** stands in a page where a value was no address that a page may lead to, such as `javascript:…`. The page is whole, and the link leads nowhere. Whoever wants to notice it checks the address where it comes in, with `url.read`.
 - **In a script** `template` follows the code only as far as is needed to tell where an expression stands. Where a `/` could begin a pattern or divide, behind `${` in backticks, and behind a name with other signs than those of ASCII, it does not know, and refuses each place from there on. A value on its own is always understood: `const values = {{values}};`.
@@ -3110,6 +3112,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | Blocks of ten bits for `deflate` | The tables for the fixed codes were made anew for each: 1.9 s for 250 KB | They are kept, and it takes 2 ms |
 | JSON with a control sign beyond ASCII in a name, and a mistake behind it | The error had the sign as it was, for a terminal or a log | It is written as an escape |
 | A parameter whose type has a limit, named as `await g` and handed on to one that is named without `await`, as in `fn() { await takes(g) }` | All that `g` does beside pausing was forgotten, so a closure that wrote to the terminal went where only `suspend` is allowed | `E0503` |
+| A value in `data-hx-on:click`, `data-hx-vals`, `data-hx-get` or `data-sse-connect` of an HTML template, which htmx reads like the name without `data-` | The value was run as code, or chose from where htmx loads | The template is refused |
 
 ### What each version holds
 
