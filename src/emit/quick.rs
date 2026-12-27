@@ -237,7 +237,8 @@ impl<'a> Emit<'a> {
         let stop = match turn.numbers {
             _ if !q.flag && !counts && !self.writer.looks => stop_all.clone(),
             Numbers::All { .. } => format!("(uint64_t){stop_all} - (uint64_t){i} > {BLOCK} ? {i} + {BLOCK} : {stop_all}"),
-            Numbers::While { .. } => format!("((uint64_t){last} - (uint64_t){i}) / (uint64_t)by >= {BLOCK} ? {i} + {BLOCK} * by : {stop_all}"),
+            // So many steps need not fit in `int64_t`, though where they end does.
+            Numbers::While { .. } => format!("((uint64_t){last} - (uint64_t){i}) / (uint64_t)by >= {BLOCK} ? (int64_t)((uint64_t){i} + {BLOCK} * (uint64_t)by) : {stop_all}"),
         };
         let look = self.look("WAVE_LOOK", turn.at);
         if undo.is_some() {

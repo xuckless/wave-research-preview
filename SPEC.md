@@ -3210,6 +3210,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | A list of views, `[s[0..]]`, and `catch` of a call that gives a view | What it viewed could be changed or freed meanwhile, and the program used freed memory | They hold it, as the view does: `E0312` |
 | `defer x[0] = 2`, or the rest of an `access fn`, after an array `x` was the value of a block or given to `return` | Interpreted the value that left was the changed one, so a constant differed from what the program computed | The copy is made first, as compiled programs do |
 | A loop over `u64` numbers from below 2^63 to above it, with a number that grows by one in each turn | What the C told Clang of that number was false there, so the loop went on past its end, for ever or into a crash | It is told in numbers that hold every width |
+| A `while` over `i64` with a step so large that 1,024 of them are more than an `i64` holds, over 1,024 turns or more | Compiled, where a block of its turns ends overflowed: as shipped the loop never ended | It is counted as a place in the whole of `i64` |
 
 ### What each version holds
 
