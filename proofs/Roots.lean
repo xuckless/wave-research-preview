@@ -100,9 +100,8 @@ noncomputable def eval (body : Nat → Expr) : Nat → Nat → Heap → Env → 
 
 def lvl (m : Bool) : Nat := if m then 2 else 1
 
-open Classical in
 /-- What is left of each variable while the roots `R` are held. -/
-noncomputable def freeze (G : Ctx) (R : Args) : Ctx := fun x =>
+def freeze (G : Ctx) (R : Args) : Ctx := fun x =>
   if (x, true) ∈ R then 0 else if (x, false) ∈ R then min (G x) 1 else G x
 
 /-- When a value leaves the block that binds `n`, `n` is replaced by its own roots. -/
@@ -792,9 +791,166 @@ theorem no_write_beside_result (S : Nat → Sig) (R) :
     ¬ Ok S 2 (upd (freeze (upd (fun _ => 0) 0 2) [(0, false)]) 1 2) (.write 0) R := by
   intro h; cases h with | write h => simp [upd, freeze] at h
 
+/-! ## Deciding the rules
+
+`check` computes what `Ok` states, for `tools/roots.py`, which asks it about random programs. -/
+
+/-- Whether `G` allows each of `xs` in its mode. -/
+def may (G : Ctx) (xs : Args) : Bool := xs.all fun a => decide (lvl a.2 ≤ G a.1)
+
+def sepB (xs : Args) : Bool :=
+  (List.range xs.length).all fun i => (List.range xs.length).all fun j =>
+    match xs[i]?, xs[j]? with
+    | some a, some b => !(a.1 == b.1 && a.2) || i == j
+    | _, _ => true
+
+theorem may_iff {G xs} : may G xs = true ↔ ∀ a ∈ xs, lvl a.2 ≤ G a.1 := by simp [may]
+
+theorem sepB_iff {xs} : sepB xs = true ↔ Sep xs := by
+  simp only [sepB, List.all_eq_true, List.mem_range]
+  constructor
+  · intro h i j a b hi hj he hm
+    have x := h i (List.getElem?_eq_some_iff.1 hi).1 j (List.getElem?_eq_some_iff.1 hj).1
+    rw [hi, hj] at x
+    simpa [he, hm] using x
+  · intro h i _ j _
+    split
+    · rename_i a b hi hj
+      cases c : (a.1 == b.1 && a.2)
+      · rfl
+      · simp only [Bool.and_eq_true, beq_iff_eq] at c
+        simp [h i j a b hi hj c.1 c.2]
+    · rfl
+
+def check (S : Nat → Sig) : Nat → Ctx → Expr → Option Args
+  | _, G, .refs xs => if may G xs && sepB xs then some xs else none
+  | _, G, .read x => if 1 ≤ G x then some [] else none
+  | _, G, .write x => if 2 ≤ G x then some [] else none
+  | n, G, .seq a b => (check S n G a).bind fun _ => check S n G b
+  | n, G, .letE a b => (check S n G a).bind fun Ra => (check S (n+1) (upd (freeze G Ra) n 2) b).map (leave n Ra)
+  | n, G, .own b => (check S (n+1) (upd G n 2) b).bind fun Rb => if Rb.all (·.1 != n) then some Rb else none
+  | n, G, .parts x m b =>
+    if lvl m ≤ G x then
+      (check S (n+2) (upd (upd (freeze G [(x, m)]) n (lvl m)) (n+1) (lvl m)) b).map
+        fun Rb => leave n [(x, m)] (leave (n+1) [(x, m)] Rb)
+    else none
+  | n, G, .choice a b => (check S n G a).bind fun Ra => (check S n G b).map (Ra ++ ·)
+  | _, G, .call f xs =>
+    if may G xs && sepB xs && xs.map (·.2) == (S f).modes then some (callRoots (S f).frm xs) else none
+
+theorem check_of_ok {S n G e R} (h : Ok S n G e R) : check S n G e = some R := by
+  induction h with
+  | refs p s => simp [check, may_iff.2 p, sepB_iff.2 s]
+  | read h => simp [check, h]
+  | write h => simp [check, h]
+  | seq _ _ a b => simp [check, a, b]
+  | letE _ _ a b => simp [check, a, b]
+  | own _ h b =>
+    have c : (_ : Args).all (·.1 != _) = true := List.all_eq_true.2 fun a m => bne_iff_ne.2 (h a m)
+    simp only [check, b, Option.bind_some, c, ite_true]
+  | parts h _ b => simp [check, h, b]
+  | choice _ _ a b => simp [check, a, b]
+  | call p s m => simp [check, may_iff.2 p, sepB_iff.2 s, m]
+
+theorem ok_of_check {S} : ∀ {e n G R}, check S n G e = some R → Ok S n G e R := by
+  intro e
+  induction e with
+  | refs xs =>
+    intro n G R h
+    simp only [check] at h; split at h
+    · rename_i c; simp only [Bool.and_eq_true] at c; cases h; exact .refs (may_iff.1 c.1) (sepB_iff.1 c.2)
+    · cases h
+  | read x =>
+    intro n G R h
+    simp only [check] at h; split at h
+    · cases h; exact .read ‹_›
+    · cases h
+  | write x =>
+    intro n G R h
+    simp only [check] at h; split at h
+    · cases h; exact .write ‹_›
+    · cases h
+  | seq a b iha ihb =>
+    intro n G R h
+    simp only [check, Option.bind_eq_some_iff] at h
+    obtain ⟨_, x, y⟩ := h; exact .seq (iha x) (ihb y)
+  | letE a b iha ihb =>
+    intro n G R h
+    simp only [check, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    obtain ⟨_, x, _, y, rfl⟩ := h; exact .letE (iha x) (ihb y)
+  | own b ih =>
+    intro n G R h
+    simp only [check, Option.bind_eq_some_iff] at h
+    obtain ⟨Rb, x, y⟩ := h
+    split at y
+    · rename_i c; cases y
+      exact .own (ih x) fun a m => bne_iff_ne.1 (List.all_eq_true.1 c a m)
+    · cases y
+  | parts x m b ih =>
+    intro n G R h
+    simp only [check] at h; split at h
+    · simp only [Option.map_eq_some_iff] at h
+      obtain ⟨_, y, rfl⟩ := h; exact .parts ‹_› (ih y)
+    · cases h
+  | choice a b iha ihb =>
+    intro n G R h
+    simp only [check, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    obtain ⟨_, x, _, y, rfl⟩ := h; exact .choice (iha x) (ihb y)
+  | call f xs =>
+    intro n G R h
+    simp only [check] at h; split at h
+    · rename_i c; simp only [Bool.and_eq_true, beq_iff_eq] at c; cases h
+      exact .call (may_iff.1 c.1.1) (sepB_iff.1 c.1.2) c.2
+    · cases h
+
+/-- The procedure agrees with the rules. -/
+theorem check_iff {S n G e R} : check S n G e = some R ↔ Ok S n G e R := ⟨ok_of_check, check_of_ok⟩
+
+def fnOkB (S : Nat → Sig) (body : Nat → Expr) (f : Nat) : Bool :=
+  match check S (S f).modes.length (start (S f).modes) (body f) with
+  | some R => R.all fun a => (S f).frm.any fun b => b.1 == a.1 && (!a.2 || b.2)
+  | none => false
+
+theorem fnOkB_iff {S body f} : fnOkB S body f = true ↔ FnOk S body f := by
+  have sub : ∀ R : Args, (R.all fun a => (S f).frm.any fun b => b.1 == a.1 && (!a.2 || b.2)) = true ↔
+      ∀ a ∈ R, ∃ b ∈ (S f).frm, b.1 = a.1 ∧ (a.2 = true → b.2 = true) := by
+    intro R
+    simp only [List.all_eq_true, List.any_eq_true, Bool.and_eq_true, beq_iff_eq]
+    refine forall_congr' fun a => forall_congr' fun _ => exists_congr fun b => and_congr_right fun _ => and_congr_right fun _ => ?_
+    cases a.2 <;> cases b.2 <;> simp
+  unfold fnOkB FnOk
+  constructor
+  · intro h
+    split at h
+    · rename_i R e; exact ⟨R, ok_of_check e, (sub R).1 h⟩
+    · cases h
+  · intro ⟨R, o, s⟩
+    rw [check_of_ok o]; exact (sub R).2 s
+
+/-- A whole program as a list of functions, each with its signature and body, and what runs first. -/
+def sigs (fns : List (Sig × Expr)) (f : Nat) : Sig := (fns[f]?.map (·.1)).getD ⟨[], []⟩
+def bodies (fns : List (Sig × Expr)) (f : Nat) : Expr := (fns[f]?.map (·.2)).getD (.refs [])
+def accepts (fns : List (Sig × Expr)) (e : Expr) : Bool :=
+  (List.range fns.length).all (fnOkB (sigs fns) (bodies fns)) && (check (sigs fns) 0 (fun _ => 0) e).isSome
+
+theorem accepts_safe {fns e} (h : accepts fns e = true) (k coin) :
+    eval (bodies fns) k 0 (h0 coin) (fun _ => []) e ≠ .fault := by
+  simp only [accepts, Bool.and_eq_true, List.all_eq_true, List.mem_range, Option.isSome_iff_exists] at h
+  obtain ⟨hf, R, m⟩ := h
+  refine program_safe (sigs fns) (bodies fns) (fun f => ?_) (ok_of_check m) k coin
+  by_cases c : f < fns.length
+  · exact fnOkB_iff.1 (hf f c)
+  · have s : sigs fns f = ⟨[], []⟩ := by simp [sigs, List.getElem?_eq_none (Nat.le_of_not_lt c)]
+    have b : bodies fns f = .refs [] := by simp [bodies, List.getElem?_eq_none (Nat.le_of_not_lt c)]
+    refine ⟨[], ?_, by simp⟩
+    rw [s, b]
+    exact .refs (by simp) (by intro i j a b hi; simp at hi)
+
 end Roots
 
 #print axioms Roots.program_safe
 #print axioms Roots.word_ok
 #print axioms Roots.read_beside_result
 #print axioms Roots.no_write_beside_result
+#print axioms Roots.check_iff
+#print axioms Roots.accepts_safe
