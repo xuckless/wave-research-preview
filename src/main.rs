@@ -124,8 +124,8 @@ is that of the file unless `-o` gives another, with a folder in front if it is n
 /// What the emitted C relies on: no guesses from types or from loops that end, and no fused rounding.
 /// Clang 21 from Apple computes wrong numbers when it eliminates constraints (`tests/run/clang_umin.wave`); Clang 22 does not.
 /// Without that step no kernel in experiments/backend takes over 3% longer.
-pub const CLANG: &[&str] = &["-x", "c", "-", "-std=gnu11", "-O3", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fstack-clash-protection", "-fbracket-depth=65536", "-w", "-lm", "-mllvm", "-enable-constraint-elimination=false"];
-const SANITIZE: &[&str] = &["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DWAVE_CHECKED", "-g"];
+pub const CLANG: &[&str] = &["-x", "c", "-", "-std=gnu11", "-O3", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-finite-loops", "-fwrapv", "-fstack-clash-protection", "-fbracket-depth=65536", "-w", "-lm", "-mllvm", "-enable-constraint-elimination=false"];
+const SANITIZE: &[&str] = &["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-wrapv", "-DWAVE_CHECKED", "-g"];
 /// What a program that trapped exits with.
 pub const TRAPPED: u8 = 101;
 /// And one that ended as it should, while some of what it printed did not arrive.

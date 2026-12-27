@@ -49,6 +49,7 @@ Nothing here is proved; "held" means the programs that were written did not get 
 | order of traps in one expression | the same trap | held | f57f0462 |
 | restrict: the same place twice through mut and read parameters, big copy structs, boxes | E0312 | held | f57f0462 |
 | __builtin_assume (index_natural, wave_under, wave_behind): read naturals, under and behind in emit.rs | no write missed | no program found; read only, not attacked at random beyond tools/fuzz.py | f57f0462 |
+| loops over every width at both ends, numbers behind them, `while` with long steps | the same in all modes | FOUND: a loop over `u64` past 2^63 ran on for ever, a long step overflowed. Mended; the facts on `behind` and `under` are left out now (EVIDENCE.md) | a20fb8c2, 2026-12-27 |
 | conversions between floats and integers at their edges | trap or value | held | f57f0462 |
 | memcmp and padding, hashing | only plain numbers | read only | f57f0462 |
 | room made before a loop (room.rs) | no more than before | read only | f57f0462 |
