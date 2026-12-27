@@ -1,0 +1,71 @@
+# What was tried against the older core
+
+One line each: what, what was expected, what happened, and the state (commit and date). "f57f0462" is where the work began.
+Nothing here is proved; "held" means the programs that were written did not get past it.
+
+## Table of claims: the rows tested and not proved, and what is not modelled
+
+| Tried | Expected | Happened | State |
+|---|---|---|---|
+| defer, errdefer, early return, temporaries, access epilogues and iter fn: moved, assigned and lent values | refused or right | held, but see the copy that left a block (below) | f57f0462, 2026-12-27 |
+| errdefer that uses a value moved before or after, with a new value, and in one arm | refused or disarmed | held, as SPEC says | f57f0462 |
+| errdefer of an access fn or iter fn when the caller's block fails or is cancelled | silent in SPEC | never runs, since the fn itself did not fail; the same in all modes | f57f0462 |
+| linear values: break, continue, catch, else, is, and, chain, while condition | E0402 or E0207 | held | f57f0462 |
+| linear values through generics with any, `_` patterns, box, dyn, arrays, maps, options, result, closures, tasks | refused | held | f57f0462 |
+| from with a path: wider place in a body, yield, box, generic struct, swap and assign around it, box auto deref overlap | E0306 or E0312 | held | f57f0462 |
+| match arms that hold nothing: copies of copy structs, options in options, alternatives, a place the arm changes | copies kept | held, interpreted and compiled | f57f0462 |
+| spawn inside with, match, for and let; nurseries in nurseries | E0704 or right | held | f57f0462 |
+| views in containers: array literal, catch | refused or held | FOUND: accepted and unheld, use after free. Mended | 769e6ef9 |
+| views in containers: some, ok, generic struct and call, box, typed lists, closures, returned references | refused | held | f57f0462 |
+| lists and results of views after the mend: every way to change them, spawn, return, narrower from | held or refused | held | 769e6ef9 |
+| contracts and invariants with mut, swap_places, defer, tasks, access fn, failure | trap | held for the type itself | f57f0462 |
+| invariant of a type inside a struct, vec or option, built or changed by a public function | SPEC: checked when built | NOT checked. Open, see below | f57f0462 |
+| invariant after a public function was cancelled | SPEC: checked | NOT checked. Open, see below | f57f0462 |
+| effects through iter fn, access fn, contracts, constants, defer, function values | E0502 and the like | held | f57f0462 |
+| data copied out of an isolate: map, pool, store, ringbuf, buf, box, long lists; questions and answers | equal in all modes | held | f57f0462 |
+
+## Where two features meet
+
+| Tried | Expected | Happened | State |
+|---|---|---|---|
+| alternatives with copies and lent or moved parts, match mut and match of a fresh value | no leak, same output | held, with --sanitize | f57f0462 |
+| access fn and iter fn under tasks, cancel and isolates; pausing after yield or in cleanup | E0408 or right | held | f57f0462 |
+| cancel at each of 14 times: for move, iter fn, access fn, match, linear cleanup, drain, channel, nursery | no leak, no double free | held, with --sanitize and --threads | f57f0462 |
+| values kept across await: operands, places, lists, matched parts | same as interpreter | held, both lowerings | f57f0462 |
+| defer and access epilogue changing an array or copy struct that just left | copy stays | FOUND: interpreter gave the changed one, also in constants. Mended | 7d1b5ef8 |
+| constants against run time: numbers, floats, NaN, enums, texts with odd characters, iter and access fn, closures | equal | held but for the find above | f57f0462 |
+| ranges that cut characters | trap at the same place | held | f57f0462 |
+| else and is within defer, loops and tasks | refused or right | held | f57f0462 |
+
+| tools/fuzz.py taught to change an array after it left a block: with the mend out, 5 of 43 programs differed; with it, 0 of 113 | finds it | finds it | 7d1b5ef8 |
+| tools/holes.py and the list of views: the interpreter copies the views into the list, so no run without sanitizers sees it | - | not taught; no generator in tools/ could have found it | 769e6ef9 |
+| a copy type with an array as an argument, while a later operand changes it: `f(x, bump(mut x))` | silent in SPEC | the array is read after, a number before; the same in all modes | 7d1b5ef8 |
+
+## Emitted C
+
+| Tried | Expected | Happened | State |
+|---|---|---|---|
+| order of evaluation: calls that change what an earlier operand read, structs, lists, texts, chains | as interpreted | held | f57f0462 |
+| order of traps in one expression | the same trap | held | f57f0462 |
+| restrict: the same place twice through mut and read parameters, big copy structs, boxes | E0312 | held | f57f0462 |
+| __builtin_assume (index_natural, wave_under, wave_behind): read naturals, under and behind in emit.rs | no write missed | no program found; read only, not attacked at random beyond tools/fuzz.py | f57f0462 |
+| conversions between floats and integers at their edges | trap or value | held | f57f0462 |
+| memcmp and padding, hashing | only plain numbers | read only | f57f0462 |
+| room made before a loop (room.rs) | no more than before | read only | f57f0462 |
+
+## Open, for the owner to decide
+
+1. SPEC says an invariant "is checked when a public function of the module builds the type, returns it, or finishes with
+   mut access to it". Only a parameter or result that is the type itself is looked at. Accepted, and no trap:
+   `pub fn mk() -> holder { holder(a: acc(n: -5)) }` and `pub fn f(v: mut vec[acc]) { v[0].n = -1 }`.
+   Choices: (a) look through structs, enums and arrays, which takes constant time, and leave lists to audit builds;
+   (b) look through lists too; (c) refuse such signatures; (d) say in SPEC that only the type itself is checked.
+   Recommended: (a), with (d) said for lists.
+2. SPEC says "on success, failure and cancellation". A cancelled function checks nothing, in the interpreter and in C
+   ("a call that was cut off promises nothing" in src/emit.rs): `pub fn f(a: mut acc)` that sets `a.n = -1`, awaits, and
+   sets it back leaves -1 to its caller when a `within` ends it. Choices: trap on cancel as SPEC says, or take
+   "cancellation" out of SPEC. Recommended: check, as SPEC says.
+3. SPEC says references are never "placed in a container, used as a type argument". The library does both:
+   `for group in [places[0..n], options[0..m]]` in std/flags.wave, `catch` of a text lent in std/json.wave. Since 769e6ef9
+   these are held like the views in them. Choices: say so in SPEC, or refuse them and change the library.
+   Recommended: say so.
