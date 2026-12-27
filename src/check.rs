@@ -3991,7 +3991,8 @@ impl Cx<'_> {
                 if let Some(first) = known.map(|i| self.locals[i].ty.clone()).filter(|first| first != ty && ![first, ty].contains(&&Ty::Never)) {
                     self.say("E0110", p.at, format!("`{n}` is a `{first}` in the first alternative and a `{ty}` here")).hint("give each its own arm");
                 }
-                Pat::Bind(known.unwrap_or_else(|| self.declare(&Name { at: p.at, text: n.clone() }, ty.clone(), origin)))
+                let local = known.unwrap_or_else(|| self.declare(&Name { at: p.at, text: n.clone() }, ty.clone(), origin));
+                if origin == (Origin::Ref { mutable: false }) && self.w.copied(ty) { Pat::Copied(local) } else { Pat::Bind(local) }
             }
             PatternKind::Variant(path, parts) => {
                 let hit = match path.parts.as_slice() {
@@ -4059,9 +4060,9 @@ impl Cx<'_> {
             let open = self.w.caseless(ty).map(|t| (Pat::Variant(String::new(), 0, vec![]), t.to_string(), vec![]));
             all.iter().map(|(o, i, n, tys)| (Pat::Variant(o.clone(), *i, vec![]), named(o, n), tys.clone())).chain(open).collect()
         };
-        let head = only.map(|o| o[0]).filter(|p| !matches!(p, Pat::Any | Pat::Bind(_)));
+        let head = only.map(|o| o[0]).filter(|p| !matches!(p, Pat::Any | Pat::Bind(_) | Pat::Copied(_)));
         // Cases that no row tells apart are one case. Going into them would never end for a type that holds itself.
-        let ctors = if head.is_none() && rows.iter().all(|r| matches!(r[0], Pat::Any | Pat::Bind(_))) { vec![] } else { ctors };
+        let ctors = if head.is_none() && rows.iter().all(|r| matches!(r[0], Pat::Any | Pat::Bind(_) | Pat::Copied(_))) { vec![] } else { ctors };
         // Numbers and text have no end of cases: a literal is one, and everything else is the other.
         let ctors = match head {
             Some(p) if ctors.is_empty() => vec![(p.clone(), String::new(), vec![])],
@@ -4069,7 +4070,7 @@ impl Cx<'_> {
             None => ctors,
         };
         if ctors.is_empty() {
-            let open = rows.iter().filter(|r| matches!(r[0], Pat::Any | Pat::Bind(_))).map(|r| r[1..].to_vec()).collect::<Vec<_>>();
+            let open = rows.iter().filter(|r| matches!(r[0], Pat::Any | Pat::Bind(_) | Pat::Copied(_))).map(|r| r[1..].to_vec()).collect::<Vec<_>>();
             let mut found = self.missing(&open, rest, only.map(|o| &o[1..]))?;
             found.insert(0, "_".into());
             return Some(found);
@@ -4078,7 +4079,7 @@ impl Cx<'_> {
         ctors.iter().find_map(|(ctor, name, parts)| {
             let inside = |row: &[&'_ Pat]| -> Option<Vec<Pat>> {
                 let mut out: Vec<Pat> = match row[0] {
-                    Pat::Any | Pat::Bind(_) => parts.iter().map(|_| any.clone()).collect(),
+                    Pat::Any | Pat::Bind(_) | Pat::Copied(_) => parts.iter().map(|_| any.clone()).collect(),
                     Pat::Variant(_, _, ps) if same_ctor(ctor, row[0]) => ps.clone(),
                     p if same_ctor(ctor, p) => vec![],
                     _ => return None,
@@ -4119,7 +4120,7 @@ fn same_ctor(a: &Pat, b: &Pat) -> bool {
 
 fn binds(p: &Pat) -> Vec<usize> {
     let mut out = match p {
-        Pat::Bind(i) => vec![*i],
+        Pat::Bind(i) | Pat::Copied(i) => vec![*i],
         Pat::Variant(_, _, ps) => ps.iter().flat_map(binds).collect(),
         Pat::Any | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => vec![],
     };

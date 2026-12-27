@@ -1142,7 +1142,7 @@ impl<'a> Emit<'a> {
             }
         }
         match p {
-            Pat::Any | Pat::Bind(_) => None,
+            Pat::Any | Pat::Bind(_) | Pat::Copied(_) => None,
             Pat::Int(n) => Some(format!("{place} == {}", literal(*n))),
             Pat::Bool(b) => Some(format!("{place} == {b}")),
             Pat::Str(s) => Some(format!("str_eq({}, TEXT({}))", if ty.is("str") { place.to_string() } else { format!("str_of({place})") }, quoted(s))),
@@ -1208,7 +1208,8 @@ impl<'a> Emit<'a> {
             }
         }
         match p {
-            Pat::Bind(i) => {
+            // A copy is never passed by pointer, so this gives it the value.
+            Pat::Bind(i) | Pat::Copied(i) => {
                 let pointer = matches!(self.bound(*i), How::Lend(mutable) if self.by_pointer(ty, mutable));
                 found.push((*i, if pointer { format!("(&{place})") } else { place.into() }));
             }

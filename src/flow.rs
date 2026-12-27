@@ -373,11 +373,6 @@ impl<'a> Walk<'a> {
         self.class(ty) == Class::Linear || ty.runs_once()
     }
 
-    /// Whether reading a value takes a copy, which holds nothing.
-    fn copied(&self, ty: &Ty) -> bool {
-        self.class(ty) == Class::Copy && !self.w.holds_array(ty)
-    }
-
     fn lends(&self) -> bool {
         self.sig.is_some_and(|s| s.kind == FnKind::Plain && s.lends.is_some()) && self.bodies.len() == 1
     }
@@ -519,7 +514,7 @@ impl<'a> Walk<'a> {
     /// made of other expressions has the temporaries of those.
     fn unnamed(&mut self, e: &Ex, roots: Vec<Root>) -> Vec<Root> {
         let class = self.class(&e.ty);
-        let owned = class != Class::View && !self.copied(&e.ty) && e.lends(self.w).is_none();
+        let owned = class != Class::View && !self.w.copied(&e.ty) && e.lends(self.w).is_none();
         let forever = matches!(e.kind, ExKind::Str(_) | ExKind::Const(_) | ExKind::Bad | ExKind::NoRef | ExKind::SomeRef(_) | ExKind::MutRef(_));
         let made_of_others = matches!(e.kind, ExKind::Field(..) | ExKind::Index(..) | ExKind::Block(_) | ExKind::If(..) | ExKind::With { .. } | ExKind::Match { .. } | ExKind::CatchBlock(..) | ExKind::Nursery { .. });
         if !owned || forever || made_of_others || !roots.is_empty() {
@@ -624,7 +619,7 @@ impl<'a> Walk<'a> {
             }
             ExKind::Binary(_, a, b) | ExKind::Range(a, b) => {
                 let mark = self.holds.len();
-                let roots = self.value(a, !self.copied(&a.ty));
+                let roots = self.value(a, !self.w.copied(&a.ty));
                 self.hold(&roots, a.at);
                 self.value(b, false);
                 self.holds.truncate(mark);
@@ -727,16 +722,20 @@ impl<'a> Walk<'a> {
                 let mark = self.holds.len();
                 let held = match mode {
                     Mode::Move => self.value(value, false),
-                    _ if self.copied(&value.ty) && *mode == Mode::Read => self.value(value, false),
+                    _ if self.w.copied(&value.ty) && *mode == Mode::Read => self.value(value, false),
                     _ => self.lent(value, *mode == Mode::Mut),
                 };
-                self.hold(&held, value.at);
                 let before = self.state.clone();
                 let mut after = Vec::new();
                 for arm in arms {
                     self.state = before.clone();
                     let mut binds = Vec::new();
                     arm.patterns.iter().for_each(|p| self.pattern(p, &value.ty, *mode, arm.body.at, &mut binds));
+                    self.holds.truncate(mark);
+                    // Only an arm with a name that refers to the value holds it, so `_` and copies leave it free.
+                    if arm.patterns.iter().any(Pat::refers) {
+                        self.hold(&held, value.at);
+                    }
                     self.scopes.push(Scope { locals: binds.clone(), defers: vec![], mark, nursery: None });
                     self.bind(&binds, &held);
                     let found = self.value(&arm.body, lend);
@@ -899,7 +898,7 @@ impl<'a> Walk<'a> {
         let (mark, pending) = (self.holds.len(), self.pending.len());
         let mut roots: Vec<Vec<Root>> = Vec::new();
         let waits = |cx: &Self, mode: Mode, e: &Ex| match mode {
-            Mode::Read => cx.place(e).filter(|_| !cx.copied(&e.ty)),
+            Mode::Read => cx.place(e).filter(|_| !cx.w.copied(&e.ty)),
             Mode::Mut => cx.place(e),
             Mode::Move => None,
         };
@@ -920,7 +919,7 @@ impl<'a> Walk<'a> {
                 if self.cancellable() && self.drains(callee) {
                     (self.ends, self.shield) = (Ends::Shielded, self.scopes.len());
                 }
-                let found = self.value(e, !self.copied(&e.ty));
+                let found = self.value(e, !self.w.copied(&e.ty));
                 (self.ends, self.shield) = outer;
                 self.hold(&found, e.at);
                 found
@@ -976,13 +975,13 @@ impl<'a> Walk<'a> {
     /// A pattern that takes a value apart must keep the linear pieces.
     fn pattern(&mut self, p: &Pat, ty: &Ty, mode: Mode, at: Span, binds: &mut Vec<usize>) {
         match p {
-            Pat::Bind(i) if !binds.contains(i) => binds.push(*i),
+            Pat::Bind(i) | Pat::Copied(i) if !binds.contains(i) => binds.push(*i),
             Pat::Any if mode == Mode::Move && self.class(ty) == Class::Linear => self.leak(at, "the part matched by `_`", ty, "", vec![]),
             Pat::Variant(owner, i, parts) => {
                 let tys = self.w.variants(crate::check::peel(ty)).into_iter().find(|v| v.0 == *owner && v.1 == *i).map_or(vec![], |v| v.3);
                 parts.iter().zip(&tys).for_each(|(p, t)| self.pattern(p, t, mode, at, binds));
             }
-            Pat::Any | Pat::Bind(_) | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => {}
+            Pat::Any | Pat::Bind(_) | Pat::Copied(_) | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => {}
         }
     }
 

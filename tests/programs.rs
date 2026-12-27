@@ -1100,6 +1100,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/place_in_loop", &["x"], "218 [\"0a\", \"1b\"]\n[0, 6, 14, 24]\n0: [0, 6, 14]\n1: [24]\n0 one\n2 three\n0 0 998001 332833500\nodd at 2\n[1.0, 3.5, 8.0]\n[0, 6, 214, 324]\n", 101),
     ("tests/run/from_path", &[], "b abcdef ab 1 4\nboxed boxed abcdef 2\none end 7 other\n9 10 [\"x\", \"y!\"]\nfound b\nw changed 3\n", 0),
     ("tests/run/const_texts", &[], "0 if\n1 else\n2 for\nfor else 3 2 else c\nm\nx 2 y x\nq\nsome(\"m\") pair(a: \"x\", b: 2) [\"if\", \"else\", \"for\"]\nfor true true\n", 0),
+    ("tests/run/pattern_holds", &[], "2\n10\n200\n1100\n5\n67\n7\n8\n11\n12\n27\n15\n21\n", 0),
     ("tests/run/own_before_library", &[], "refused\nexhausted\nreached\nno name\ntrue\n", 0),
     ("tests/run/asked_by_flags", &["a"], "false false 4 lines\nnone a none []\n", 0),
     ("tests/run/asked_by_flags", &["-ij7", "a", "b", "c", "--out=x", "d"], "true false 7 lines\nsome(\"x\") a some(\"b\") [\"c\", \"d\"]\n", 0),
