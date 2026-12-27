@@ -848,10 +848,12 @@ pub fn plain(op: move wire_op) -> passed needs { alloc } {
 // ---- The connection
 
 // A part of a message at most.
-const part_size: i64 = 16_384
+pub const part_size: i64 = 16_384
 
 // A connection with a wire between it and whoever speaks on it.
-pub type link = linear struct { sock: net.conn, state: wire_state }
+// Who reads while something is written borrows the halves of `sock` apart. What is read there goes through `unwrapped`, and what
+// is written through `transmit_on`.
+pub type link = linear struct { pub sock: net.conn, pub state: wire_state }
 
 pub fn linked(c: move net.conn) -> link { link(sock: move c, state: opening) }
 
@@ -861,15 +863,17 @@ pub fn unlink(l: move link) needs { suspend } {
 }
 
 // Gives the wire something to do, sends what it wants sent, and gives back what the other side said.
-fn through(l: mut link, wire: mut fn(move wire_op) -> passed, op: move wire_op) -> vec[u8] fails net_err needs { suspend, wire } {
-    let passed(got, back, state) = wire(move op)
-    l.state = state
-    if len(back) > 0 { try await net.write(mut l.sock, back) }
+fn through(out: mut net.writing, state: mut wire_state, wire: mut fn(move wire_op) -> passed, op: move wire_op) -> vec[u8]
+    fails net_err needs { suspend, wire }
+{
+    let passed(got, back, now) = wire(move op)
+    state = now
+    if len(back) > 0 { try await net.write(mut out, back) }
     move got
 }
 
-fn check_up(l: link) fails net_err {
-    match l.state { failed(_) => { fail disconnected }, opening | up | over | done => { } }
+fn check_up(state: wire_state) fails net_err {
+    match state { failed(_) => { fail disconnected }, opening | up | over | done => { } }
 }
 
 // The next bytes that the other side said, or none once it has no more to say.
@@ -879,11 +883,21 @@ pub fn receive(l: mut link, wire: mut fn(move wire_op) -> passed) -> vec[u8] fai
     while true {
         match l.state { over => { return [] }, opening | up | failed(_) | done => { } }
         let part = try await net.read(mut l.sock, part_size)
-        let ended = len(part) == 0
-        let got = try await through(mut l, mut wire, came(move part))
-        try check_up(l)
-        if len(got) > 0 or ended { return move got }
+        if try await unwrapped(mut l.sock.outgoing, mut l.state, mut wire, move part) is some(got) { return copy got }
     }
+}
+
+// What the other side said with a part that was read: none where more has to come first, and nothing at all once it has no more
+// to say.
+pub fn unwrapped(out: mut net.writing, state: mut wire_state, wire: mut fn(move wire_op) -> passed, part: move vec[u8]) -> option[vec[u8]]
+    fails net_err needs { suspend, wire, alloc }
+    changes out, state, wire
+{
+    let ended = len(part) == 0
+    let got = try await through(mut out, mut state, mut wire, came(move part))
+    try check_up(state)
+    let over_now = match state { over => true, opening | up | failed(_) | done => false }
+    if len(got) > 0 or ended or over_now { some(move got) } else { none }
 }
 
 fn hear(l: mut link, wire: mut fn(move wire_op) -> passed, r: mut reader) fails net_err needs { suspend, wire, alloc } {
@@ -895,21 +909,29 @@ fn hear(l: mut link, wire: mut fn(move wire_op) -> passed, r: mut reader) fails 
 pub fn transmit(l: mut link, wire: mut fn(move wire_op) -> passed, data: move vec[u8]) fails net_err needs { suspend, wire }
     changes l, wire
 {
-    _ = try await through(mut l, mut wire, out(move data))
-    try check_up(l)
+    try await transmit_on(mut l.sock.outgoing, mut l.state, mut wire, move data)
+}
+
+// `transmit` for who has the halves of a link apart.
+pub fn transmit_on(out: mut net.writing, state: mut wire_state, wire: mut fn(move wire_op) -> passed, data: move vec[u8]) fails net_err
+    needs { suspend, wire }
+    changes out, state, wire
+{
+    _ = try await through(mut out, mut state, mut wire, wire_op.out(move data))
+    try check_up(state)
 }
 
 // A client speaks first, until both have agreed.
 pub fn greet(l: mut link, wire: mut fn(move wire_op) -> passed) fails net_err needs { suspend, wire, alloc }
     changes l, wire
 {
-    _ = try await through(mut l, mut wire, start)
+    _ = try await through(mut l.sock.outgoing, mut l.state, mut wire, start)
     while true {
         match l.state { opening => { }, up | over | failed(_) | done => { break } }
         let part = try await net.read(mut l.sock, part_size)
-        _ = try await through(mut l, mut wire, came(move part))
+        _ = try await through(mut l.sock.outgoing, mut l.state, mut wire, came(move part))
     }
-    try check_up(l)
+    try check_up(l.state)
 }
 
 // Says that this was all, before a connection is closed. After a failure that waits for as long as the wire asks.
@@ -921,7 +943,7 @@ pub fn farewell(l: mut link, wire: mut fn(move wire_op) -> passed, longest: cloc
         up | over => { },
         opening | done => { return },
     }
-    await nursery n within longest { _ = try await through(mut l, mut wire, bye) } catch _ { }
+    await nursery n within longest { _ = try await through(mut l.sock.outgoing, mut l.state, mut wire, bye) } catch _ { }
 }
 
 // Closing a connection with something unread in it can destroy a reply on its way. So one that was refused hears that
@@ -930,7 +952,7 @@ pub fn let_go(l: mut link, wire: mut fn(move wire_op) -> passed, longest: clock.
     changes l, wire
 {
     await nursery n within longest {
-        _ = try await through(mut l, mut wire, bye)
+        _ = try await through(mut l.sock.outgoing, mut l.state, mut wire, bye)
         try await net.finish(mut l.sock)
         while len(try await net.read(mut l.sock, part_size)) > 0 { }
     } catch _ { }

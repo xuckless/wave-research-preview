@@ -15,6 +15,7 @@
 //     }
 //
 // `serve` does all that for the connections of a server, beside `http.serve`.
+import channel
 import checksums
 import clock
 import encodings
@@ -544,9 +545,10 @@ fn say_close(s: mut socket, code: i64, reason: str, draw: fn() -> vec[u8] needs 
 // who may connect.
 //
 // Each such connection has a place among the sessions, and an isolate, in which the frames are read and `talk` runs, while the
-// connection stays outside: a mistake there, or too much memory or time, closes that one connection with 1011. The times are those of `http`: a connection that rests is asked after `idle` by a
-// ping and after as long again closed, a message that has begun has `body` to come whole, what is sent has `reply`, and after a close
-// frame the other side has `goodbye`. Those who are talking when the program is asked to end have the time of grace and hear 1001.
+// connection stays outside: a mistake there, or too much memory or time, closes that one connection with 1011. The times are those of
+// `http`: a connection that rests is asked after `idle` by a ping and after as long again closed, a message that has begun has `body`
+// to come whole, what is sent has `reply`, and after a close frame the other side has `goodbye`. Those who are talking when the program
+// is asked to end have the time of grace and hear 1001.
 pub fn serve[s: isolate.value](
     l: move net.listener, most: http.server_limits, sockets: limits, settings: s, answer: fnptr(http.message, s) -> http.reply needs { suspend, io, par, alloc },
     talk: fnptr(mut fn(vec[message]) -> option[message] needs { suspend, alloc }, s) -> vec[message] needs { suspend, io, par, alloc },
@@ -560,127 +562,275 @@ pub fn serve[s: isolate.value](
             await http.core(house, nth, most, fn(c: move net.conn) {
                 var open = http.linked(move c)
                 defer await http.unlink(move open)
-                match await http.converse(mut open, most, settings, answer, http.plain) {
-                    some(rest) => await attend(mut open, http.plain, rest, most, sockets, settings, talk),
-                    none => { },
+                if await http.converse(mut open, most, settings, answer, http.plain) is some(rest) {
+                    await attend(mut open, http.plain, rest, most, sockets, settings, talk)
                 }
             })
         }
     } catch e { fail move e }
 }
 
-// What the work of a session says to its caller: frames for the client, perhaps none, and what comes then. `nth` counts the
-// messages that have come.
-type word = struct { out: vec[u8], then: then, nth: i64 }
+// ---- A server that also speaks unasked
+
+// What the `talk` of a session in a room hears: a message of its client, or an item that was put into its channel.
+pub type heard[t: any] = enum { message(message), item(t) }
+
+// What it says: messages for its client, and items for whoever has the room.
+pub type said[u: any] = struct { pub send: vec[message], pub tell: vec[u] }
+
+// What the room hears. `joined` gives the channel of a session that has begun: an item that is offered there is heard by its
+// `talk`. It holds as many as `serve_room` was told, so whoever offers sees when it is full, and drops the item or the sender. Once
+// the last sender of a session is dropped, the session closes with 1000. Once the session is over, nothing can be offered. `told`
+// is what the `talk` of one session said.
+pub type event[t: any, u: any] = enum { joined(member[t]), told(word_of[u]) }
+pub type member[t: any] = struct { pub id: i64, pub to: channel.sender[t] }
+pub type word_of[u: any] = struct { pub from: i64, pub said: u }
+
+// `serve`, where `talk` waits for the next message of its client or the next item of its channel, whichever comes first. Where both
+// are there, they take turns. Nothing of a message that has come in part is lost over an item. `waiting` is for how many items the
+// channel of a session has room. Whoever has the room is a task beside this one, which receives the events of `room`. It should not
+// wait for a session, since a session may be waiting for it.
+pub fn serve_room[s: isolate.value, t: isolate.value, u: isolate.value](
+    l: move net.listener, most: http.server_limits, sockets: limits, room: move channel.sender[event[t, u]], waiting: i64, settings: s,
+    answer: fnptr(http.message, s) -> http.reply needs { suspend, io, par, alloc },
+    talk: fnptr(mut fn(said[u]) -> option[heard[t]] needs { suspend, alloc }, s) -> vec[message] needs { suspend, io, par, alloc },
+) fails net_err needs { suspend, await answer, await talk, par, io.net.listen, io.clock, io.proc, alloc }
+    requires most.sessions > 0 and most.cores > 0 and waiting > 0
+{
+    let http.front(door, house) = http.new_house(most)
+    // Each session has its number, by which the room knows who spoke.
+    let numbers = atomic.new(0)
+    await nursery both {
+        spawn(both, fn[move l, move door] { try await http.keep_door(move l, move door, house) })
+        await par for nth in 0..most.cores {
+            await http.core(house, nth, most, fn(c: move net.conn) {
+                var open = http.linked(move c)
+                defer await http.unlink(move open)
+                if await http.converse(mut open, most, settings, answer, http.plain) is some(rest) {
+                    let id = add(numbers, 1)
+                    let channel(to, given) = channel.new[t](waiting)
+                    match catch await send(room, joined(member(id: id, to: move to))) {
+                        ok(_) => await attend_room(mut open, http.plain, rest, most, sockets, room, id, move given, settings, talk),
+                        // There is no room any more.
+                        err(_) => { },
+                    }
+                }
+            })
+        }
+    } catch e { fail move e }
+}
+
+// What the work of a session says to its caller: frames for the client, perhaps none, items for the room, and what comes then.
+// `nth` counts the messages that have come.
+type word[u: any] = struct { out: vec[u8], tell: vec[u], then: then, nth: i64 }
 
 // What the bytes that are waited for are part of: none is under way, or a message, or the answer to a close frame.
 type wait = copy enum { resting, message_under_way, goodbye } derives eq
 
 type then = copy enum {
-    // The next bytes, for that.
+    // The next bytes, for that, or an item if one comes first.
     wants(wait),
+    // An item, if one is there now.
+    looks,
     // Nothing is wanted: what goes out is the whole of it, or ends with a close frame.
     all_sent,
     closed_by_us,
 } derives eq
 
-// What came of a wait.
-type arrived = enum { came(vec[u8]), quiet }
+// What came of it. `quiet` says that nothing did, and `hushed` that no item will come any more.
+type arrived[t: any] = enum { came(vec[u8]), item(t), quiet, hushed }
 
 // How far what goes to the client has come: whole frames, a part of one, or the close frame.
 type sending = copy enum { between, part_way, close_sent } derives eq
 
-// What the caller of a session knows of it, beside its connection.
-type serving = struct { wait: option[wait], nth: i64, since: i64, sending: sending }
+// What the caller of a session knows of it, beside its connection. `held` is an item that came along with bytes.
+type serving[t: any] = struct { line: option[channel.receiver[t]], held: option[t], wait: option[wait], nth: i64, since: i64, sending: sending }
+
+// Who is heard first when both have something. `only_the_client` is for a session that has no channel.
+type next_from = copy enum { only_the_client, the_client, the_channel } derives eq
 
 // What the work of a session has besides what `talk` keeps.
-type talking = struct { socket: socket, asked_after: bool, got: i64 }
+type talking = struct { socket: socket, asked_after: bool, got: i64, next_from: next_from }
 
 // A session on a connection that has switched, with `wire` between them, and what the client sent behind its request. `serve` calls
 // this for each, and leaves the closing of the connection to whoever opened it.
 pub fn attend[s: isolate.value](
     l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, rest: slice[u8], most: http.server_limits, sockets: limits, settings: s,
     talk: fnptr(mut fn(vec[message]) -> option[message] needs { suspend, alloc }, s) -> vec[message] needs { suspend, io, par, alloc },
-) needs { suspend, await talk, wire, io.clock, alloc }
+) needs { suspend, await talk, wire, par, io.clock, alloc }
     changes l, wire
 {
-    var t = serving(wait: none, nth: 0, since: clock.now(), sending: between)
+    var t = serving[i64](line: none, held: none, wait: none, nth: 0, since: clock.now(), sending: between)
     // What the client hears if nobody has said otherwise: that the server goes, where the time of grace is over.
     var code = 1001
     defer await part_ways(mut l, mut wire, t.sending, most, code)
-    match catch await isolate.run(most.memory, most.work, session, isolate.outside(fn[mut l, mut wire, mut t](w: word) {
-        await pass_on(mut l, mut wire, mut t, most, w)
-    }), sockets, rest, settings, talk) {
-        ok(_) => { code = 1000 },
-        err(_) => { code = 1011 },
+    with mut incoming = l.sock.incoming {
+        with mut outgoing = l.sock.outgoing {
+            with mut state = l.state {
+                match catch await isolate.run(most.memory, most.work, session, isolate.outside(fn[mut incoming, mut outgoing, mut state, mut wire, mut t](w: word[i64]) {
+                    // It reads only while it is waited for, and a read that is given up has taken nothing: nothing else is waited for.
+                    await pass_on[i64, i64](
+                        fn[mut incoming]() { try await net.read(mut incoming, http.part_size) }, mut outgoing, mut state, mut wire, mut t,
+                        most, none, 0, w,
+                    )
+                }), sockets, rest, settings, talk) {
+                    ok(_) => { code = 1000 },
+                    err(_) => { code = 1011 },
+                }
+            }
+        }
+    }
+}
+
+// What the reading task of a session of a room hands over, in the order in which it came. An empty part says that no more will.
+type from_socket = enum { read_in(vec[u8]), read_failed(net_err) }
+
+// The end of a session, which ends the reading beside it.
+type beside_ends = enum { session_over }
+
+// `attend` for a session of a room, which has the number `id` there and the channel `line`.
+//
+// One task only reads, a part ahead, and is never given up in the middle of a read. So the client and the channel are both waited
+// for at a channel. A read that is raced against a channel loses every time the channel has something, also with bytes in the
+// socket, and a client would never be heard.
+pub fn attend_room[s: isolate.value, t: isolate.value, u: isolate.value](
+    l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, rest: slice[u8], most: http.server_limits, sockets: limits,
+    room: channel.sender[event[t, u]], id: i64, line: move channel.receiver[t], settings: s,
+    talk: fnptr(mut fn(said[u]) -> option[heard[t]] needs { suspend, alloc }, s) -> vec[message] needs { suspend, io, par, alloc },
+) needs { suspend, await talk, wire, par, io.clock, alloc }
+    changes l, wire
+{
+    var t = serving[t](line: some(move line), held: none, wait: none, nth: 0, since: clock.now(), sending: between)
+    var code = 1001
+    defer await part_ways(mut l, mut wire, t.sending, most, code)
+    let channel(reads, parts) = channel.new[from_socket](1)
+    var from = move parts
+    with mut incoming = l.sock.incoming {
+        with mut outgoing = l.sock.outgoing {
+            with mut state = l.state {
+                await nursery beside {
+                    spawn(beside, fn[mut incoming] {
+                        while true {
+                            match catch await net.read(mut incoming, http.part_size) {
+                                ok(bytes_in) => {
+                                    let ended = len(bytes_in) == 0
+                                    await send(reads, from_socket.read_in(move bytes_in)) catch _ { break }
+                                    if ended { break }
+                                },
+                                err(e) => {
+                                    await send(reads, from_socket.read_failed(move e)) catch _ { }
+                                    break
+                                },
+                            }
+                        }
+                    })
+                    match catch await isolate.run(most.memory, most.work, room_session[s, t, u], isolate.outside(fn[mut from, mut outgoing, mut state, mut wire, mut t](w: word[u]) {
+                        await pass_on[t, u](fn[mut from]() {
+                            match await recv(from) {
+                                some(found) => match move found { from_socket.read_in(bytes_in) => move bytes_in, from_socket.read_failed(e) => { fail move e } },
+                                none => { fail disconnected },
+                            }
+                        }, mut outgoing, mut state, mut wire, mut t, most, some(copy room), id, w)
+                    }), sockets, rest, settings, talk) {
+                        ok(_) => { code = 1000 },
+                        err(_) => { code = 1011 },
+                    }
+                    // What was read and not taken goes with the channel.
+                    fail session_over
+                } catch _ { }
+            }
+        }
     }
 }
 
 // The work of one session: the frames of the client are read here, and `talk` runs here.
 fn session[s: isolate.value](
-    ask: mut fn(word) -> option[arrived] needs { suspend, alloc }, sockets: limits, rest: slice[u8], settings: s,
+    ask: mut fn(word[i64]) -> option[arrived[i64]] needs { suspend, alloc }, sockets: limits, rest: slice[u8], settings: s,
     talk: fnptr(mut fn(vec[message]) -> option[message] needs { suspend, alloc }, s) -> vec[message] needs { suspend, io, par, alloc },
 ) needs { suspend, await talk, alloc } {
-    var t = talking(socket: new_open(server, sockets, rest), asked_after: false, got: 0)
-    let last = await box talk(fn[mut ask, mut t](out: vec[message]) { await turn(mut ask, mut t, out) }, settings)
-    for m in last { say(mut t.socket, m, unmasked) catch _ { } }
-    await leave(mut ask, mut t, 1000)
+    var t = talking(socket: new_open(server, sockets, rest), asked_after: false, got: 0, next_from: only_the_client)
+    let last = await box talk(fn[mut ask, mut t](out: vec[message]) {
+        match await turn[i64, i64](mut ask, mut t, out, []) {
+            some(found) => match move found { heard.message(m) => some(move m), item(_) => none },
+            none => none,
+        }
+    }, settings)
+    await finish[i64, i64](mut ask, mut t, last)
 }
 
-// Sends what was written, with what the caller has to know of it. False once the session is over.
-fn flush(ask: mut fn(word) -> option[arrived] needs { suspend, alloc }, t: mut talking, then: then) -> bool needs { suspend, alloc } {
-    if len(written(t.socket)) == 0 and then == all_sent { return true }
-    let out = copy written(t.socket)
-    sent(mut t.socket)
-    is_some(await ask(word(out: move out, then: then, nth: t.got)))
+fn room_session[s: isolate.value, t: isolate.value, u: isolate.value](
+    ask: mut fn(word[u]) -> option[arrived[t]] needs { suspend, alloc }, sockets: limits, rest: slice[u8], settings: s,
+    talk: fnptr(mut fn(said[u]) -> option[heard[t]] needs { suspend, alloc }, s) -> vec[message] needs { suspend, io, par, alloc },
+) needs { suspend, await talk, alloc } {
+    var t = talking(socket: new_open(server, sockets, rest), asked_after: false, got: 0, next_from: the_channel)
+    let last = await box talk(fn[mut ask, mut t](out: said[u]) { await turn[t, u](mut ask, mut t, out.send, out.tell) }, settings)
+    await finish[t, u](mut ask, mut t, last)
 }
 
-// Sends what was written and waits for more bytes. True where some came, false where none came in time, none once the session
-// is over.
-fn fill(ask: mut fn(word) -> option[arrived] needs { suspend, alloc }, t: mut talking, wanted: wait) -> option[bool] needs { suspend, alloc } {
+// Sends what was written, with what the caller has to know of it, and gives what comes of it. None once the session is over.
+fn tell_caller[t: isolate.value, u: isolate.value](
+    ask: mut fn(word[u]) -> option[arrived[t]] needs { suspend, alloc }, t: mut talking, tell: move vec[u], then: then,
+) -> option[arrived[t]] needs { suspend, alloc } {
     let out = copy written(t.socket)
     sent(mut t.socket)
-    match await ask(word(out: move out, then: wants(wanted), nth: t.got)) {
-        some(found) => match move found {
-            came(part) => {
-                give(mut t.socket, part)
-                some(true)
-            },
-            quiet => some(false),
-        },
-        none => none,
+    await ask(word[u](out: move out, tell: move tell, then: then, nth: t.got))
+}
+
+// Sends what `out` says, and gives what comes next. None once the connection is over, or the channel is.
+fn turn[t: isolate.value, u: isolate.value](
+    ask: mut fn(word[u]) -> option[arrived[t]] needs { suspend, alloc }, t: mut talking, send: slice[message], tell: slice[u],
+) -> option[heard[t]] needs { suspend, alloc } {
+    for m in send { say(mut t.socket, m, unmasked) catch _ { return none } }
+    // What is to be said does not wait for the reading of what is here already.
+    if len(tell) > 0 or (len(written(t.socket)) > 0 and not is_between(t.socket)) {
+        if not is_some(await tell_caller[t, u](mut ask, mut t, copy tell, all_sent)) { return none }
     }
-}
-
-// Sends what `out` says, and gives the next message. None once the connection is over.
-fn turn(ask: mut fn(word) -> option[arrived] needs { suspend, alloc }, t: mut talking, out: slice[message]) -> option[message]
-    needs { suspend, alloc }
-{
-    for m in out { say(mut t.socket, m, unmasked) catch _ { return none } }
-    // Where more is here already, what is to be sent does not wait for the reading of that.
-    if not is_between(t.socket) and not await flush(mut ask, mut t, all_sent) { return none }
     while true {
+        if t.next_from == the_channel {
+            match await tell_caller[t, u](mut ask, mut t, [], looks) {
+                some(found) => match move found {
+                    item(x) => {
+                        t.next_from = the_client
+                        return some(heard.item(move x))
+                    },
+                    hushed => { return none },
+                    came(_) | quiet => { },
+                },
+                none => { return none },
+            }
+        }
         match catch step_by(mut t.socket, unmasked) {
             ok(more) => {
                 let wanted: wait = if is_between(t.socket) { resting } else { message_under_way }
-                match await fill(mut ask, mut t, wanted) {
-                    some(true) => { },
-                    some(false) => {
-                        // Too slow for a message that it began, or silent also after a ping.
-                        if wanted == message_under_way or t.asked_after {
-                            say_close(mut t.socket, if wanted == resting { 1001 } else { 1008 }, "", unmasked)
-                            break
-                        }
-                        t.asked_after = true
-                        put_frame(mut t.socket, PING, [], unmasked)
+                match await tell_caller[t, u](mut ask, mut t, [], wants(wanted)) {
+                    some(found) => match move found {
+                        came(part) => give(mut t.socket, part),
+                        item(x) => {
+                            t.next_from = the_client
+                            return some(heard.item(move x))
+                        },
+                        hushed => { return none },
+                        quiet => {
+                            // Too slow for a message that it began, or silent also after a ping.
+                            if wanted == message_under_way or t.asked_after {
+                                say_close(mut t.socket, if wanted == resting { 1001 } else { 1008 }, "", unmasked)
+                                break
+                            }
+                            t.asked_after = true
+                            put_frame(mut t.socket, PING, [], unmasked)
+                        },
                     },
                     none => { return none },
                 }
             },
             ok(got) => {
                 t.got += 1
-                if not await flush(mut ask, mut t, all_sent) { return none }
-                return some(take(mut t.socket))
+                if t.next_from != only_the_client { t.next_from = the_channel }
+                // A pong that waits goes before `talk` takes its time.
+                if len(written(t.socket)) > 0 {
+                    if not is_some(await tell_caller[t, u](mut ask, mut t, [], all_sent)) { return none }
+                }
+                return some(heard.message(take(mut t.socket)))
             },
             ok(ponged) => { t.asked_after = false },
             // A pong goes with what is sent next.
@@ -689,52 +839,142 @@ fn turn(ask: mut fn(word) -> option[arrived] needs { suspend, alloc }, t: mut ta
         }
     }
     // Whoever talks may take its time, and the close frame does not wait for that.
-    _ = await flush(mut ask, mut t, closed_by_us)
+    _ = await tell_caller[t, u](mut ask, mut t, [], closed_by_us)
     none
 }
 
-// Closes, if that is not done: says why, and waits for the close frame of the other side.
-fn leave(ask: mut fn(word) -> option[arrived] needs { suspend, alloc }, t: mut talking, code: i64) needs { suspend, alloc } {
-    say_close(mut t.socket, code, "", unmasked)
+// Sends what `talk` returned, closes if that is not done, and waits for the close frame of the other side.
+fn finish[t: isolate.value, u: isolate.value](ask: mut fn(word[u]) -> option[arrived[t]] needs { suspend, alloc }, t: mut talking, last: slice[message])
+    needs { suspend, alloc }
+{
+    for m in last { say(mut t.socket, m, unmasked) catch _ { } }
+    say_close(mut t.socket, 1000, "", unmasked)
     while not is_over(t.socket) {
         match catch step_by(mut t.socket, unmasked) {
-            ok(more) => if await fill(mut ask, mut t, goodbye) != some(true) { break },
+            ok(more) => match await tell_caller[t, u](mut ask, mut t, [], wants(goodbye)) {
+                some(found) => match move found { came(part) => give(mut t.socket, part), item(_) | quiet | hushed => break },
+                none => break,
+            },
             ok(open) | ok(got) | ok(pinged) | ok(ponged) | ok(closed) => { },
             err(_) => break,
         }
     }
     // The answer to the close frame of the other side.
-    _ = await flush(mut ask, mut t, closed_by_us)
+    _ = await tell_caller[t, u](mut ask, mut t, [], closed_by_us)
 }
 
 // What the caller of a session does with what it says: sends it, and then gives what comes next. None once the session is over.
-fn pass_on(l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, t: mut serving, most: http.server_limits, w: word) -> option[arrived]
-    needs { suspend, wire, io.clock, alloc }
-{
+fn pass_on[t: isolate.value, u: isolate.value](
+    read: mut fn() -> vec[u8] fails net_err needs { suspend, alloc }, out: mut net.writing, state: mut http.wire_state,
+    wire: mut fn(move http.wire_op) -> http.passed, t: mut serving[t], most: http.server_limits,
+    room: option[channel.sender[event[t, u]]], id: i64, w: word[u],
+) -> option[arrived[t]] needs { suspend, await read, wire, par, io.clock, alloc } {
     if len(w.out) > 0 {
         t.sending = part_way
-        await nursery n within most.reply { try await http.transmit(mut l, mut wire, copy w.out) } catch _ { return none }
+        await nursery n within most.reply { try await http.transmit_on(mut out, mut state, mut wire, copy w.out) } catch _ {
+            await hang_up[t](mut t)
+            return none
+        }
         t.sending = between
+    }
+    if room is some(to) {
+        for x in w.tell { await send(to, told(word_of(from: id, said: copy x))) catch _ { } }
     }
     match w.then {
         wants(wanted) => {
-            if wanted == goodbye { t.sending = close_sent }
+            // The close frame of the client is all that is still to come, so nothing can be offered to the session any more.
+            if wanted == goodbye {
+                t.sending = close_sent
+                await hang_up[t](mut t)
+            }
             // A connection that rests has `idle` from the last that was heard. The others have their time as a whole.
-            if wanted == resting or t.wait != some(wanted) or t.nth != w.nth { t.since = clock.now() }
+            if t.wait != some(wanted) or t.nth != w.nth { t.since = clock.now() }
             t.wait = some(wanted)
             t.nth = w.nth
             let longest = match wanted { resting => most.idle, message_under_way => most.body, goodbye => most.goodbye }
-            match catch await nursery n within clock.left(longest, t.since) { try await http.receive(mut l, mut wire) } {
-                ok(part) => some(came(move part)),
-                err(timed_out) => some(quiet),
-                err(_) => none,
+            let found = await either[t](mut read, mut out, mut state, mut wire, mut t, longest)
+            // A rest ends by what the client sends, and by its time being up, after which the next one is as long again. An item
+            // ends none.
+            if wanted == resting {
+                match found { some(came(_)) | some(quiet) => { t.wait = none }, some(item(_)) | some(hushed) | none => { } }
+            }
+            if not is_some(found) { await hang_up[t](mut t) }
+            move found
+        },
+        looks => {
+            if replace(mut t.held, none) is some(x) { return some(arrived.item(move x)) }
+            if t.line is some(line) {
+                match poll(line) {
+                    channel.next.item(x) => some(arrived.item(move x)),
+                    empty => some(quiet),
+                    over => some(hushed),
+                }
+            } else {
+                some(quiet)
             }
         },
         all_sent => some(quiet),
         closed_by_us => {
             t.sending = close_sent
+            await hang_up[t](mut t)
             some(quiet)
         },
+    }
+}
+
+// Closes the channel of a session, so whoever offers to it hears that it is gone.
+fn hang_up[t: isolate.value](t: mut serving[t]) needs { suspend } {
+    if replace(mut t.line, none) is some(line) { await drain(move line, fn(x: move t) { _ = move x }) }
+}
+
+// Which of the two came first ends the wait for the other.
+type wait_ends = enum { one_came, broke(net_err) }
+
+// The next bytes of the client or the next item of the channel, within `longest` from `since`. None once the connection is over.
+fn either[t: isolate.value](
+    read: mut fn() -> vec[u8] fails net_err needs { suspend, alloc }, out: mut net.writing, state: mut http.wire_state,
+    wire: mut fn(move http.wire_op) -> http.passed, t: mut serving[t], longest: clock.duration,
+) -> option[arrived[t]] needs { suspend, await read, wire, io.clock, alloc } {
+    if replace(mut t.held, none) is some(x) { return some(arrived.item(move x)) }
+    while true {
+        var part: option[vec[u8]] = none
+        var given: option[option[t]] = none
+        var late = false
+        if mut t.line is some(line) {
+            await nursery n within clock.left(longest, t.since) {
+                // The client is first. Both are channels, so what has arrived is taken, and not lost to a cancel.
+                spawn(n, fn[mut read, mut part] {
+                    part = some(await read() catch e { fail broke(move e) })
+                    fail one_came
+                })
+                spawn(n, fn[mut line, mut given] {
+                    given = some(await recv(line))
+                    fail one_came
+                })
+            } catch why {
+                match move why { timed_out => { late = true }, one_came => { }, broke(_) => { return none } }
+            }
+        } else {
+            await nursery n within clock.left(longest, t.since) {
+                part = some(await read() catch e { fail broke(move e) })
+            } catch why {
+                match move why { timed_out => { late = true }, one_came => { }, broke(_) => { return none } }
+            }
+        }
+        // Both may have come at once. Neither is dropped.
+        if replace(mut part, none) is some(bytes_in) {
+            if replace(mut given, none) is some(x) { t.held = move x }
+            match catch await http.unwrapped(mut out, mut state, mut wire, move bytes_in) {
+                ok(opened) => if move opened is some(said_so) { return some(arrived.came(move said_so)) },
+                err(_) => { return none },
+            }
+            // The wire wants more before it has anything to tell.
+            continue
+        }
+        if replace(mut given, none) is some(x) {
+            return if move x is some(found) { some(arrived.item(move found)) } else { some(hushed) }
+        }
+        if late { return some(quiet) }
     }
 }
 

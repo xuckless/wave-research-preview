@@ -1,0 +1,434 @@
+// A chat over WebSockets. Whatever one member says, all get, with that one's number in front. `/bye` says goodbye: the server
+// then closes. One task, the room, knows who is there, so nothing is shared. It never waits for a member: each has a channel
+// with room for a few lines, and one for whom a line finds no room there is let go, as is one who is gone.
+//
+// Usage: room [ADDRESS]
+import channel
+import clock
+import http
+import net
+import proc
+import term
+import websocket
+
+// How many lines may wait for a member.
+const most_waiting: i64 = 8
+
+// Offers `line` to everybody. Whoever does not take it is dropped, and the others are told.
+fn to_all(there: mut vec[websocket.member[string]], line: str) needs { par, alloc } {
+    var lines: vec[string] = [copy line]
+    while len(lines) > 0 {
+        let next = pop(mut lines)
+        drain(replace(mut there, []), fn[mut there, mut lines](m: move websocket.member[string]) {
+            if offer(m.to, copy next) { push(mut there, move m) } else { push(mut lines, "{m.id} left") }
+        })
+    }
+}
+
+// The one with that number, whose sender is dropped here. So the server closes its connection.
+fn let_go(there: mut vec[websocket.member[string]], id: i64) needs { alloc } {
+    drain(replace(mut there, []), fn[mut there](m: move websocket.member[string]) { if m.id != id { push(mut there, move m) } })
+}
+
+fn keep(events: move channel.receiver[websocket.event[string, string]]) needs { suspend, par, alloc } {
+    var there: vec[websocket.member[string]] = []
+    for await e in events {
+        match move e {
+            joined(m) => push(mut there, move m),
+            told(w) => if w.said == "/bye" { let_go(mut there, w.from) } else { to_all(mut there, "{w.from}: {w.said}") },
+        }
+    }
+}
+
+// What the session of one member does: what its client says goes to the room, and what the room offers goes to its client.
+fn talk(ask: mut fn(websocket.said[string]) -> option[websocket.heard[string]] needs { suspend, alloc }, _s: i64) -> vec[websocket.message]
+    needs { suspend, alloc }
+{
+    var next = websocket.said[string](send: [], tell: [])
+    while true {
+        let found = match await ask(next) { some(h) => move h, none => break }
+        next = websocket.said[string](send: [], tell: [])
+        match move found {
+            websocket.heard.message(m) => if m is text(words) { push(mut next.tell, copy words) },
+            item(line) => push(mut next.send, websocket.message.text(move line)),
+        }
+    }
+    []
+}
+
+fn page(m: http.message, _s: i64) -> http.reply needs { alloc } {
+    if websocket.asks_for_one(m.head) { websocket.accept(m.head) } else { http.text(200, "a chat: connect with a WebSocket\n") }
+}
+
+fn serves(l: move net.listener, waiting: i64) fails net_err needs { suspend, par, io.net.listen, io.clock, io.proc, alloc } {
+    let channel(events, heard_by_room) = channel.new[websocket.event[string, string]](64)
+    await nursery n {
+        spawn(n, fn[move heard_by_room] { await keep(move heard_by_room) })
+        try await websocket.serve_room(move l, http.server_defaults(), websocket.defaults(), move events, waiting, 0, page, talk)
+    } catch e { fail move e }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, par, io.net.listen, io.clock, io.proc, io.term, alloc } {
+    // Port 0 asks for any that is free.
+    let l = await net.listen(if len(args) > 0 { copy args[0] } else { "127.0.0.1:0" }) catch e {
+        term.print_error("cannot listen: {e}")
+        return 1
+    }
+    term.print("port {net.port(l)}")
+    await serves(move l, most_waiting) catch e {
+        term.print_error("server failed: {e}")
+        return 1
+    }
+    0
+}
+
+// ---- Tests, on the network in memory, where time passes only while everybody waits
+
+// Writes what the client has to say, and gives the next that it hears: a line, or why there is none.
+fn hears(c: mut net.conn, s: mut websocket.socket) -> string needs { suspend, io.clock, io.rand, alloc } {
+    while true {
+        let found = catch websocket.next(mut s)
+        let out = copy websocket.written(s)
+        websocket.sent(mut s)
+        await net.write(mut c, out) catch _ { }
+        match found {
+            ok(more) => websocket.give(mut s, await net.read(mut c, 4096) catch _ { [] }),
+            ok(open) => return "open",
+            ok(got) => return if websocket.take(mut s) is text(words) { copy words } else { "bytes" },
+            ok(closed) => return "closed {websocket.close_code(s)}",
+            ok(pinged) | ok(ponged) => { },
+            err(e) => return "{e}",
+        }
+    }
+}
+
+fn says(c: mut net.conn, s: mut websocket.socket, words: str) needs { suspend, io.rand, alloc } {
+    websocket.send(mut s, websocket.message.text(copy words)) catch _ { }
+    await net.write(mut c, websocket.written(s)) catch _ { }
+    websocket.sent(mut s)
+}
+
+fn new_member() -> websocket.socket needs { io.rand, alloc } {
+    match catch websocket.new_client("127.0.0.1", "/", [], websocket.defaults()) {
+        ok(made) => move made,
+        err(_) => websocket.new_server(websocket.defaults()),
+    }
+}
+
+// Lets all that was said arrive, which takes no time of its own.
+fn settle() needs { suspend, io.clock } { await clock.sleep(ms(1)) }
+
+// Joins, hears one line, says its last and is gone, without a close frame.
+fn visits(heard: channel.sender[string]) needs { suspend, io.net.connect, io.clock, io.rand, alloc } {
+    var c = await net.connect("127.0.0.1:80") catch _ { return }
+    defer await net.close(move c)
+    var s = new_member()
+    _ = await hears(mut c, mut s)
+    await send(heard, await hears(mut c, mut s)) catch _ { }
+    await says(mut c, mut s, "bye all")
+}
+
+// Three members: all hear all, one leaves without a word, one says goodbye.
+fn come_and_go() -> vec[string] fails net_err needs { suspend, par, io.net, io.clock, io.proc, io.rand, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    var got: vec[string] = []
+    let channel(heard, visitor) = channel.new[string](1)
+    await nursery n within sec(100) {
+        spawn(n, fn[move l] { try await serves(move l, 8) })
+        var c = try await net.connect("127.0.0.1:80")
+        defer await net.close(move c)
+        var a = new_member()
+        push(mut got, await hears(mut c, mut a))
+        await settle()
+        spawn(n, fn() { await visits(heard) })
+        await settle()
+        var e = try await net.connect("127.0.0.1:80")
+        defer await net.close(move e)
+        var x = new_member()
+        _ = await hears(mut e, mut x)
+        await settle()
+        await says(mut c, mut a, "hi")
+        push(mut got, await hears(mut c, mut a))
+        push(mut got, unwrap_or(await recv(visitor), "nothing"))
+        push(mut got, await hears(mut e, mut x))
+        // What it said last comes before the word that it is gone.
+        push(mut got, await hears(mut c, mut a))
+        // Gone: the room hears it by the closed channel, when it next offers something there.
+        await settle()
+        await says(mut c, mut a, "still")
+        push(mut got, await hears(mut c, mut a))
+        push(mut got, await hears(mut c, mut a))
+        _ = await hears(mut e, mut x)
+        _ = await hears(mut e, mut x)
+        _ = await hears(mut e, mut x)
+        // Let go by the room, which drops the sender: a close frame, with its code.
+        await says(mut e, mut x, "/bye")
+        push(mut got, await hears(mut e, mut x))
+        await settle()
+        await says(mut c, mut a, "alone")
+        push(mut got, await hears(mut c, mut a))
+        fail disconnected
+    } catch _ { }
+    move got
+}
+
+test "all hear all, who is gone is found out, and who says goodbye gets a close frame" {
+    assert (catch await come_and_go()) == ok(["open", "0: hi", "0: hi", "0: hi", "1: bye all", "0: still", "1 left", "closed 1000", "0: alone"])
+}
+
+// A line arrives for a member while a message of its own is only half there.
+fn halfway() -> vec[string] fails net_err needs { suspend, par, io.net, io.clock, io.proc, io.rand, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    var got: vec[string] = []
+    await nursery n within sec(100) {
+        spawn(n, fn[move l] { try await serves(move l, 8) })
+        var c = try await net.connect("127.0.0.1:80")
+        defer await net.close(move c)
+        var a = new_member()
+        _ = await hears(mut c, mut a)
+        await settle()
+        var d = try await net.connect("127.0.0.1:80")
+        defer await net.close(move d)
+        var b = new_member()
+        _ = await hears(mut d, mut b)
+        await settle()
+        websocket.send(mut b, websocket.message.text("whole")) catch _ { }
+        let frame = copy websocket.written(b)
+        websocket.sent(mut b)
+        try await net.write(mut d, frame[..5])
+        await settle()
+        await says(mut c, mut a, "meanwhile")
+        push(mut got, await hears(mut d, mut b))
+        try await net.write(mut d, frame[5..])
+        push(mut got, await hears(mut d, mut b))
+        fail disconnected
+    } catch _ { }
+    move got
+}
+
+test "nothing of a half-read message is lost over a line that comes first" {
+    assert (catch await halfway()) == ok(["0: meanwhile", "1: whole"])
+}
+
+// One member reads nothing. Gives how many of its lines the one who talks got back, how often it heard that somebody left,
+// and whether the silent one got only a part of the lines and then a close frame.
+fn past_a_slow_one(count: i64) -> string fails net_err needs { suspend, par, io.net, io.clock, io.proc, io.rand, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    var said = ""
+    await nursery n within sec(1000) {
+        spawn(n, fn[move l] { try await serves(move l, 4) })
+        var c = try await net.connect("127.0.0.1:80")
+        defer await net.close(move c)
+        var a = new_member()
+        _ = await hears(mut c, mut a)
+        await settle()
+        var d = try await net.connect("127.0.0.1:80")
+        defer await net.close(move d)
+        var silent = new_member()
+        _ = await hears(mut d, mut silent)
+        await settle()
+        var own = 0
+        var left = 0
+        for _ in 0..count {
+            await says(mut c, mut a, repeat("x", 30_000))
+            while true {
+                let line = await hears(mut c, mut a)
+                if line == "1 left" { left += 1 } else {
+                    own += 1
+                    break
+                }
+            }
+        }
+        var late = 0
+        var end = ""
+        while true {
+            end = await hears(mut d, mut silent)
+            if not starts_with(end, "0: ") { break }
+            late += 1
+        }
+        said = "{own} {left} {late > 0 and late < count} {end}"
+        fail disconnected
+    } catch _ { }
+    said
+}
+
+test "who does not read is let go when its channel is full, and holds up nobody" {
+    assert (catch await past_a_slow_one(20)) == ok("20 1 true closed 1000")
+}
+
+// Where both always have something, neither waits long: what is counted here is how many of the one are heard while something
+// of the other waits. A session that shut one side out would count on to 10,000.
+
+// Counts the items that come before the first message of its client. It goes on for a few items behind that message: they are numbered, so that none can go missing unseen.
+fn items_first(ask: mut fn(websocket.said[string]) -> option[websocket.heard[string]] needs { suspend, alloc }, _s: i64) -> vec[websocket.message]
+    needs { suspend, alloc }
+{
+    var next = websocket.said[string](send: [websocket.message.text("go")], tell: [])
+    var items = 0
+    var before: option[i64] = none
+    while items < unwrap_or(before, 10_000) + 20 {
+        let found = match await ask(next) { some(h) => move h, none => break }
+        next = websocket.said[string](send: [], tell: [])
+        match move found {
+            websocket.heard.message(_) => { before = some(items) },
+            item(number) => {
+                if number != "{items}" { return [websocket.message.text("after {items} came {number}")] }
+                items += 1
+            },
+        }
+    }
+    [websocket.message.text("{unwrap_or(before, items)}")]
+}
+
+// Counts the messages of its client that come before the first item, which the room offers once it has been told of one.
+fn messages_first(ask: mut fn(websocket.said[string]) -> option[websocket.heard[string]] needs { suspend, alloc }, _s: i64) -> vec[websocket.message]
+    needs { suspend, alloc }
+{
+    var next = websocket.said[string](send: [], tell: [])
+    var messages = 0
+    while messages < 10_000 {
+        let found = match await ask(next) { some(h) => move h, none => break }
+        next = websocket.said[string](send: [], tell: [])
+        match move found {
+            websocket.heard.message(_) => {
+                if messages == 0 { push(mut next.tell, "go") }
+                messages += 1
+            },
+            item(_) => break,
+        }
+    }
+    [websocket.message.text("{messages}")]
+}
+
+// Fills the channel of whoever joins with numbers in their order, at once and to the brim, and then keeps it full.
+fn floods(events: move channel.receiver[websocket.event[string, string]]) needs { suspend, par, alloc } {
+    for await e in events {
+        if move e is joined(m) {
+            var i = 0
+            while offer(m.to, "{i}") { i += 1 }
+            while true {
+                await send(m.to, "{i}") catch _ { break }
+                i += 1
+            }
+        }
+    }
+}
+
+// Offers one item to who has joined, for each thing that it says.
+fn answers_once(events: move channel.receiver[websocket.event[string, string]]) needs { suspend, par, alloc } {
+    var there: vec[websocket.member[string]] = []
+    for await e in events {
+        match move e {
+            joined(m) => push(mut there, move m),
+            told(_) => { for m in there { _ = offer(m.to, "item") } },
+        }
+    }
+}
+
+// A channel that is never empty, against a client with one message. It has room for more than is ever counted here.
+fn under_items() -> string fails net_err needs { suspend, par, io.net, io.clock, io.proc, io.rand, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    let channel(events, heard_by_room) = channel.new[websocket.event[string, string]](4)
+    var count = ""
+    await nursery n within sec(100) {
+        spawn(n, fn[move heard_by_room] { await floods(move heard_by_room) })
+        spawn(n, fn[move l, move events] { try await websocket.serve_room(move l, http.server_defaults(), websocket.defaults(), move events, 16_384, 0, page, items_first) })
+        var c = try await net.connect("127.0.0.1:80")
+        defer await net.close(move c)
+        var a = new_member()
+        _ = await hears(mut c, mut a)
+        _ = await hears(mut c, mut a)
+        await says(mut c, mut a, "m")
+        count = await hears(mut c, mut a)
+        fail disconnected
+    } catch _ { }
+    count
+}
+
+// A client whose messages never run out, against a channel with one item.
+fn under_messages() -> string fails net_err needs { suspend, par, io.net, io.clock, io.proc, io.rand, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    let channel(events, heard_by_room) = channel.new[websocket.event[string, string]](4)
+    var count = ""
+    await nursery n within sec(100) {
+        spawn(n, fn[move heard_by_room] { await answers_once(move heard_by_room) })
+        spawn(n, fn[move l, move events] { try await websocket.serve_room(move l, http.server_defaults(), websocket.defaults(), move events, 4, 0, page, messages_first) })
+        var c = try await net.connect("127.0.0.1:80")
+        defer await net.close(move c)
+        var a = new_member()
+        _ = await hears(mut c, mut a)
+        for _ in 0..3000 { websocket.send(mut a, websocket.message.text("m")) catch _ { } }
+        count = await hears(mut c, mut a)
+        fail disconnected
+    } catch _ { }
+    count
+}
+
+test "a channel that always has an item does not shut out the client" {
+    match catch await under_items() {
+        ok(items) => { assert unwrap_or(parse_i64(items), 10_000) <= 500 },
+        err(_) => { assert false },
+    }
+}
+
+test "a client that always has a message does not shut out the channel" {
+    match catch await under_messages() {
+        ok(messages) => { assert unwrap_or(parse_i64(messages), 10_000) <= 500 },
+        err(_) => { assert false },
+    }
+}
+
+// Says half a message and no more, and then nothing at all, not even to a ping. Both are told when their time is up.
+fn late() -> vec[string] fails net_err needs { suspend, par, io.net, io.clock, io.proc, io.rand, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    var got: vec[string] = []
+    await nursery n within sec(1000) {
+        spawn(n, fn[move l] { try await serves(move l, 8) })
+        var c = try await net.connect("127.0.0.1:80")
+        defer await net.close(move c)
+        var a = new_member()
+        _ = await hears(mut c, mut a)
+        try await net.write(mut c, [0x81, 0x85, 1, 2])
+        push(mut got, await hears(mut c, mut a))
+        var d = try await net.connect("127.0.0.1:80")
+        defer await net.close(move d)
+        var b = new_member()
+        _ = await hears(mut d, mut b)
+        // Nothing is answered here, so what comes is the ping, a minute from now, and then the close frame, a minute later.
+        let start = clock.now()
+        for _ in 0..2 {
+            let frame = try await net.read(mut d, 100)
+            push(mut got, "{if len(frame) > 0 { frame[0] } else { 0 }} {(clock.now() - start) / 1_000_000_000}")
+        }
+        fail disconnected
+    } catch _ { }
+    move got
+}
+
+test "a message has its time to come and silence has its end, also in a room" {
+    assert (catch await late()) == ok(["closed 1008", "137 60", "136 120"])
+}
+
+// Asked to end at 10 s, with 5 s of grace: a member of a room hears then that the server goes.
+fn at_the_end() -> string fails net_err needs { suspend, par, io.net, io.clock, io.proc, io.rand, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    var said = ""
+    await nursery n {
+        spawn(n, fn[mut said] {
+            var c = await net.connect("127.0.0.1:80") catch _ { return }
+            defer await net.close(move c)
+            var a = new_member()
+            _ = await hears(mut c, mut a)
+            let start = clock.now()
+            let heard = await hears(mut c, mut a)
+            said = "{heard} {(clock.now() - start) / 1_000_000_000}"
+        })
+        try await serves(move l, 8)
+    } catch _ { }
+    said
+}
+
+test "at the end a member of a room hears that the server goes" {
+    proc.pretend_asked(sec(10), stop)
+    assert (catch await at_the_end()) == ok("closed 1001 15")
+}
