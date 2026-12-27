@@ -15,6 +15,7 @@ fn works(millis: i64) needs { io.clock } {
 fn answer(m: http.message, s: named) -> http.reply needs { suspend, io.clock, alloc } {
     match http.path(m.head) {
         "/works" => works(400),
+        "/holds" => works(2000),
         "/waits" => await clock.sleep(ms(400)),
         "/breaks" => { return http.text(i64(m.body[len(m.body)]), "never") },
         "/never" => works(1_000_000),
@@ -31,7 +32,8 @@ pub fn main(args: vec[string]) needs { suspend, par, io.net.listen, io.clock, io
     var most = http.server_defaults()
     most.cores = unwrap_or(parse_i64(args[1]), 1)
     most.sessions = 40
-    most.grace = sec(2)
+    most.grace = sec(8)
+    most.work = sec(4)
     most.memory = mb(4)
     let l = await net.listen("127.0.0.1:0") catch e {
         term.print("{e}")

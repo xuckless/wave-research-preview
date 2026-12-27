@@ -4,6 +4,7 @@
 //! The source says what might trap. Then the function is compiled with a number of its own for each check, and what is
 //! gone from Clang's result cannot happen.
 
+use crate::system;
 use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
 use crate::check::{self, impl_types, peel};
 use crate::defs::{self, Def};
@@ -567,6 +568,9 @@ struct Measured {
 }
 
 fn measure(w: &World, p: &Program, f: &Func) -> Result<Measured, String> {
+    if let Some(why) = system::measuring() {
+        return Err(why);
+    }
     let refused = |r: Vec<(Span, String)>| format!("not yet in the C backend: {}", r.iter().map(|r| r.1.as_str()).collect::<Vec<_>>().join(", "));
     let Emitted { c, copies, .. } = emit::emit(w, p, Root::Measured(f), emit::Lowering::Machines, emit::Cut::Usual).map_err(refused)?;
     if copies.is_empty() {

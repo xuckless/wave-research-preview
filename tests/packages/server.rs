@@ -110,6 +110,7 @@ fn ci_has_a_plain_answer_where_there_is_little() {
     holds(&world.wave("app", &["ci", "app.wave"]), false, &["usage: "]);
 }
 
+#[cfg(unix)]
 #[test]
 fn what_a_test_has_started_ends_with_it() {
     let world = full("server_forks");

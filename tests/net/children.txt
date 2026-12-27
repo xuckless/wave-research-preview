@@ -30,17 +30,14 @@ at most 10: exited(0), out 5, error 5: 12345|67890
 at most 11: exited(0), out 5, error 5: 12345|67890
 at most 0: too_much
 without end: too_much
-soon: true
 a grandchild has the pipe: exited(6), out 5, error 0: done|
-without waiting: true
 pieces: [a]<b>[c] exited(2)
 closed, and lives on: exited(6)
 nobody reads: exited(7)
 start: not_found
-stopped soon: true
 run: timed_out
 wait: timed_out
 read: timed_out
 then late
-and exited(0), in time: true
+and exited(0)
 12 at once

@@ -24,6 +24,9 @@ pub mod inputs;
 mod library;
 mod loopback;
 mod net;
+#[cfg_attr(unix, path = "interp/os_unix.rs")]
+#[cfg_attr(windows, path = "interp/os_windows.rs")]
+mod os;
 mod proc;
 pub mod rand;
 mod stack;

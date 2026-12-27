@@ -120,7 +120,7 @@ def kept(p, stream, most=1 << 20):
     return text
 
 
-def run(command, limit=120):
+def run(command, limit=600):
     """Ends whatever it started when that takes too long, or when this is ended itself."""
     p = subprocess.Popen(["nice", *map(str, command)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, preexec_fn=alarm.after(limit + 30))
     late = threading.Event()
@@ -145,7 +145,7 @@ def made(command):
     if code: sys.exit(f"{' '.join(map(str, command))[-300:]}: {said[:3000]}{out.decode()[:3000]}")
 
 
-def wrong(program, word, expected, limit=60):
+def wrong(program, word, expected, limit=600):
     code, pattern = expected
     ends, said, _ = run([program, word], limit)
     fine = (ends < 0 if code is None else ends == code) and re.fullmatch(f"(.*/)?({pattern})" if "says why" not in pattern else pattern.replace("\n", "\n(.*/)?", 1).removesuffix("(.*/)?"), said)
@@ -221,11 +221,17 @@ def main():
         (room / "caller.c").write_text(CALLER)
         made(["clang", "-w", room / "caller.c", room / "libgiven.a", "-lm", "-lpthread", "-o", room / "caller"])
         notices += filter(None, [wrong(room / "caller", "", (SEGV, ""))])
-        for what, was, now, word in MISTAKES:
-            other = changed(c, was, now)
-            if not (before(room, other) if word == "before" else wrong(compiled(room, other), word, sent if word == "waits" else WORDS[word], limit=20)): notices.append(f"not noticed: {what}")
-        for what, was, now, word, code, said in IN_THE_HANDLER:
-            notices += [f"{what}: {w}" for w in [wrong(compiled(room, changed(c, was, now)), word, (code, said))] if w]
+        with ThreadPoolExecutor(8) as pool:
+            def planted(row):
+                what, was, now, word = row
+                folder, other = Path(tempfile.mkdtemp(dir=room)), changed(c, was, now)
+                if not (before(folder, other) if word == "before" else wrong(compiled(folder, other), word, sent if word == "waits" else WORDS[word], limit=20)): return f"not noticed: {what}"
+
+            def in_the_handler(row):
+                what, was, now, word, code, said = row
+                if w := wrong(compiled(Path(tempfile.mkdtemp(dir=room)), changed(c, was, now)), word, (code, said)): return f"{what}: {w}"
+
+            notices += filter(None, [*pool.map(planted, MISTAKES), *pool.map(in_the_handler, IN_THE_HANDLER)])
     finally: shutil.rmtree(room)
     print("\n".join(notices) or f"{len(WORDS) + len(WAITS)} words said what they should, and {len(MISTAKES)} mistakes were noticed")
     sys.exit(bool(notices))

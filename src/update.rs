@@ -1,5 +1,6 @@
 //! What a newer version of a dependency would change for this program, before anything is changed.
 
+use crate::paths;
 use crate::context;
 use crate::deps::{Consent, Not, Own, listed, new_trust, quoted, replaced, solve, with_row, with_trust};
 use crate::diag::Diag;
@@ -147,7 +148,7 @@ pub fn tried(project: &Project) -> Result<Tried, Not> {
     let mut told = BTreeSet::new();
     let mut seen = BTreeSet::new();
     for path in project.programs().map_err(|(path, e)| Not::Said(format!("{path}: {e}")))? {
-        let real = path.canonicalize().map_err(|e| Not::Said(format!("{}: {e}", path.display())))?;
+        let real = paths::canonical(&path).map_err(|e| Not::Said(format!("{}: {e}", path.display())))?;
         if seen.contains(&real) {
             continue;
         }
@@ -157,7 +158,7 @@ pub fn tried(project: &Project) -> Result<Tried, Not> {
         // In front of a program outside the package stands one more.
         let later = own.packages.len() - project.packages.len();
         let source = Arc::new(Source::load(&path_shown, &HashMap::from([(String::new(), text)]), own));
-        seen.extend(source.parts.iter().filter_map(|p| Path::new(&p.path).canonicalize().ok()));
+        seen.extend(source.parts.iter().filter_map(|p| paths::canonical(Path::new(&p.path)).ok()));
         let (checked, diags) = crate::examined(source.clone(), &crate::Todo::Check(vec![]));
         for d in diags.iter().filter(|d| d.refuses()) {
             if told.insert(shown(&source, d)) {

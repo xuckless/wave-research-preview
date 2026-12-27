@@ -1,6 +1,7 @@
 //! Changes the dependencies of a package: which versions a program is made of, and the commands that show a change and make
 //! it once its owner accepts.
 
+use crate::paths;
 use crate::ast::{Item, ItemKind};
 use crate::content;
 use crate::git::{self, Address};
@@ -212,7 +213,7 @@ impl Own {
     /// The package with these settings, which are not written yet.
     pub fn draft(&self, settings: String) -> Result<Found, Not> {
         let folder = if self.folder.as_os_str().is_empty() { Path::new(".") } else { &self.folder };
-        let real = folder.canonicalize().map_err(|e| format!("{}: {e}", folder.display()))?;
+        let real = paths::canonical(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         Ok(Found::new(self.folder.clone(), self.manifest.with(&real, settings)?, Came::Asked))
     }
 

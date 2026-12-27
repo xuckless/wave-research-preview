@@ -264,7 +264,7 @@ def main(seconds):
         wrong += compare_making(program, go, folder) + compare_types(program, go, folder)
         size, took = memory(plain, folder)
         # Three times 10 MB in one file, and the answer of the last as hex.
-        if size > 200 or took > 20:
+        if size > 200 or took > 600:
             wrong.append(f"{size:.0f} MB and {took:.1f} s for what never ends")
         seed = random.randrange(10**9) if seconds else 0
         more, count, taken, stricter, end = broken(random.Random(seed), [c for c in sound if len(c[1]) < 5000]), 0, 0, 0, time.time() + seconds

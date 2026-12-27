@@ -4,6 +4,8 @@ mod callback;
 mod carry;
 mod ceiling;
 mod check;
+/// `wave ci` compiles and runs, which Windows cannot yet (`system.rs`).
+#[cfg(unix)]
 mod ci;
 mod clause;
 mod content;
@@ -17,6 +19,7 @@ mod driver;
 mod dump;
 mod edit;
 mod emit;
+mod entropy;
 mod explain;
 mod export;
 mod facts;
@@ -36,6 +39,7 @@ mod native;
 mod new;
 mod package;
 mod parse;
+mod paths;
 mod place;
 mod project;
 mod promise;
@@ -49,6 +53,7 @@ mod sha256;
 mod size;
 mod source;
 mod store;
+mod system;
 mod table;
 mod trial;
 mod types;
@@ -160,10 +165,15 @@ fn command() -> ExitCode {
     if let ["new", rest @ ..] = &words[..] && let Some(wanted) = new::New::read(rest) {
         return told(new::new(&wanted).map_err(deps::Not::Said));
     }
+    if let Some(why) = words.first().and_then(|word| system::command(word)) {
+        eprintln!("{why}");
+        return ExitCode::from(2);
+    }
     if let Some(done) = depends(&words) {
         return told(done);
     }
     match words[..] {
+        #[cfg(unix)]
         ["ci"] => return ci::ci(),
         ["cache"] => return told(cache::shown().map_err(deps::Not::Said)),
         ["cache", "clean"] => return told(cache::clean().map_err(deps::Not::Said)),
@@ -276,7 +286,7 @@ fn told_all(faults: Vec<Fault>) -> ExitCode {
 fn each_program(project: &Project, mut one: impl FnMut(&str) -> Vec<std::path::PathBuf>) -> Result<(), Fault> {
     let mut read = HashSet::new();
     for path in project.programs().map_err(|(path, e)| Fault::io(&path, e))? {
-        if !path.canonicalize().is_ok_and(|p| read.contains(&p)) {
+        if !paths::canonical(&path).is_ok_and(|p| read.contains(&p)) {
             read.extend(one(&path.display().to_string()));
         }
     }
@@ -365,6 +375,8 @@ fn layout(path: &str) -> Result<(String, String), Fault> {
 /// What `check` found in one program, which is there if it can be compiled.
 struct Look {
     source: Arc<Source>,
+    /// Only `wave ci` takes it, which Windows has not.
+    #[cfg_attr(windows, allow(dead_code))]
     program: Option<(types::World, hir::Program)>,
     /// Whether nothing refuses it, told here or before.
     fine: bool,
@@ -395,7 +407,7 @@ impl Look {
 
     /// The files of the package that it is made of.
     fn files(&self) -> Vec<std::path::PathBuf> {
-        self.source.parts.iter().filter(|p| p.package == 0).filter_map(|p| std::path::Path::new(&p.path).canonicalize().ok()).collect()
+        self.source.parts.iter().filter(|p| p.package == 0).filter_map(|p| paths::canonical(std::path::Path::new(&p.path)).ok()).collect()
     }
 }
 
@@ -462,8 +474,12 @@ fn with_program(path: &str, args: &[String], todo: Todo) -> ExitCode {
     if let Todo::Build(build) = todo {
         return build.make(&world, &mut program, path).map_or_else(told_all, |()| ExitCode::SUCCESS);
     }
-    if let Err(fault) = begins(&program, path) {
-        return fault.tell(false);
+    let start = match begins(&program, path) {
+        Ok(start) => start,
+        Err(fault) => return fault.tell(false),
+    };
+    if let Some(why) = system::run(&start.sig.needs) {
+        return Fault::Said(format!("{path}: {why}"), 2).tell(false);
     }
     // The program's own name comes first, as everywhere.
     let order = if let Todo::Run(Some(seed)) = todo { Order::Played(seed) } else { Order::Real };
@@ -477,9 +493,9 @@ fn with_program(path: &str, args: &[String], todo: Todo) -> ExitCode {
 }
 
 /// Whether there is something to start.
-fn begins(program: &hir::Program, path: &str) -> Result<(), Fault> {
-    let main = program.fns.iter().any(|f| f.module.is_empty() && f.name == "main" && f.sig.kind == ast::FnKind::Plain);
-    if main { Ok(()) } else { Err(Fault::Said(format!("{path} has no `fn main`"), 2)) }
+fn begins<'p>(program: &'p hir::Program, path: &str) -> Result<&'p hir::Func, Fault> {
+    let main = program.fns.iter().find(|f| f.module.is_empty() && f.name == "main" && f.sig.kind == ast::FnKind::Plain);
+    main.ok_or_else(|| Fault::Said(format!("{path} has no `fn main`"), 2))
 }
 
 /// Tells what is wrong in a `wave.toml`. A record for agents names a file only beside the root's, so its message says it.
@@ -1376,4 +1392,22 @@ fn try_examples(world: &types::World, program: &hir::Program, seed: u64) -> Vec<
     let jobs = examples.len() + program.tests.len();
     let found = crew::all(jobs, || (), |(), i| examples.get(i).map_or_else(|| test(&program.tests[i - examples.len()]), |(f, e)| example(f, e)));
     found.into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Class, Diag, Offer, ast, diag, together};
+
+    /// What keeps a file with very many fixes from taking minutes: those in different places are tried in one check.
+    #[test]
+    fn fixes_at_different_places_are_tried_together() {
+        let at = |n: usize| ast::Span { line: 1, col: 1, start: 2 * n, end: 2 * n };
+        let diags: Vec<Diag> = (0..2000).map(|n| {
+            let mut d = Diag::new("E0701", at(n), String::new());
+            d.fixes.push(diag::Fix { class: Class::Mechanical, note: String::new(), edits: vec![diag::Edit::Replace(at(n), "await ".into())] });
+            d
+        }).collect();
+        let mut offers: Vec<Offer> = (0..diags.len()).map(|d| (d, 0)).collect();
+        assert_eq!((together(&diags, &mut offers).len(), offers.len()), (diags.len(), 0));
+    }
 }

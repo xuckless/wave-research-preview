@@ -7,6 +7,7 @@ use crate::ast::Span;
 use crate::diag::{Diag, distance};
 use crate::lex::unseen;
 use crate::native;
+use crate::paths;
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "wave.toml";
@@ -142,7 +143,7 @@ impl Read {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             text => text.map_err(unread)?,
         };
-        let folder = path.canonicalize().map_err(unread)?.parent().unwrap().to_path_buf();
+        let folder = paths::canonical(path).map_err(unread)?.parent().unwrap().to_path_buf();
         Read::text(path.display().to_string(), &folder, text).map(Some)
     }
 
@@ -327,7 +328,7 @@ fn inside(folder: &Path, name: &str) -> Result<Option<PathBuf>, String> {
     if !stays(name) {
         return Err(format!("`{name}` is no path below the folder of `{FILE}`: it has a `..`, starts with `/`, or has a character that is not for paths here"));
     }
-    match folder.join(name).canonicalize() {
+    match paths::canonical(&folder.join(name)) {
         Ok(file) if !file.starts_with(folder) => Err(format!("`{name}` is a link that leads out of the folder of `{FILE}`")),
         Ok(file) if file.is_file() => Ok(Some(file)),
         Ok(_) | Err(_) => Ok(None),
@@ -337,7 +338,7 @@ fn inside(folder: &Path, name: &str) -> Result<Option<PathBuf>, String> {
 fn header(folder: &Path, name: &str, system: bool) -> Result<String, String> {
     match inside(folder, name)? {
         // Text in an `#include` has no escapes.
-        Some(file) => file.to_str().filter(|f| !f.contains(['"', '\\', '\n'])).map(|f| format!("\"{f}\"")).ok_or(format!("C cannot include `{name}`, because of a character in the path of its folder")),
+        Some(file) => file.to_str().map(paths::slashed).filter(|f| !f.contains(['"', '\\', '\n'])).map(|f| format!("\"{f}\"")).ok_or(format!("C cannot include `{name}`, because of a character in the path of its folder")),
         None if system => Ok(format!("<{name}>")),
         None => Err(format!("there is no file `{name}` beside `{FILE}`")),
     }

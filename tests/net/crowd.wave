@@ -34,31 +34,47 @@ fn once(i: i64) -> bool fails proc_err needs { suspend, io.proc, alloc } {
     how == exited(i % 100) and unwrap_or(string.from_bytes(said), "") == "item {i}\n"
 }
 
-fn starts(to: move channel.sender[proc.child]) fails proc_err | channel.closed needs { suspend, io.proc, alloc } {
+// A child and what was read of it where it was started. How much that is depends on how busy the machine is.
+type begun = linear struct { child: proc.child, said: vec[u8] }
+
+fn starts(to: move channel.sender[begun]) fails proc_err | channel.closed needs { suspend, io.proc, alloc } {
     for _ in 0..60 {
         with slot = try await reserve(to) {
             var c = try await proc.start(sh("echo soon; sleep 0.05; echo later; exit 7"))
             errdefer await proc.stop(move c)
-            _ = await proc.read(mut c)
-            put(move slot, move c)
+            var said: vec[u8] = vec.new()
+            match await proc.read(mut c) {
+                some(out(b)) => { append(mut said, b) },
+                some(error(_)) => { },
+                none => { },
+            }
+            put(move slot, begun(child: move c, said: move said))
         }
     }
 }
 
 // Whether the rest of it and its end reach a thread that did not start it.
-fn ends(c: move proc.child) -> bool needs { suspend, alloc } {
+fn ends(b: move begun) -> bool needs { suspend, alloc } {
+    let begun(c, start) = move b
     var child = move c
+    var said = move start
     defer await proc.stop(move child)
-    match await proc.read(mut child) {
-        some(out(b)) => unwrap_or(string.from_bytes(b), "") == "later\n" and not is_some(await proc.read(mut child)),
-        some(error(_)) => false,
-        none => false,
+    while true {
+        match await proc.read(mut child) {
+            some(out(x)) => { append(mut said, x) },
+            some(error(_)) => { return false },
+            none => { break },
+        }
     }
+    unwrap_or(string.from_bytes(said), "") == "soon\nlater\n"
 }
 
 fn handed_over(right: atomic[i64]) fails proc_err | channel.closed needs { suspend, io.proc, par, alloc } {
-    let channel(to, from) = channel.new[proc.child](1)
-    defer await drain(move from, fn(c: move proc.child) { await proc.stop(move c) })
+    let channel(to, from) = channel.new[begun](1)
+    defer await drain(move from, fn(b: move begun) {
+        let begun(c, _) = move b
+        await proc.stop(move c)
+    })
     try await nursery n {
         spawn(n, fn[move to] { try await starts(move to) })
         await par for _ in 0..6 {

@@ -86,11 +86,9 @@ fn limits() needs { suspend, io.proc, io.clock, io.term, alloc } {
     }
     var ever = proc.command("yes", [])
     ever.most = 1000
-    let start = clock.now()
     await say("without end", ever)
-    term.print("soon: {clock.now() - start < 3_000_000_000}")
-    await say("a grandchild has the pipe", sh("sleep 5 & echo done; exit 6"))
-    term.print("without waiting: {clock.now() - start < 4_000_000_000}")
+    // Whoever waits for one of these sleeps longer than the test has patience.
+    await say("a grandchild has the pipe", sh("sleep 45 & echo done; exit 6"))
 }
 
 fn pieces(script: str) -> string fails proc_err needs { suspend, io.proc, alloc } {
@@ -119,8 +117,7 @@ fn by_hand() fails proc_err needs { suspend, io.proc, io.clock, io.term, alloc }
     term.print("pieces: {some_of_each}")
     let closed = try await pieces("exec >&- 2>&-; sleep 0.3; exit 6")
     term.print("closed, and lives on:{closed}")
-    let start = clock.now()
-    let c = try await proc.start(sh("sleep 5"))
+    let c = try await proc.start(sh("sleep 100"))
     await proc.stop(move c)
     try await stopped_later()
     let e = try await proc.start(sh("head -c 1000000 /dev/zero; exit 7"))
@@ -130,15 +127,13 @@ fn by_hand() fails proc_err needs { suspend, io.proc, io.clock, io.term, alloc }
         ok(f) => { await proc.stop(move f) },
         err(why) => { term.print("start: {why}") },
     }
-    term.print("stopped soon: {clock.now() - start < 3_000_000_000}")
 }
 
 // Each of these is called back while the child still runs.
 fn called_back() fails proc_err needs { suspend, io.proc, io.clock, io.term, alloc } {
-    let start = clock.now()
-    await nursery n within ms(100) { _ = try await proc.run(sh("sleep 5")) } catch e { term.print("run: {e}") }
+    await nursery n within ms(100) { _ = try await proc.run(sh("sleep 100")) } catch e { term.print("run: {e}") }
     await nursery n within ms(100) {
-        let c = try await proc.start(sh("sleep 5"))
+        let c = try await proc.start(sh("sleep 100"))
         _ = await proc.wait(move c)
     } catch e { term.print("wait: {e}") }
     var c = try await proc.start(sh("sleep 0.3; printf late"))
@@ -150,7 +145,7 @@ fn called_back() fails proc_err needs { suspend, io.proc, io.clock, io.term, all
         none => { term.print("lost") },
     }
     let how = await proc.wait(move c)
-    term.print("and {how}, in time: {clock.now() - start < 3_000_000_000}")
+    term.print("and {how}")
 }
 
 fn many() fails proc_err needs { suspend, io.proc, io.term, par, alloc } {

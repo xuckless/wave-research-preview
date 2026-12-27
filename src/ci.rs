@@ -4,6 +4,7 @@
 use crate::crew::{self, Turn};
 use crate::deps::{self, Own};
 use crate::diag::Diag;
+use crate::entropy;
 use crate::package::file_of;
 use crate::project::{self, Project};
 use crate::publish::{self, PROMISES};
@@ -13,7 +14,7 @@ use crate::unseen::harmless;
 use crate::update::one_line;
 use crate::{Build, Fault, Look, Made, TRAPPED, Todo, check, each_program, emit, export, hir, layout, load, package, types};
 use std::collections::HashSet;
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,6 @@ use std::time::{Duration, Instant};
 
 unsafe extern "C" {
     fn dup2(from: c_int, to: c_int) -> c_int;
-    fn getentropy(to: *mut c_void, len: usize) -> c_int;
     fn kill(pid: c_int, signal: c_int) -> c_int;
     fn raise(signal: c_int) -> c_int;
     fn signal(which: c_int, how: usize) -> usize;
@@ -200,8 +200,7 @@ fn counted(n: usize, what: &str) -> String {
 /// A word that is another one each time.
 fn nobody_knows() -> String {
     let mut bytes = [0u8; 16];
-    // SAFETY: there is room for so many.
-    assert!(unsafe { getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } == 0, "the system has no random numbers");
+    assert!(entropy::fill(&mut bytes), "the system has no random numbers");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -540,7 +539,7 @@ fn placed(file: &str) -> String {
 mod tests {
     use super::{Finding, Stand, command, ended_within, stands};
     use std::process::Command;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     #[test]
     fn nothing_in_a_finding_is_a_command() {
@@ -558,15 +557,14 @@ mod tests {
 
     #[test]
     fn what_ends_takes_along_all_that_it_started() {
-        for (script, limit) in [("sleep 60 & sleep 60", Duration::from_millis(100)), ("sleep 60 & exit 3", Duration::from_secs(50))] {
-            // All of them hold the pipe, so it ends with the last.
+        for (script, limit) in [("(sleep 60; echo) & sleep 60", Duration::from_millis(100)), ("(sleep 60; echo) & exit 3", Duration::from_secs(50))] {
+            // All of them hold the pipe, so it ends with the last, and one that was left behind writes into it first.
             let (mut hears, says) = std::io::pipe().unwrap();
             let mut command = Command::new("sh");
             command.args(["-c", script]).stdout(says);
-            let (start, ended) = (Instant::now(), ended_within(&mut command, limit).unwrap());
+            let ended = ended_within(&mut command, limit).unwrap();
             drop(command);
             assert_eq!(std::io::Read::read(&mut hears, &mut [0]).unwrap(), 0);
-            assert!(start.elapsed() < Duration::from_secs(50));
             assert_eq!(ended.and_then(|e| e.code()), script.ends_with('3').then_some(3));
         }
     }

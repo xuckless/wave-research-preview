@@ -19,8 +19,8 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import cache, parse, split, verdict
-from shapes import told
+import cache, parse, verdict
+from verdict import told
 
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"
@@ -32,6 +32,29 @@ ODD = ["\0", "\t", "\r", "\r\n", "\u200b", "\u200d", "\u202e", "\u00ad", "// \U0
 WORDS = sorted(parse.KEYWORDS) + ["..", "->", "=>", "+%", "(", ")", "[", "]", "{", "}", ",", ":", "?", "|", "=", "\n", "-", "~", "self", "result", "some", "none", "unit", "i64", "str", "main"]
 # How long a command may take. One that Clang works for takes longer.
 LIMIT, LONG = 60, 180
+
+
+def pieces(text):
+    """The text as (kind, text) without losing anything. A value inside of a text comes as pieces of its own."""
+    out, i, plain = [], 0, 0
+    while i < len(text):
+        m = parse.TOK.match(text, i)
+        kind, end = m.lastgroup, m.end()
+        if kind == "str":
+            end = parse.text_end(text, i, 0)[0]
+            at = i
+            while at < end:
+                if text[at] == "\\": at += 3 if text.startswith("\\u{", at) else 2
+                elif text[at] == "{":
+                    close = parse.value_end(text, at, 0, 0)
+                    out += [("text", text[i:at + 1]), *pieces(text[at + 1:close - 1])]
+                    i = at = close - 1
+                    at += 1
+                else: at += 1
+        elif kind == "raw": end = parse.raw_end(text, i, 0)
+        out.append((kind, text[i:end]))
+        i = end
+    return out
 
 
 class Wave:
@@ -75,7 +98,7 @@ def damaged(seed):
     r = random.Random(seed)
     source = r.choice(SOURCES)
     if r.random() < 0.05: return source + deep(r)
-    try: parts = [t for _, t in split.pieces(source)]
+    try: parts = [t for _, t in pieces(source)]
     except (parse.SyntaxErr, AttributeError): parts = list(source)
     for _ in range(r.choice([0, 1, 1, 1, 2, 3])):
         solid = [i for i, t in enumerate(parts) if t.strip()] or [0]
@@ -188,7 +211,7 @@ def moved(r, lines):
 
 def renamed(r, text):
     """Changes to the names, numbers and signs of one definition."""
-    parts = split.pieces(text)
+    parts = pieces(text)
     tops = [0] + [i for i in range(1, len(parts)) if parts[i - 1][1] == "\n" and parts[i][1].strip() and parts[i][1] not in "})]"] + [len(parts)]
     k = r.randrange(len(tops) - 1)
     here = range(tops[k], tops[k + 1])
@@ -268,7 +291,7 @@ def tree(source):
 
 
 def comments(source):
-    return [t.rstrip() for k, t in split.pieces(source) if k == "ws" and t.startswith("//")]
+    return [t.rstrip() for k, t in pieces(source) if k == "ws" and t.startswith("//")]
 
 
 def records(wave, path):

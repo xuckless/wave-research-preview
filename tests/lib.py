@@ -4,7 +4,7 @@
                                   linked both ways, and under the sanitizers
   python3 tests/lib.py mistakes   each of MISTAKES put into a copy of the C, which some case has to notice
 
-JOBS says how many programs are built and run at once, 2 if it does not. `cargo build` comes first.
+JOBS says how many programs are built and run at once, 8 if it does not. `cargo build` comes first.
 """
 import functools, os, re, shutil, subprocess, sys, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
@@ -16,7 +16,7 @@ import cache
 HERE = os.path.join(ROOT, "tests", "lib")
 DRIVER = os.path.join(ROOT, "vendor", "libratev")
 WAVE = os.environ.get("WAVE", os.path.join(ROOT, "target", "debug", "wave"))
-JOBS = int(os.environ.get("JOBS", 2))
+JOBS = int(os.environ.get("JOBS", 8))
 MAC = sys.platform == "darwin"
 SHARED = "dylib" if MAC else "so"
 STRICT = ["-Wall", "-Wextra", "-Wpedantic", "-Werror"]
