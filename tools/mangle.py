@@ -29,7 +29,7 @@ FOLDERS = ["src/std", "tests/run", "tests/tasks", "tests/reject", "tests/reject"
 SOURCES = [p.read_text() for f in FOLDERS for p in sorted((ROOT / f).glob("*.wave"))] + re.findall(r"```lang\n(.*?)```", (ROOT / "SPEC.md").read_text(), re.S)
 # What stands in few programs or in none.
 ODD = ["\0", "\t", "\r", "\r\n", "\u200b", "\u200d", "\u202e", "\u00ad", "// \U000e0041", "\"\U000e0101\"", "\"\ufe0f\"", "\u2066", "\u200f", "// \u202e", "\"\u2069\"", "\ufeff", "é", "ñame", "x²", "а", "\U0001f600", "\x7f", "'", '"', "\\", "#", "`", ";", "$", "@", "//", "r#\"", "\"#", "'\\u{d800}'", '"\\u{110000}"', "0x", "0b2", "1e999", "1__0", "1e", ".5", "5.", "9223372036854775808", "340282366920938463463374607431768211456", "''", "'ab'"]
-WORDS = sorted(parse.KEYWORDS) + ["..", "->", "=>", "+%", "(", ")", "[", "]", "{", "}", ",", ":", "?", "|", "=", "\n", "-", "~", "self", "result", "some", "none", "unit", "i64", "str", "main"]
+WORDS = sorted(parse.KEYWORDS | parse.FREE) + ["..", "->", "=>", "+%", "(", ")", "[", "]", "{", "}", ",", ":", "?", "|", "=", "\n", "-", "~", "self", "result", "some", "none", "unit", "i64", "str", "main"]
 # How long a command may take. One that Clang works for takes longer.
 LIMIT, LONG = 60, 180
 
@@ -294,6 +294,35 @@ def comments(source):
     return [t.rstrip() for k, t in pieces(source) if k == "ws" and t.startswith("//")]
 
 
+# Names that a parser asks for by what they are, or has a hint about.
+MEANT = {"_", "is", "as", "from", "id", "raise", "throw"}
+
+
+def freed(wave, path, source, r):
+    """A name of the program becomes a free word, and both parsers read what they read with a name of the same length, which
+    means nothing, in its place."""
+    try: parts = pieces(source)
+    except (parse.SyntaxErr, AttributeError): return
+    names = sorted({t for k, t in parts if k == "name"})
+    if not (old := [n for n in names if n not in MEANT | parse.FREE]): return
+    old, word = r.choice(old), r.choice(sorted(parse.FREE - set(names)) or [""])
+    plain = "z" * len(word)
+    if not word or plain in source: return
+    said = []
+    for new in (plain, word):
+        text = "".join(new if k == "name" and t == old else t for k, t in parts)
+        copy = beside(path, "freed")
+        copy.write_text(text, newline="")
+        _, out, _ = sane(wave("dump", copy), "dump")
+        said.append((tree(text), out))
+    (ours, dump), (theirs, other) = said
+    if ours is None: return
+    put = lambda t: type(t)(map(put, t)) if isinstance(t, (list, tuple)) else t.replace(plain, word) if isinstance(t, str) else t
+    demand(put(ours) == theirs, f"parse.py reads another tree where `{old}` is called `{word}`")
+    demand(dump.replace(plain, word) == other, f"wave reads something else where `{old}` is called `{word}`")
+    seen_by["names freed"] += 1
+
+
 def records(wave, path):
     code, out, _ = sane(wave("check", "--json", path), "check --json")
     try: found = [json.loads(l) for l in out.splitlines()]
@@ -384,6 +413,7 @@ def one(seed, folder, wave=Wave()):
         seen = records(wave, path)
         demand((code == 0) == all(not d["code"].startswith("E") for d in seen), "check and check --json do not agree")
         parses = formatted(wave, path, source, seen)
+        freed(wave, path, source, r)
         repaired(wave, path, source, seen, parses, r)
         if names := names_in(source):
             code, out, _ = sane(wave("context", path, f"m{seed}.{r.choice(names)}", "--budget", str(r.choice([0, 100, 4000]))), "context")
@@ -463,7 +493,7 @@ def main():
     seconds, first = float((sys.argv[1:2] or [60])[0]), int((sys.argv[2:3] or [random.randrange(10**6)])[0])
     tried, wrong = search(seconds, first, folder)
     codes = [c for c in seen_by if re.fullmatch(r"E\d+", c)]
-    line = (f"from seed {first}: {tried} damaged programs, {', '.join(f'{seen_by[k]} {k}' for k in ('laid out', 'fixed', 'offered fixes', 'accepted', 'compiled', 'runs compared'))}, {len(codes)} error codes seen, {len(wrong)} findings")
+    line = (f"from seed {first}: {tried} damaged programs, {', '.join(f'{seen_by[k]} {k}' for k in ('laid out', 'names freed', 'fixed', 'offered fixes', 'accepted', 'compiled', 'runs compared'))}, {len(codes)} error codes seen, {len(wrong)} findings")
     if not wrong: shutil.rmtree(folder)
     return verdict.over(tried, wrong, line)
 
