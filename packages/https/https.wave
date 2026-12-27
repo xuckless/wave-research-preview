@@ -7,9 +7,9 @@
 // the handshake a byte at a time, has the time for a head.
 import http
 import net
-import signal
 import tls
 import url
+import websocket
 
 // What this speaks, by the names of RFC 7301.
 const protocols: array[string, 1] = ["http/1.1"]
@@ -68,9 +68,8 @@ pub fn serve[s: isolate.value](
 ) fails net_err | tls.setup_err needs { suspend, await answer, par, io.net.listen, io.clock, io.proc, io.rand, alloc }
     requires most.sessions > 0 and most.cores > 0
 {
-    // Says what is wrong with them before anybody is answered.
-    match catch tls.new_identity(chain, key, protocols) {
-        ok(made) => tls.close_identity(move made),
+    match catch checked(chain, key) {
+        ok(_) => { },
         err(e) => {
             await net.close(move l)
             fail e
@@ -79,39 +78,69 @@ pub fn serve[s: isolate.value](
     let http.front(door, house) = http.new_house(most)
     await nursery both {
         spawn(both, fn[move l, move door] { try await http.keep_door(move l, move door, house) })
-        // As in `http.serve`, with TLS between. Each core has its identity: C may not be shared by what a `par for` runs.
+        // Each core has its identity: C may not be shared by what a `par for` runs.
         await par for nth in 0..most.cores {
-            let given = http.move_in(house, nth, most)
-            defer await drain(move given, fn(c: move net.conn) { await net.close(move c) })
             var id = try tls.new_identity(chain, key, protocols)
             defer tls.close_identity(move id)
-            let left = signal.new()
-            await nursery sessions {
-                for await c in given {
-                    spawn(sessions, fn[move c] {
-                        await session(move c, most, id, settings, answer)
-                        http.gone_home(house, nth, left)
-                    })
+            await http.core(house, nth, most, fn(c: move net.conn) {
+                match catch tls.server(id) {
+                    ok(made) => {
+                        var t = move made
+                        defer tls.close_session(move t)
+                        var open = http.linked(move c)
+                        defer await http.unlink(move open)
+                        _ = await http.converse(mut open, most, settings, answer, fn[mut t](op: move http.wire_op) { through(mut t, move op) })
+                    },
+                    err(_) => await net.close(move c),
                 }
-                // Nobody new comes.
-                try await nursery n within most.grace { await http.last_ones(house, nth, left) }
-            } catch _ { }
+            })
         }
     } catch e { fail move e }
 }
 
-fn session[s: isolate.value](
-    c: move net.conn, most: http.server_limits, id: tls.identity, settings: s,
+// `websocket.serve` with TLS in between: `wss`.
+pub fn serve_sockets[s: isolate.value](
+    l: move net.listener, most: http.server_limits, chain: slice[u8], key: slice[u8], sockets: websocket.limits, settings: s,
     answer: fnptr(http.message, s) -> http.reply needs { suspend, io, par, alloc },
-) needs { suspend, await answer, io.clock, io.rand, alloc } {
-    match catch tls.server(id) {
-        ok(made) => {
-            var t = move made
-            defer tls.close_session(move t)
-            await http.converse(move c, most, settings, answer, fn[mut t](op: move http.wire_op) { through(mut t, move op) })
+    talk: fnptr(mut fn(vec[websocket.message]) -> option[websocket.message] needs { suspend, alloc }, s) -> vec[websocket.message] needs { suspend, io, par, alloc },
+) fails net_err | tls.setup_err needs { suspend, await answer, await talk, par, io.net.listen, io.clock, io.proc, io.rand, alloc }
+    requires most.sessions > 0 and most.cores > 0
+{
+    match catch checked(chain, key) {
+        ok(_) => { },
+        err(e) => {
+            await net.close(move l)
+            fail e
         },
-        err(_) => await net.close(move c),
     }
+    let http.front(door, house) = http.new_house(most)
+    await nursery both {
+        spawn(both, fn[move l, move door] { try await http.keep_door(move l, move door, house) })
+        await par for nth in 0..most.cores {
+            var id = try tls.new_identity(chain, key, protocols)
+            defer tls.close_identity(move id)
+            await http.core(house, nth, most, fn(c: move net.conn) {
+                match catch tls.server(id) {
+                    ok(made) => {
+                        var t = move made
+                        defer tls.close_session(move t)
+                        var open = http.linked(move c)
+                        defer await http.unlink(move open)
+                        match await http.converse(mut open, most, settings, answer, fn[mut t](op: move http.wire_op) { through(mut t, move op) }) {
+                            some(rest) => await websocket.attend(mut open, fn[mut t](op: move http.wire_op) { through(mut t, move op) }, rest, most, sockets, settings, talk),
+                            none => { },
+                        }
+                    },
+                    err(_) => await net.close(move c),
+                }
+            })
+        }
+    } catch e { fail move e }
+}
+
+// Says what is wrong with them before anybody is answered.
+fn checked(chain: slice[u8], key: slice[u8]) fails tls.setup_err needs { alloc } {
+    tls.close_identity(try tls.new_identity(chain, key, protocols))
 }
 
 // ---- A client

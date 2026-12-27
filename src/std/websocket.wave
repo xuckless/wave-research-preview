@@ -16,8 +16,12 @@
 //
 // `serve` does all that for the connections of a server, beside `http.serve`.
 import checksums
+import clock
 import encodings
 import http
+import isolate
+import net
+import proc
 import rand
 import utf8
 
@@ -496,6 +500,174 @@ pub fn close(s: mut socket, code: i64, reason: str) needs { io.rand, alloc }
     s.stage = closing
 }
 
+// ---- A server, beside `http.serve`
+
+// What a session does: it is given `ask`, which sends the messages that it is handed and then gives the next one that comes, or
+// none once the connection is over. What it returns is sent last, and then the connection is closed with 1000. Pings are answered
+// without its doing.
+//
+//     fn echo(ask: mut fn(vec[websocket.message]) -> option[websocket.message] needs { suspend, alloc }, _s: settings) -> vec[websocket.message]
+//         needs { suspend, alloc }
+//     {
+//         var out: vec[websocket.message] = []
+//         while true {
+//             let m = match await ask(out) { some(m) => m, none => break }
+//             out = [move m]
+//         }
+//         []
+//     }
+// `http.serve`, where `answer` may give a connection to `talk` by the reply that `accept` makes of a request. That is where it says
+// who may connect.
+//
+// Each such connection has a place among the sessions, and an isolate, in which `talk` runs: a mistake there, or too much memory or
+// time, closes that one connection with 1011. The times are those of `http`: a connection that rests is asked after `idle` by a
+// ping and after as long again closed, a message that has begun has `body` to come whole, what is sent has `reply`, and after a close
+// frame the other side has `goodbye`. Those who are talking when the program is asked to end have the time of grace and hear 1001.
+pub fn serve[s: isolate.value](
+    l: move net.listener, most: http.server_limits, sockets: limits, settings: s, answer: fnptr(http.message, s) -> http.reply needs { suspend, io, par, alloc },
+    talk: fnptr(mut fn(vec[message]) -> option[message] needs { suspend, alloc }, s) -> vec[message] needs { suspend, io, par, alloc },
+) fails net_err needs { suspend, await answer, await talk, par, io.net.listen, io.clock, io.proc, io.rand, alloc }
+    requires most.sessions > 0 and most.cores > 0
+{
+    let http.front(door, house) = http.new_house(most)
+    await nursery both {
+        spawn(both, fn[move l, move door] { try await http.keep_door(move l, move door, house) })
+        await par for nth in 0..most.cores {
+            await http.core(house, nth, most, fn(c: move net.conn) {
+                var open = http.linked(move c)
+                defer await http.unlink(move open)
+                match await http.converse(mut open, most, settings, answer, http.plain) {
+                    some(rest) => await attend(mut open, http.plain, rest, most, sockets, settings, talk),
+                    none => { },
+                }
+            })
+        }
+    } catch e { fail move e }
+}
+
+// What one session has besides its connection.
+type talking = struct { socket: socket, asked_after: bool }
+
+// A session on a connection that has switched, with `wire` between them, and what the client sent behind its request. `serve` calls
+// this for each, and leaves the closing of the connection to whoever opened it.
+pub fn attend[s: isolate.value](
+    l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, rest: slice[u8], most: http.server_limits, sockets: limits, settings: s,
+    talk: fnptr(mut fn(vec[message]) -> option[message] needs { suspend, alloc }, s) -> vec[message] needs { suspend, io, par, alloc },
+) needs { suspend, await talk, wire, io.clock, io.rand, alloc }
+    changes l, wire
+{
+    var t = talking(socket: new_open(server, sockets, rest), asked_after: false)
+    // Where the time of grace is over, this is all that it hears.
+    defer await leave(mut l, mut wire, mut t, most, 1001)
+    match catch await isolate.run(most.memory, most.work, session, isolate.outside(fn[mut l, mut wire, mut t](out: vec[message]) {
+        await turn(mut l, mut wire, mut t, most, out)
+    }), settings, talk) {
+        ok(last) => {
+            for m in last { send(mut t.socket, m) catch _ { } }
+            await leave(mut l, mut wire, mut t, most, 1000)
+        },
+        err(_) => await leave(mut l, mut wire, mut t, most, 1011),
+    }
+}
+
+// The work of one session.
+fn session[s: isolate.value](
+    ask: mut fn(vec[message]) -> option[message] needs { suspend, alloc }, settings: s,
+    talk: fnptr(mut fn(vec[message]) -> option[message] needs { suspend, alloc }, s) -> vec[message] needs { suspend, io, par, alloc },
+) -> vec[message] needs { suspend, await talk, alloc } {
+    await box talk(mut ask, settings)
+}
+
+fn flush(l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, t: mut talking, most: http.server_limits) -> bool needs { suspend, wire, io.clock, alloc } {
+    if len(written(t.socket)) == 0 { return true }
+    let out = copy written(t.socket)
+    sent(mut t.socket)
+    await nursery n within most.reply { try await http.transmit(mut l, mut wire, move out) } catch _ { return false }
+    true
+}
+
+// Waits for more bytes. False where none will come in time.
+fn fill(l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, t: mut talking, longest: clock.duration) -> bool needs { suspend, wire, io.clock, alloc } {
+    await nursery n within longest {
+        let part = try await http.receive(mut l, mut wire)
+        give(mut t.socket, part)
+    } catch _ { return false }
+    true
+}
+
+// What has come: a message, nothing with no message under way, or the end.
+type heard = enum { message(message), rests, gone }
+
+// Goes on until there is a message, or nothing is under way. It waits only for the rest of a message that has begun.
+fn hear(l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, t: mut talking, most: http.server_limits) -> heard
+    needs { suspend, wire, io.clock, io.rand, alloc }
+{
+    while true {
+        match catch next(mut t.socket) {
+            ok(more) => {
+                if is_between(t.socket) { return rests }
+                if not await fill(mut l, mut wire, mut t, most.body) {
+                    // Too slow for a message that it began.
+                    close(mut t.socket, 1008, "")
+                    return gone
+                }
+            },
+            ok(got) => { return message(take(mut t.socket)) },
+            ok(open) => { },
+            ok(pinged) => if not await flush(mut l, mut wire, mut t, most) { return gone },
+            ok(ponged) => { t.asked_after = false },
+            ok(closed) => { return gone },
+            err(_) => { return gone },
+        }
+    }
+}
+
+// Sends what `out` says, and gives the next message. None once the connection is over.
+fn turn(l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, t: mut talking, most: http.server_limits, out: slice[message]) -> option[message]
+    needs { suspend, wire, io.clock, io.rand, alloc }
+{
+    for m in out { send(mut t.socket, m) catch _ { return none } }
+    if not await flush(mut l, mut wire, mut t, most) { return none }
+    while true {
+        match await hear(mut l, mut wire, mut t, most) {
+            heard.message(m) => { return some(move m) },
+            gone => { return none },
+            rests => if not await fill(mut l, mut wire, mut t, most.idle) {
+                if t.asked_after {
+                    close(mut t.socket, 1001, "")
+                    return none
+                }
+                t.asked_after = true
+                send_ping(mut t.socket) catch _ { return none }
+                if not await flush(mut l, mut wire, mut t, most) { return none }
+            },
+        }
+    }
+}
+
+// Closes, if that is not done: says why, waits for the close frame of the other side, and then for the connection to end.
+fn leave(l: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, t: mut talking, most: http.server_limits, code: i64)
+    needs { suspend, wire, io.clock, io.rand, alloc }
+{
+    close(mut t.socket, code, "")
+    if not await flush(mut l, mut wire, mut t, most) { return }
+    await nursery n within most.goodbye {
+        while not is_over(t.socket) {
+            match catch next(mut t.socket) {
+                ok(more) => {
+                    let part = try await http.receive(mut l, mut wire)
+                    give(mut t.socket, part)
+                },
+                ok(open) | ok(got) | ok(pinged) | ok(ponged) | ok(closed) => { },
+                err(_) => break,
+            }
+        }
+    } catch _ { }
+    // The answer to the close frame of the other side.
+    if not await flush(mut l, mut wire, mut t, most) { return }
+    await http.let_go(mut l, mut wire, most.goodbye)
+}
+
 // ---- Tests
 
 // A frame as a client sends it, with `first` as its first byte, under a mask.
@@ -720,4 +892,118 @@ test "a reply that is not the right one is not believed" {
     assert hears("{start}Sec-WebSocket-Accept: ACCEPT\r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n") == "err(bad_handshake)"
     assert hears("HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: ACCEPT\r\n\r\n") == "err(not_upgrade)"
     assert hears("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n") == "err(refused(200))"
+}
+
+// ---- A server, on the network in memory
+
+fn page(m: http.message, _s: i64) -> http.reply needs { alloc } {
+    if http.path(m.head) == "/chat" { accept(m.head) } else { http.text(200, "a page") }
+}
+
+// Sends back what comes. `trap` is a mistake, `large` takes too much, and after `bye` it says one more thing and ends.
+fn echo(ask: mut fn(vec[message]) -> option[message] needs { suspend, alloc }, by: i64) -> vec[message] needs { suspend, alloc } {
+    var out: vec[message] = []
+    while true {
+        let m = match await ask(out) { some(m) => m, none => break }
+        if m == message.text("bye") { return [message.text("see you")] }
+        if m == message.text("trap") { out = [message.text("{1 / (by - by)}")] } else if m == message.text("large") { out = [message.data(copy bytes(repeat("x", 3 << 20)))] } else { out = [move m] }
+    }
+    []
+}
+
+// What a client hears from there on: it sends each of `says` once the one before was answered, then only listens.
+fn goes_on(c: mut net.conn, s: mut socket, says: slice[string]) -> string needs { suspend, io.net.connect, io.clock, io.rand, alloc } {
+    var out = ""
+    var said = 0
+    while true {
+        let found = catch next(mut s)
+        let out_now = copy written(s)
+        sent(mut s)
+        await net.write(mut c, out_now) catch _ { }
+        match found {
+            ok(more) => give(mut s, await net.read(mut c, 4096) catch _ { [] }),
+            ok(open) | ok(got) => {
+                match found { ok(got) => append(mut out, "{take(mut s)} "), _ => { } }
+                if said < len(says) {
+                    send(mut s, message.text(copy says[said])) catch _ { }
+                    said += 1
+                }
+            },
+            ok(pinged) => append(mut out, "ping "),
+            ok(ponged) => { },
+            ok(closed) => return "{out}{close_code(s)}",
+            err(e) => return "{out}{e}",
+        }
+    }
+}
+
+fn dials(path: str, says: slice[string]) -> string needs { suspend, io.net.connect, io.clock, io.rand, alloc } {
+    var s = match catch new_client("127.0.0.1", path, [], defaults()) { ok(made) => move made, err(e) => { return "{e}" } }
+    var c = await net.connect("127.0.0.1:80") catch e { return "{e}" }
+    defer await net.close(move c)
+    await net.write(mut c, written(s)) catch _ { }
+    sent(mut s)
+    await goes_on(mut c, mut s, says)
+}
+
+fn talks(cases: slice[vec[string]]) -> vec[string] fails net_err needs { suspend, par, io.net, io.clock, io.proc, io.rand, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    var most = http.server_defaults()
+    most.sessions = 1
+    most.memory = mb(1)
+    most.idle = sec(5)
+    var out: vec[string] = []
+    await nursery n within sec(600) {
+        spawn(n, fn[move l] { try await serve(move l, most, defaults(), 7, page, echo) })
+        for says in cases { push(mut out, await dials("/chat", says)) }
+        push(mut out, await dials("/other", []))
+        fail disconnected
+    } catch _ { }
+    move out
+}
+
+test "a session in an isolate talks, and one that fails costs only itself" {
+    // There is one place, so each has to give it back. The first is silent in the end: it is pinged, answers, is pinged again
+    // only after as long, and stays. So it is the client that closes, once it has heard two.
+    let got = await talks([["one", "two", "bye"], ["trap"], ["large"], ["three", "bye"]]) catch _ { [] }
+    assert got == ["text(one) text(two) text(see you) 1000", "1011", "1011", "text(three) text(see you) 1000", "refused(200)"]
+}
+
+// A client that says so much of a message and no more, and listens.
+fn halfway() -> string needs { suspend, io.net.connect, io.clock, io.rand, alloc } {
+    var s = match catch new_client("127.0.0.1", "/chat", [], defaults()) { ok(made) => move made, err(e) => { return "{e}" } }
+    var c = await net.connect("127.0.0.1:80") catch e { return "{e}" }
+    defer await net.close(move c)
+    await net.write(mut c, written(s)) catch _ { }
+    sent(mut s)
+    while (catch next(mut s)) != ok(open) { give(mut s, await net.read(mut c, 4096) catch _ { [] }) }
+    await net.write(mut c, [0x81, 0x85, 1, 2]) catch _ { }
+    let start = clock.now()
+    let heard = await goes_on(mut c, mut s, [])
+    "{heard} {(clock.now() - start) / 1_000_000_000}"
+}
+
+fn slow_and_late() -> vec[string] fails net_err needs { suspend, par, io.net, io.clock, io.proc, io.rand, alloc } {
+    let l = try await net.listen("127.0.0.1:80")
+    var most = http.server_defaults()
+    most.body = sec(3)
+    var first = ""
+    var second = ""
+    await nursery n {
+        spawn(n, fn[mut first] { first = await halfway() })
+        spawn(n, fn[mut second] {
+            await clock.sleep(sec(2))
+            let start = clock.now()
+            let heard = await dials("/chat", [])
+            second = "{heard} {(clock.now() - start) / 1_000_000_000}"
+        })
+        try await serve(move l, most, defaults(), 7, page, echo)
+    } catch _ { }
+    [move first, move second]
+}
+
+test "a message has its time to come, and at the end all hear that the server goes" {
+    // Asked at 10 s, with 5 s of grace, and the second came at 2 s.
+    proc.pretend_asked(sec(10), stop)
+    assert (catch await slow_and_late()) == ok(["1008 3", "1001 13"])
 }
