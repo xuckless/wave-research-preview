@@ -30,7 +30,8 @@ fn templates_in(folder: str) -> template fails folders_err | fs_err | template_e
 
 fn page(folder: str, name: str, values: str) -> string fails folders_err | fs_err | template_err | json_err needs { suspend, io.fs.read, alloc } {
     let pages = try await templates_in(folder)
-    try template.fill(pages, name, try json.parse(try await load(values)))
+    let read = try json.parse(try await load(values))
+    try template.fill(pages, name, json.copied(read, json.top(read)))
 }
 
 fn program() -> flags.program needs { alloc } {
