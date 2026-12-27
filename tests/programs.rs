@@ -2168,6 +2168,15 @@ fn https_talks_with_go() {
     assert!(ok, "{text}");
 }
 
+/// `websocket` against the clients and the server of node and bun, and with broken frames cut at every byte.
+#[test]
+fn sockets_talk_with_others() {
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("ci").current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/websockets")));
+    assert!(ok, "{text}");
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/websockets/sockets.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
 /// What `binary`, `lines`, `paths`, `url` and `dates` say to random input is what Python says.
 #[test]
 fn python_says_the_same() {

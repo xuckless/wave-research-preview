@@ -1,0 +1,134 @@
+// `websocket` over real connections, against clients and servers that are not it. `sockets.py` asks it.
+//
+//     sockets server GRACE_MS IDLE_MS             serves until it is asked to end
+//     sockets secure CHAIN KEY GRACE_MS IDLE_MS    the same with TLS
+//     sockets client URL ROOTS SAYS...            says each once the one before was answered, then closes; with none it listens
+import fs
+import http
+import https
+import net
+import term
+import tls
+import url
+import websocket
+
+fn page(m: http.message, _s: i64) -> http.reply needs { alloc } {
+    if http.path(m.head) == "/chat" { websocket.accept(m.head) } else { http.text(404, "nothing here\n") }
+}
+
+// Sends back what comes. `trap` is a mistake, and after `bye` it says one more thing and ends.
+fn echo(ask: mut fn(vec[websocket.message]) -> option[websocket.message] needs { suspend, alloc }, by: i64) -> vec[websocket.message] needs { suspend, alloc } {
+    var out: vec[websocket.message] = []
+    while true {
+        let m = match await ask(out) { some(m) => m, none => break }
+        if m == websocket.message.text("bye") { return [websocket.message.text("see you")] }
+        out = [if m == websocket.message.text("trap") { websocket.message.text("{1 / (by - by)}") } else { move m }]
+    }
+    []
+}
+
+fn read(path: str) -> vec[u8] fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read(mut f, 1 << 20)
+}
+
+fn number(text: str) -> i64 needs {} { unwrap_or(parse_i64(text), 0) }
+
+fn limits(grace: str, idle: str) -> http.server_limits needs {} {
+    var most = http.server_defaults()
+    most.grace = ms(number(grace))
+    most.idle = ms(number(idle))
+    most
+}
+
+fn is_server(args: slice[string]) fails net_err | fs_err | tls.setup_err needs { suspend, par, io.fs.read, io.net.listen, io.clock, io.proc, io.rand, io.term, alloc } {
+    let secure = args[1] == "secure"
+    var chain: vec[u8] = []
+    var key: vec[u8] = []
+    if secure {
+        chain = try await read(args[2])
+        key = try await read(args[3])
+    }
+    let at = if secure { 4 } else { 2 }
+    let most = limits(args[at], args[at + 1])
+    var l = try await net.listen("127.0.0.1:0")
+    term.print("port {net.port(l)}")
+    if secure {
+        try await https.serve_sockets(move l, most, chain, key, websocket.defaults(), 1, page, echo)
+    } else {
+        try await websocket.serve(move l, most, websocket.defaults(), 1, page, echo)
+    }
+    term.print("ended")
+}
+
+// What the other side says, until one of the two closes.
+fn talk(c: mut http.link, wire: mut fn(move http.wire_op) -> http.passed, s: mut websocket.socket, says: slice[string]) fails net_err | websocket.ws_err
+    needs { suspend, wire, io.clock, io.rand, io.term, alloc }
+{
+    try await http.greet(mut c, mut wire)
+    var said = 0
+    while true {
+        let found = catch websocket.next(mut s)
+        try await http.transmit(mut c, mut wire, copy websocket.written(s))
+        websocket.sent(mut s)
+        match found {
+            ok(more) => websocket.give(mut s, try await http.receive(mut c, mut wire)),
+            ok(open) | ok(got) => {
+                match found {
+                    ok(got) => match websocket.take(mut s) {
+                        text(words) => term.print("text {len(words)} {words[0..min(len(words), 20)]}"),
+                        data(part) => term.print("data {len(part)}"),
+                    },
+                    _ => { },
+                }
+                if said < len(says) {
+                    try websocket.send(mut s, websocket.message.text(copy says[said]))
+                    said += 1
+                } else if len(says) > 0 {
+                    websocket.close(mut s, 1000, "done")
+                    try await http.transmit(mut c, mut wire, copy websocket.written(s))
+                    websocket.sent(mut s)
+                }
+            },
+            ok(pinged) => term.print("pinged"),
+            ok(ponged) => { },
+            ok(closed) => {
+                term.print("closed {websocket.close_code(s)}")
+                return
+            },
+            err(e) => { fail e },
+        }
+    }
+}
+
+fn is_client(args: slice[string]) fails net_err | fs_err | url_err | http_err | websocket.ws_err | tls.setup_err | tls_err
+    needs { suspend, io.fs.read, io.net.connect, io.clock, io.rand, io.term, alloc }
+{
+    let u = try url.read(args[2])
+    let to = unwrap_or(url.address(u), "")
+    var s = try websocket.new_client(url.authority(u), url.target(u), [], websocket.defaults())
+    var says: vec[string] = []
+    for i in 4..len(args) { push(mut says, copy args[i]) }
+    if url.scheme(u) == "ws" {
+        var c = http.linked(try await net.connect(to))
+        defer await http.unlink(move c)
+        try await talk(mut c, http.plain, mut s, says)
+        return
+    }
+    var t = try tls.new_trust(try await read(args[3]), ["http/1.1"])
+    defer tls.close_trust(move t)
+    var session = try tls.client(t, url.host(u))
+    defer tls.close_session(move session)
+    var c = http.linked(try await net.connect(to))
+    defer await http.unlink(move c)
+    try await talk(mut c, fn[mut session](op: move http.wire_op) { https.through(mut session, move op) }, mut s, says)
+}
+
+pub fn main(args: vec[string]) needs { suspend, par, io.fs.read, io.env, io.net, io.clock, io.proc, io.rand, io.term, alloc } {
+    match copy args[1] {
+        "server" | "secure" => await is_server(args) catch e { term.print("no server: {e}") },
+        "client" => await is_client(args) catch e { term.print("err {e}") },
+        _ => term.print("server, secure or client"),
+    }
+}
