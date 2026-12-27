@@ -1035,6 +1035,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/tasks/par_inner", &[], "120\n", 0),
     ("tests/tasks/par_files", &[], "7 of 7 have one\n", 0),
     ("tests/tasks/par_away", &[], "60 of 60\n", 0),
+    ("tests/tasks/mutex_threads", &[], "5000 313 0 12000\n", 0),
     ("tests/tasks/par_across", &[], "wakes true true\nleaves 20200 200\nfails item 3 0\nlate 4950\ncalled off 40 0\nboxes 7920\none of 6\none of 6\none of 6\none of 6\none of 6\none of 6\n", 0),
     ("tests/tasks/sorted", &[], "5 true\n399 true\n400 true\n3001 true\n", 0),
     ("examples/ledger/ledger", &[JOURNAL], "work      2100.00\nfood       -19.55\nbooks      -30.10\n          2050.35\n", 0),
