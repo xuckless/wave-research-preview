@@ -4,14 +4,17 @@ import json
 import template
 import term
 
-fn filled(v: json) -> string fails json_err | template_err needs { alloc } {
+fn filled(d: json.doc) -> string fails json_err | template_err needs { alloc } {
     var sources: vec[template.source] = []
-    for s in try json.list_at(v, "sources") {
-        push(mut sources, template.source(name: copy try json.text_at(s, "name"), text: copy try json.text_at(s, "text")))
+    for s in json.items(d, try json.list_at(d, "sources")) {
+        push(mut sources, template.source(name: copy try json.text_in(d, s, "name"), text: copy try json.text_in(d, s, "text")))
     }
-    let kind: template.form = if try json.text_at(v, "form") == "html" { html } else { plain }
+    let kind: template.form = if try json.text_at(d, "form") == "html" { html } else { plain }
     let t = try template.read(kind, sources)
-    with values = json.at(v, "values") { try template.fill(t, try json.text_at(v, "name"), values) } else { "read" }
+    match json.place_at(d, "values") {
+        some(values) => try template.fill(t, try json.text_at(d, "name"), json.copied(d, values)),
+        none => "read",
+    }
 }
 
 fn try_all(path: str) fails fs_err | json_err needs { suspend, io.fs.read, io.term, alloc } {
@@ -20,11 +23,11 @@ fn try_all(path: str) fails fs_err | json_err needs { suspend, io.fs.read, io.te
     let cases = try await fs.read_all(mut f)
     for line in split(cases, "\n") {
         if line == "" { continue }
-        let said: json = match catch filled(try json.parse(line)) {
+        let said: json = match catch filled(try json.parse(copy line)) {
             ok(s) => list([text("ok"), text(move s)]),
             err(e) => list([text("err"), text("{e}")]),
         }
-        term.print(try json.written(said, compact))
+        term.print(try json.written_value(said, compact))
     }
 }
 

@@ -1,8 +1,9 @@
-# All development runs on Linux, so this is where macOS is tested: kqueue, the crash handler and Mach-O libraries.
+# Linux runs every test before a push. Here is only what can differ on macOS, and nothing that depends on time or speed.
 name: macos
 on:
   push:
     branches: [main, "mac-*"]
+    paths-ignore: ["**.md", "experiments/**", "proofs/**"]
 permissions:
   contents: read
 concurrency:
@@ -11,12 +12,30 @@ concurrency:
 jobs:
   test:
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-          cache: false
-      - run: brew install brotli || true
-      - run: cargo test --no-fail-fast
+      - name: What can differ here
+        shell: bash
+        run: |
+          tests=(
+            programs_print_what_they_should
+            compiled_programs_print_the_same
+            programs_as_shipped_print_the_same
+            compiled_programs_trap_like_interpreted_ones
+            the_library_holds_when_compiled
+            examples_and_tests_hold_when_compiled
+            what_passes_to_c_and_back_is_checked
+            an_isolate_ends_like_a_program
+            real_directories_are_read_alike
+            a_real_folder_refuses_what_a_test_refuses
+            a_full_stack_names_a_function
+            a_program_does_with_the_files_it_may_open
+            c::real_c_finds_what_it_expects
+            c::every_extern_is_compared_with_its_header
+            c::crashes_name_the_c_that_was_called
+            packages::packages_run_and_are_built
+          )
+          cargo test --test programs -- --exact "${tests[@]}" 2>&1 | tee said.txt
+          # A test that was renamed would else be left out in silence.
+          grep -q "ok. ${#tests[@]} passed" said.txt

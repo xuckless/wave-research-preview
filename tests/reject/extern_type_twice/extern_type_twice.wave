@@ -1,5 +1,5 @@
 // E0813 a file is closed in one of them, and may be lost in the other
-import files
+import streams
 
 type stream = extern struct {}
 

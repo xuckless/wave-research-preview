@@ -1,7 +1,9 @@
 // Texts with places in them, which are filled with values: pages in HTML, mail, settings.
 //
 //     let pages = try template.read(html, [template.source(name: "hello", text: "<h1>Hello {{name}}</h1>")])
-//     let page = try template.fill(pages, "hello", try json.parse(…))
+//     let page = try template.fill(pages, "hello", object([json.member(name: "name", value: text("you"))]))
+//
+// The values of a JSON document `d` are `json.copied(d, json.top(d))`.
 //
 // In HTML a value is made safe by where it stands: between tags, in an attribute, in an address or in a script. That is found
 // when the templates are read, and a place where it cannot be known is refused then. So no value makes a tag, an attribute, an
@@ -1211,7 +1213,7 @@ fn has_something(v: json) -> bool {
 fn not_so(t: template, n: node, way: slice[string], wanted: str, v: json) -> template_err needs { alloc } {
     match v {
         null => absent(spot_of(t, n), join(way, ".")),
-        truth(_) | number(_) | text(_) | list(_) | object(_) => misshapen(spot_of(t, n), join(way, "."), "expected {wanted}, and this is {json.kind(v)}"),
+        truth(_) | number(_) | text(_) | list(_) | object(_) => misshapen(spot_of(t, n), join(way, "."), "expected {wanted}, and this is {json.kind_of_value(v)}"),
     }
 }
 
@@ -1241,7 +1243,7 @@ fn put_value(t: template, n: node, way: slice[string], v: json, how: how, out: m
     match how {
         as_script | as_data => {
             match v { null => { fail not_so(t, n, way, "a value", v) }, _ => { } }
-            put_data(json.written(v, compact) catch e { fail misshapen(spot_of(t, n), join(way, "."), "{e}") }, how == as_script, mut out)
+            put_data(json.written_value(v, compact) catch e { fail misshapen(spot_of(t, n), join(way, "."), "{e}") }, how == as_script, mut out)
             return
         },
         as_text | as_part | as_address | as_number | as_line | as_it_is | as_asked | as_asked_unsafe | as_asked_lines => { },
