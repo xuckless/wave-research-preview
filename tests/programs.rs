@@ -2148,6 +2148,17 @@ fn tls_talks_with_openssl() {
     assert!(ok, "{text}");
 }
 
+/// The package `https`, against Go's `crypto/tls` and `net/http` as client and server.
+#[test]
+fn https_talks_with_go() {
+    for folder in ["packages/https", "tests/https"] {
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("ci").current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(folder)));
+        assert!(ok, "{text}");
+    }
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/https/https.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
 /// What `binary`, `lines`, `paths`, `url` and `dates` say to random input is what Python says.
 #[test]
 fn python_says_the_same() {
