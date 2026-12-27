@@ -900,7 +900,9 @@ pub fn transmit(l: mut link, wire: mut fn(move wire_op) -> passed, data: move ve
 }
 
 // A client speaks first, until both have agreed.
-fn greet(l: mut link, wire: mut fn(move wire_op) -> passed) fails net_err needs { suspend, wire, alloc } {
+pub fn greet(l: mut link, wire: mut fn(move wire_op) -> passed) fails net_err needs { suspend, wire, alloc }
+    changes l, wire
+{
     _ = try await through(mut l, mut wire, start)
     while true {
         match l.state { opening => { }, up | over | failed(_) | done => { break } }

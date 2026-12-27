@@ -60,3 +60,11 @@ https.serve_sockets
     needs alloc
     needs C, for which the package answers
     requires most.sessions > 0 and most.cores > 0
+
+https.through
+    is fn(s: mut tls@0.1.session, op: move http.wire_op) -> http.passed
+    needs io.clock
+    needs io.rand
+    needs alloc
+    needs C, for which the package answers
+    ensures changes s

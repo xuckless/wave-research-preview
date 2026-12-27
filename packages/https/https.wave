@@ -16,7 +16,11 @@ const protocols: array[string, 1] = ["http/1.1"]
 
 // ---- What stands between a connection and HTTP
 
-fn through(s: mut tls.session, op: move http.wire_op) -> http.passed needs { io.clock, io.rand, alloc } {
+// The wire of TLS, for whoever talks over a connection by `http.linked` himself, as a client of `wss` does:
+// `fn[mut s](op: move http.wire_op) { https.through(mut s, move op) }`.
+pub fn through(s: mut tls.session, op: move http.wire_op) -> http.passed needs { io.clock, io.rand, alloc }
+    changes s
+{
     var got: vec[u8] = []
     let state = match move op {
         start => turned(mut s, mut got),
