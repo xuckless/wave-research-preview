@@ -3253,6 +3253,26 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Should a program be able to talk with a child, and not only give it all its input at the start? Two tasks would need two halves of it, as with a `net.conn`, and a program that writes before it reads can lock up both | Only if a real program needs it, such as one that drives a debugger. A socket does it until then |
 | Does an agent question a missing effect, or just add it? | Planted effects in the evaluation's repair tasks |
 
+### Suggested changes
+
+Designs that are thought through and not adopted. Each says what would decide it. Nothing here is part of the language.
+
+**A fair wait for the first of several things.** Where a nursery lets a `net.read` race a `recv`, and both are always ready, the `recv` wins each time and the client is never heard. Until there is a form for it, one task only reads and hands on through a channel of one, so that both sides are channels. A form could look so:
+
+```text
+match await first {
+    recv(outbox) => item { send_to_client(item) }
+    net.read(conn) => data { handle(data) }
+}
+```
+
+1. Exactly one side happens. The others have taken nothing, so nothing is lost.
+2. It is fair: sides that are always ready take turns.
+3. A side is one single step, such as one `recv`, one `net.read` or one `clock.sleep`. A function that may wait more than once is refused, since it could be stopped halfway. Rust's `select!` in Tokio takes such functions, and whether that loses data is for the programmer to know. Go takes only channels.
+
+- **For:** a session that answers and also speaks by itself needs no task more. **Against:** it touches the checker, the interpreter and both lowerings, and `within` and cancelling already cover time limits and ending.
+- **Decided by:** a second real program that needs it, or the memory of the tasks for many open connections.
+
 ### The evaluation that could kill it
 
 It can run once 0.2 is complete, since the tasks need no concurrency.
