@@ -1275,6 +1275,7 @@ fn the_compiler_in_wave_agrees_with_this_one() {
     report(differs.collect());
     assert_eq!(theirs.len(), files.len());
     same_names(root, &program, &files);
+    same_bodies(root, &program, &files);
     let mut verify = sanitized(&program);
     verify.arg("verify");
     said(verify);
@@ -1341,6 +1342,103 @@ fn same_names(root: &Path, program: &Path, files: &[&Path]) {
     for (a, b) in of("library", &one) {
         assert_eq!(a, b, "std.wave is read in another way");
     }
+}
+
+/// What `self/` does not check in a body yet, and in how many definitions of the repository that stops it, each counted
+/// once. A row that no longer holds fails the test.
+const UNBUILT: &[(&str, usize)] = &[
+    ("generic call", 2531),
+    ("contract", 939),
+    ("c", 707),
+    ("function value", 479),
+    ("nursery", 217),
+    ("par for", 122),
+    ("yield", 97),
+    ("type argument", 80),
+    ("isolate", 74),
+    ("invariant", 60),
+    ("closure", 35),
+    ("dyn", 25),
+    ("channel", 14),
+    ("for in move", 8),
+];
+
+/// In how many files this compiler refuses something only when it looks at the program as a whole, which `self/` does not
+/// do yet.
+const WHOLE: usize = 32;
+
+/// The parts of a dump of typed trees for one file: how far it got, what each definition says, and what is said of the
+/// program as a whole.
+fn definitions(chunk: &str) -> (&str, std::collections::BTreeMap<&str, Vec<&str>>, bool) {
+    let mut lines = chunk.lines().skip(1);
+    let head = lines.next().unwrap_or("");
+    let mut defs = std::collections::BTreeMap::new();
+    let (mut now, mut whole, mut said): (Option<&mut Vec<&str>>, bool, bool) = (None, false, false);
+    for line in lines {
+        if line.starts_with("def ") {
+            now = Some(defs.entry(line).or_insert_with(Vec::new));
+        } else if line == "whole" {
+            (now, whole) = (None, true);
+        } else if let Some(of) = &mut now {
+            of.push(line);
+        } else {
+            said |= whole;
+        }
+    }
+    (head, defs, said)
+}
+
+/// The bodies: each definition has the same typed tree, or is refused with the same codes at the same places.
+fn same_bodies(root: &Path, program: &Path, files: &[&Path]) {
+    let said = |mut command: Command| {
+        let (ok, text) = output(command.args(files).current_dir(root));
+        assert!(ok, "{}", text.chars().take(2000).collect::<String>());
+        format!("\n{text}").split("\n== ").skip(1).map(str::to_string).collect::<Vec<_>>()
+    };
+    let mut ours = Command::new(env!("CARGO_BIN_EXE_wave"));
+    ours.args(["dump", "--typed"]);
+    let mut theirs = sanitized(program);
+    theirs.arg("typed");
+    let (ours, theirs) = (said(ours), said(theirs));
+    assert_eq!((ours.len(), theirs.len()), (files.len(), files.len()));
+    let (mut seen, mut unbuilt, mut whole, mut wrong) = (std::collections::HashSet::new(), vec![0; UNBUILT.len()], 0, Vec::new());
+    for (file, (a, b)) in files.iter().zip(ours.iter().zip(&theirs)) {
+        let path = file.to_string_lossy().replace('\\', "/");
+        let ((a_head, a, a_whole), (b_head, b, _)) = (definitions(a), definitions(b));
+        whole += usize::from(a_whole);
+        if a_head != b_head || b_head == "part unread" {
+            // Where the two do not get as far as each other, the names have said so and counted it.
+            if !NOT_YET.iter().any(|row| path.starts_with(row.0)) {
+                wrong.push(format!("{path}: {a_head:?} here and {b_head:?} there"));
+            }
+            continue;
+        }
+        if a.keys().ne(b.keys()) {
+            wrong.push(format!("{path}: not the same definitions"));
+            continue;
+        }
+        for ((head, x), y) in a.into_iter().zip(b.into_values()) {
+            if !seen.insert(head.to_string()) {
+                continue;
+            }
+            match y.first().and_then(|line| line.strip_prefix("  unbuilt ")) {
+                Some(why) => match UNBUILT.iter().position(|row| row.0 == why) {
+                    Some(row) => unbuilt[row] += 1,
+                    None => wrong.push(format!("{path}, {head}: no row says that `{why}` is not built")),
+                },
+                None if x != y => {
+                    let line = x.iter().zip(&y).position(|(x, y)| x != y).unwrap_or_else(|| x.len().min(y.len()));
+                    wrong.push(format!("{path}, {head}, line {line}: {:?} here and {:?} there", x.get(line), y.get(line)));
+                }
+                None => {}
+            }
+        }
+    }
+    wrong.extend(UNBUILT.iter().zip(&unbuilt).filter(|(row, n)| row.1 != **n).map(|(row, n)| format!("the row for `{}` says {} definitions, and {n} are not built so", row.0, row.1)));
+    if whole != WHOLE {
+        wrong.push(format!("WHOLE says {WHOLE} files, and {whole} have findings of the whole program"));
+    }
+    report(wrong);
 }
 
 /// Arguments and indexes in any number are refused, and not read until the stack is full.
