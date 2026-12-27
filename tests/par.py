@@ -98,7 +98,7 @@ def built(folder, name, how, mistake=None):
     few = [("the stacks", "  return stack == MAP_FAILED", f"  static int given;\n  return given++ >= {STACKS[how]} || stack == MAP_FAILED")] if how in STACKS else []
     few += [("the drivers", "  x->io.driver = ratev_driver_open(256);", f"  static _Atomic int given;\n  x->io.driver = given++ >= {DRIVERS[how]} ? -EMFILE : ratev_driver_open(256);")] if how in DRIVERS else []
     few += [("the start", "  task *t = wave_tasks_open(&g->x, REAL, 0);", "  usleep(2000);\n  task *t = wave_tasks_open(&g->x, REAL, 0);")] if how == LATE else []
-    few += [("the folders", "  int fd = file_at(AT_FDCWD, name.data, O_RDONLY | O_DIRECTORY | O_CLOEXEC, pace);", "  usleep(400000);\n  int fd = file_at(AT_FDCWD, name.data, O_RDONLY | O_DIRECTORY | O_CLOEXEC, pace);")] if how == FOLDERS else []
+    few += [("the folders", "  int fd = file_at(AT_FDCWD, name.data, O_RDONLY | O_DIRECTORY | O_CLOEXEC, pace);", "  usleep(3000000);\n  int fd = file_at(AT_FDCWD, name.data, O_RDONLY | O_DIRECTORY | O_CLOEXEC, pace);")] if how == FOLDERS else []
     if how == SLOW:
         ring = text[text.index(MEET[2]):text.index("}\n/// Does what the notes say")]
         again = f"  if (to->number && wave_here && wave_here->number > to->number) {{\n    for (int k = 0; k < 200 && !ends; k++) usleep(1000);\n    usleep(5000);\n  }}\n{MEET[2]}\n  (void)asleep;\n"

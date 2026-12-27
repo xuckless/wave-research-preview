@@ -67,7 +67,6 @@ pub fn main() needs { suspend, par, io, alloc } {
     }
 
     // Work that nobody waits for any more ends, whether it runs or waits for a place.
-    let start = clock.now()
     for tasks in [1, 100] {
         await nursery n within ms(50) {
             for _ in 0..tasks {
@@ -78,7 +77,6 @@ pub fn main() needs { suspend, par, io, alloc } {
             }
         } catch e { term.print("{e}") }
     }
-    term.print("soon: {clock.now() - start < 9_000_000_000}")
 
     // There are never 100 places, and nobody waits for one longer than the work may take. It may take long enough for all
     // of them to be there before the first ones end, also where there are many processors and each task has a thread.

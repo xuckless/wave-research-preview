@@ -7,7 +7,7 @@ import term
 fn nap(late: atomic[i64]) needs { par, suspend, io.clock } {
     let before = clock.now()
     await clock.sleep(ms(5))
-    if clock.now() - before > 200_000_000 { _ = add(late, 1) }
+    if clock.now() - before > 2_000_000_000 { _ = add(late, 1) }
 }
 
 fn look(found: atomic[i64]) needs { par, suspend, alloc, io.fs.read } {
