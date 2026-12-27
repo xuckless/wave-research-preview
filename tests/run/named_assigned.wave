@@ -1,0 +1,38 @@
+// A parameter that the clause names may be changed, to what was got from it or to what needs nothing.
+import term
+
+fn says() needs { io.term } { term.print("says") }
+fn quiet() { }
+fn loud() needs { io.term } { term.print("loud") }
+
+fn set[t](x: mut t, v: move t) { x = move v }
+
+fn assigns(p: move fnptr() needs { io.term }) needs { p } {
+    let was = p
+    p = quiet
+    p()
+    p = was
+    p()
+    var kept = p
+    swap_places(mut p, mut kept)
+    let old = replace(mut p, quiet)
+    set(mut p, old)
+    match mut p {
+        x => { x = was },
+    }
+    p()
+    kept()
+}
+
+fn main() needs { io.term } {
+    assigns(loud)
+    assigns(quiet)
+    says()
+}
+
+test "what needs nothing gets nothing more by being changed" {
+    var n = 0
+    assigns(quiet)
+    n += 1
+    assert n == 1
+}

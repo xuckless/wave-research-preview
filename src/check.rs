@@ -1153,6 +1153,7 @@ impl Cx<'_> {
             }
             StmtKind::Assign { op, place, value } => {
                 let place = self.expr(place, None);
+                let place = self.held_place(place);
                 if matches!(place.kind, ExKind::Local(_)) && self.w.class(&place.ty) == Class::View {
                     self.say("E0209", s.at, "a reference keeps pointing at one thing, so it is never reassigned".into()).hint("bind the new one with its own `let`");
                 } else {
@@ -3124,7 +3125,10 @@ impl Cx<'_> {
             }
         }
         let mut done: Vec<Option<Ex>> = args.iter().map(|_| None).collect();
-        if let Some((i, e)) = known {
+        if let Some((i, mut e)) = known {
+            if args[i].mutable {
+                e = self.held_place(e);
+            }
             solve(&sig.params[i].2.with(&fresh).with(&solved), &e.ty, &mut learned);
             done[i] = Some(e);
         }
@@ -3148,7 +3152,10 @@ impl Cx<'_> {
                 let hint = if turn == Turn::Closures { param } else { param.with(&asked) };
                 self.for_c = named(&a.value) && (gives_to_c(sig, i) || i == 1 && makes_hook(&make, name));
                 let hint = if let Ty::Fn(_) = hint { Some(hint) } else { outline(&hint).filter(|t| *t != Ty::Never) };
-                let e = self.expr(&a.value, hint.as_ref());
+                let mut e = self.expr(&a.value, hint.as_ref());
+                if a.mutable {
+                    e = self.held_place(e);
+                }
                 solve(&open, &e.ty, &mut learned);
                 done[i] = Some(e);
             }
@@ -3470,6 +3477,15 @@ impl Cx<'_> {
         (fails, needs)
     }
 
+    /// A parameter that `needs` or `fails` names, as a place that changes: it has the type of a variable that holds it. A caller
+    /// is charged for what it gave, so only what was got from that may be put there.
+    fn held_place(&mut self, e: Ex) -> Ex {
+        let ExKind::Local(i) = e.kind else { return e };
+        let name = &self.locals[i].name;
+        let named = self.frames[0].needs.iter().any(|n| passed(n) == name) || self.fails_like.iter().any(|f| *f == Ty::Param(name.clone()));
+        if i < self.params && named { self.chosen(e) } else { e }
+    }
+
     /// A function that one of several branches gives does what any of them may do, and is held and called like the strictest.
     fn chosen(&self, mut e: Ex) -> Ex {
         if let Ty::Fn(f) = &e.ty {
@@ -3769,7 +3785,10 @@ impl Cx<'_> {
         let mode = if fresh && mode == Mode::Read && self.w.class(&value.ty) != Class::Copy { Mode::Move } else { mode };
         match mode {
             Mode::Read => {}
-            Mode::Mut => self.writable(&value),
+            Mode::Mut => {
+                value = self.held_place(value);
+                self.writable(&value);
+            }
             Mode::Move => {
                 if let ExKind::Local(i) = value.kind {
                     let (at, ty) = (value.at, value.ty.clone());

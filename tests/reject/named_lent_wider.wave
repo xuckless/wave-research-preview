@@ -1,0 +1,11 @@
+// E0110 who is lent the place may put there all that its own type allows
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+fn put(x: mut fnptr() needs { io.term }) { x = says }
+
+fn f(p: move fnptr() needs { io.term }) needs { p } {
+    put(mut p)
+    p()
+}
+fn main() { f(quiet) }

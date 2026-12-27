@@ -1,0 +1,12 @@
+// E0503 the next round calls what this one assigned
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+
+fn f(p: move fnptr() needs { io.term }) needs { p } {
+    for i in 0..2 {
+        p()
+        p = says
+    }
+}
+fn main() { f(quiet) }
