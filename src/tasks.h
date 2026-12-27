@@ -612,7 +612,7 @@ static step wave_waited(const wave_wait *w) {
     case HAPPENED: case REFUSED: return DONE;
     case CALLED_OFF: return GONE;
   }
-  __builtin_unreachable();
+  __builtin_trap();
 }
 /// Whether an operation may start. A cancelled task ends here instead.
 static bool wave_begins(task *t, wave_wait *w, wave_wait_kind kind, wave_at at) {

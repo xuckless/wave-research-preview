@@ -60,9 +60,9 @@ typedef struct { void *data; int64_t len, cap; } wave_list;
 #define INLINE __attribute__((always_inline))
 #ifdef WAVE_MEASURED
 /// `wave facts` looks for the place of each trap in what Clang leaves, so none may be built into the function that traps.
-#define COLD __attribute__((noreturn, noinline, cold, used))
+#define COLD __attribute__((noinline, cold, used))
 #else
-#define COLD __attribute__((noreturn, noinline, cold))
+#define COLD __attribute__((noinline, cold))
 #endif
 /// A C function under the name it has there.
 #define C_NAME(name) __asm__(C_NAME_OF(__USER_LABEL_PREFIX__) name)
@@ -299,7 +299,7 @@ __attribute__((noinline)) static void *wave_grown(void *data, int64_t cap, size_
 #endif
 /// The bytes for a list that is about to get longer by a loop, or null where it has to grow as it goes: when there is not
 /// so much memory, and in an isolate, as room.rs says.
-__attribute__((noinline, malloc)) static void *wave_ahead(size_t bytes) {
+__attribute__((noinline)) static void *wave_ahead(size_t bytes) {
 #ifdef WAVE_ISOLATES
   if (wave_in) return NULL;
 #endif
@@ -669,10 +669,20 @@ static int64_t total_i64(int64_t t, const int64_t *v, int64_t n, wave_at at) {
 #define last_arm(...) ((void)0)
 #endif
 
+// ---- what is taken to be apart
+
+/// What `restrict` says of a parameter that may be changed: nothing else that the function is given reaches it. No two
+/// arguments reach one place (`E0312` in src/check.rs, and `split` and `pair` give places that do not meet). A tested build looks.
+static inline void wave_apart(const void *a, int64_t n, const void *b, int64_t m) {
+#ifdef WAVE_CHECKED
+  if (n > 0 && m > 0 && (uintptr_t)a < (uintptr_t)b + (uintptr_t)m && (uintptr_t)b < (uintptr_t)a + (uintptr_t)n) wave_trap(0, "a mistake in `wave`: two parameters were taken to be apart");
+#endif
+}
+
 // ---- indexes
 
 static inline void index_in(int64_t i, int64_t len, wave_at at) { if (UNLIKELY((uint64_t)i >= (uint64_t)len)) trap_index("index ", i, "a length", len, at); }
-/// For an index that `naturals` in emit.rs has shown to be zero or more: after `i < len`, Clang then drops the check. A
+/// For an index that `naturals` in emit.rs has shown to be zero or more, since all that writes it gives such a number: after `i < len`, Clang then drops the check. A
 /// tested build looks.
 static inline void index_natural(int64_t i, int64_t len, wave_at at) {
 #ifdef WAVE_CHECKED
@@ -693,16 +703,6 @@ static inline int64_t ring_place(int64_t first, int64_t cap, int64_t i) { return
     int64_t behind = (R)->cap - (R)->first, moved = (R)->len < behind ? (R)->len : behind; \
     if ((R)->first) memmove((R)->data + ((R)->len - moved), (R)->data + (R)->first, (size_t)moved * sizeof *(R)->data); \
   } while (0)
-/// At the start of a turn, for a number that `behind` in emit.rs has shown to lie from `start` to `i`, the loop's own: it is
-/// below `end` too. Then Clang drops the same checks for it. A tested build looks. Every number of every width is itself as a
-/// `big`, which a number of a loop over `u64` is not as an `int64_t`.
-static inline void wave_behind(big n, big start, big i, big end, wave_at at) {
-#ifdef WAVE_CHECKED
-  if (n < start || n > i) wave_trap(at, "a mistake in `wave`: this number was taken to stay behind the loop");
-#endif
-  __builtin_assume(n >= start && n < end);
-  __builtin_assume(n - start < end);
-}
 /// The most elements of so many bytes that a list can have. No 64-bit chip has more than 2^57 addresses for a program, so this
 /// is more than enough, and small enough that twice an index and one more is a number, or an index and a few. What C gives is
 /// looked at where it comes in, so nobody else has to.
@@ -715,6 +715,7 @@ static INLINE inline int64_t wave_len(int64_t len, size_t size) {
   __builtin_assume(len <= WAVE_MOST(size));
   return len;
 }
+/// True since every text is made with a length counted up from zero, and what C gives is looked at where it comes in.
 /// The length of a text, where the bound that helps Clang is the lower one. For lists that one makes some loops slower.
 static INLINE inline int64_t wave_text_len(int64_t len) {
 #ifdef WAVE_CHECKED
@@ -722,13 +723,6 @@ static INLINE inline int64_t wave_text_len(int64_t len) {
 #endif
   __builtin_assume(len >= 0);
   return len;
-}
-/// In a block whose condition shows, by `under` in emit.rs, that `n` lies from 0 to below `end`. A tested build looks.
-static inline void wave_under(int64_t n, int64_t end, wave_at at) {
-#ifdef WAVE_CHECKED
-  if (n < 0 || n >= end) wave_trap(at, "a mistake in `wave`: this number was taken to be below the one it is compared with");
-#endif
-  __builtin_assume((uint64_t)n < (uint64_t)end);
 }
 static inline void index_wide(big i, int64_t len, wave_at at) { if (UNLIKELY(i < 0 || i >= len)) trap_index("index ", i, "a length", len, at); }
 static inline void id_in(uint32_t i, int64_t len, wave_at at) { if (UNLIKELY(i >= len)) trap_index("id ", i, "a store", len, at); }
