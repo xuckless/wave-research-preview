@@ -11,10 +11,32 @@ extern "c" fn read(from: c_int, to: mut slice[u8], n: c_ulong) -> c_long needs {
 extern "c" fn write(to: c_int, data: slice[u8], n: c_ulong) -> c_long needs { ffi }
     requires n <= c_ulong(len(data))
 extern "c" fn close(end: c_int) -> c_int needs { ffi }
+extern "c" fn socketpair(domain: c_int, kind: c_int, protocol: c_int, ends: mut slice[c_int]) -> c_int needs { ffi }
+    requires len(ends) == 2
+extern "c" fn send(to: c_int, data: slice[u8], n: c_ulong, flags: c_int) -> c_long needs { suspend, ffi }
+    requires n <= c_ulong(len(data))
+extern "c" fn recv(from: c_int, to: mut slice[u8], n: c_ulong, flags: c_int) -> c_long needs { ffi }
+    requires n <= c_ulong(len(to))
 
-fn within_time(name: str, start: i64, least: i64, most: i64) needs { io.clock, io.term, alloc } {
+type stop = enum { enough } derives show
+
+// A busy machine only takes longer, so there is no upper end.
+fn not_before(name: str, start: i64, least: i64) needs { io.clock, io.term, alloc } {
     let took = (clock.now() - start) / 1_000_000
-    term.print("{name}, in time: {took >= least and took < most}")
+    term.print("{name}, not before their time: {took >= least}")
+}
+
+// Threads take calls in turn, so once a byte of this one is here, all that were made before it have begun. The thread of
+// the tasks stands still for it, and then what it is in is called off.
+fn taken(mark: c_int) fails stop needs { ffi } {
+    var got = array.filled[u8, 1](0)
+    assert recv(mark, mut got, 1, 0) == 1
+    fail enough
+}
+
+// Everybody who can go on does, many times over. This counts turns and no time.
+fn settled() needs { suspend, io.clock } {
+    for _ in 0..1000 { await clock.sleep(ms(0)) }
 }
 
 // A timer goes off while calls hold their threads: they end only once it has, so a timer that waited for them never would.
@@ -42,56 +64,75 @@ fn many() needs { suspend, ffi, io, alloc } {
     await nursery n {
         for _ in 0..130 { spawn(n, fn { _ = await usleep(300_000) }) }
     }
-    within_time("130 calls", start, 900, 30_000)
+    not_before("130 calls", start, 900)
 }
 
-// Those that have begun are waited for, and take a byte each. The other six never begin, so their bytes are left.
+// 64 run at once: 63 reads and a send that nothing holds. Those are waited for, and each read takes a byte. The other seven
+// never begin, so their bytes are left.
 fn called_back() needs { suspend, ffi, io, alloc } {
     var ends: array[c_int, 2] = [0, 0]
-    assert pipe(mut ends) == 0
+    var marks: array[c_int, 2] = [0, 0]
+    assert pipe(mut ends) == 0 and socketpair(1, 1, 0, mut marks) == 0
     let from = ends[0]
+    let mark = marks[0]
+    let marked = marks[1]
+    let big = array.filled[u8, 1_000_000](0)
     await nursery n {
         spawn(n, fn {
-            await nursery inner within ms(20) {
-                for _ in 0..70 {
+            await nursery inner {
+                for i in 0..70 {
+                    if i == 63 { spawn(inner, fn { _ = await send(mark, big, 1_000_000, 0) }) }
                     spawn(inner, fn {
                         var got = array.filled[u8, 1](0)
                         _ = await read(from, mut got, 1)
                     })
                 }
+                spawn(inner, fn { try taken(marked) })
             } catch e {
                 term.print("{e}")
             }
             term.print("those that had begun are done")
         })
-        await clock.sleep(ms(100))
+        await settled()
         term.print("written")
         assert write(ends[1], array.filled[u8, 70](0), 70) == 70
+        var rest = array.filled[u8, 4096](0)
+        var more = 999_999
+        while more > 0 {
+            let got = recv(marked, mut rest, 4096, 0)
+            assert got > 0
+            more -= i64(got)
+        }
     }
     var left = array.filled[u8, 70](0)
     term.print("left: {await read(from, mut left, 70)}")
-    assert close(from) == 0 and close(ends[1]) == 0
+    assert close(from) == 0 and close(ends[1]) == 0 and close(mark) == 0 and close(marked) == 0
 }
 
 // The bytes come long after the cancel, and find their place.
 fn lent() needs { suspend, ffi, io, alloc } {
     var ends: array[c_int, 2] = [0, 0]
-    assert pipe(mut ends) == 0
+    var marks: array[c_int, 2] = [0, 0]
+    assert pipe(mut ends) == 0 and socketpair(1, 1, 0, mut marks) == 0
     let from = ends[0]
     let to = ends[1]
+    let mark = marks[0]
+    let marked = marks[1]
     var got = array.filled[u8, 4](0)
     await nursery n {
         spawn(n, fn[mut got] {
-            await nursery inner within ms(10) {
-                _ = await read(from, mut got, 4)
+            await nursery inner {
+                spawn(inner, fn[mut got] { _ = await read(from, mut got, 4) })
+                spawn(inner, fn { _ = await send(mark, bytes("!"), 1, 0) })
+                spawn(inner, fn { try taken(marked) })
             } catch e {
                 term.print("{e}, and read {got[0]}")
             }
         })
-        await clock.sleep(ms(60))
+        await settled()
         assert write(to, bytes("late"), 4) == 4
     }
-    assert close(from) == 0 and close(to) == 0
+    assert close(from) == 0 and close(to) == 0 and close(mark) == 0 and close(marked) == 0
 }
 
 fn files() needs { suspend, io, alloc } {

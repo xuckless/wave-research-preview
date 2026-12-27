@@ -219,6 +219,10 @@ IGNORES = ["sh", "-c", "trap '' CHLD; exec \"$@\"", "sh"]
 # again and again whether one does needs those. Otherwise it is 0.05, and 0.7 on a machine with far too much to do. Where a
 # program is not built here, this is all that can be seen. `LOOKS` sees more.
 MOST_WORK = {"quiet": 1.5, "away": 20, "contained": 20}
+# The most threads that it may have in the end, when all that it began are still there: with state machines, and with a thread
+# for each task. 64 threads are enough for any number of calls, and waits.wave has more than 64 that hold theirs at once.
+# Each of its at most 135 tasks may have one as well. Those of io_uring are the system's.
+MOST_THREADS = {"waits": (68, 210)}
 # These trap in isolates, and say in the last line how often. Each trap is told once.
 TRAPS = {"away", "contained"}
 # The ways in which tests/net/raise.wave stops while it has children.
@@ -316,6 +320,12 @@ class Server:
         out = subprocess.run(["lsof", "-a", "-p", str(self.p.pid), "-d", "0-9999", "-Fft"], capture_output=True, text=True).stdout
         return re.findall(r"^f(\d+)\nt(\w+)", out, re.M)
 
+    def threads(self):
+        if sys.platform == "linux":
+            there = f"/proc/{self.p.pid}/task"
+            return sum(not open(f"{there}/{t}/comm").read().startswith("iou-") for t in os.listdir(there))
+        return len(subprocess.run(["ps", "-M", "-p", str(self.p.pid)], capture_output=True, text=True).stdout.splitlines()) - 1
+
     def end(self, traps=False):
         self.p.stdin.close()
         why = self.why()
@@ -391,7 +401,7 @@ def meet(command, row):
         server.stop()
 
 
-def alone(command, name):
+def alone(command, name, each_task=False):
     with open(os.path.join(ROOT, "tests", "net", name + ".txt")) as f:
         wanted = f.read().splitlines()
     folder = tempfile.mkdtemp(dir=os.environ.get("TMPDIR"))
@@ -408,6 +418,7 @@ def alone(command, name):
         # What a child has needed counts once it has ended, so this leaves out `lsof` and not the program.
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         assert not left, f"{left} are open in the end"
+        assert name not in MOST_THREADS or (there := server.threads()) <= MOST_THREADS[name][each_task], f"it has {there} threads"
         assert said == wanted, "\n" + "\n".join(f"  {a!r}, not {b!r}" for a, b in zip([*said, None], [*wanted, None]) if a != b)
         server.end(name in TRAPS)
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -517,10 +528,10 @@ def in_memory(command, name):
         assert (got.returncode, got.stdout, told(got.stderr)) == (0, wanted.stdout, told(wanted.stderr)), f"seed {seed}: code {got.returncode}, " + next((f"{b!r}, not {a!r}" for a, b in zip([*wanted.stdout.splitlines(), None], [*got.stdout.splitlines(), None]) if a != b), "") + got.stderr[:1500]
 
 
-def rows(run, built, only=None):
+def rows(run, built, only=None, each_task=False):
     """What went wrong, by row. `run` gives the command for a program."""
     wrong = {}
-    every = [*((r[0], lambda r=r: meet(run("serve"), r)) for r in PEERS), *((n, lambda n=n: alone(run(n), n)) for n in ALONE if built or not ALONE[n]), *([("leased", lambda: leased(run("leased")))] if sys.platform == "linux" else [])]
+    every = [*((r[0], lambda r=r: meet(run("serve"), r)) for r in PEERS), *((n, lambda n=n: alone(run(n), n, each_task)) for n in ALONE if built or not ALONE[n]), *([("leased", lambda: leased(run("leased")))] if sys.platform == "linux" else [])]
     for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY), *((n, lambda n=n: tested(run(n), n)) for n in TESTED)] if built else []), ("raise", lambda: leaves_nobody(run("raise"))), ("asked", lambda: asked(run("asked"))), ("shares", lambda: asked(run("shares"), SHARES))]:
         if not only or name in only:
             try:
@@ -704,7 +715,7 @@ def main():
     failed = 0
     try:
         for how, run, built in ways(folder):
-            wrong = rows(run, built)
+            wrong = rows(run, built, each_task=how.startswith("a thread for each task"))
             failed += len(wrong)
             print(f"{how}: {'every row is right' if not wrong else ''}", *(f"  {n}: {w}" for n, w in wrong.items()), sep="\n" if wrong else "", flush=True)
         for mistake in mistakes:
