@@ -1023,24 +1023,33 @@ def checked(p, folder):
     raise AssertionError("the marks never settle\n" + w.text)
 
 
-class Judge:
-    """Lean, started once. It answers a line for a line."""
+class Server:
+    """Lean, started once, running a script of `tools/` that rests on a proof. It answers a line for a line."""
 
-    def __init__(self, lean):
+    def __init__(self, lean, proof, script):
         BUILT.mkdir(parents=True, exist_ok=True)
-        proof, built = ROOT / "proofs" / "Signs.lean", BUILT / "Signs.olean"
-        if not built.exists() or built.stat().st_mtime < proof.stat().st_mtime:
-            subprocess.run([lean, "-M", "2000", "-o", built, proof], check=True, stdout=subprocess.DEVNULL, timeout=600)
-        self.lean = subprocess.Popen([lean, "-M", "2000", "--run", ROOT / "tools" / "judge.lean"], text=True, stdin=subprocess.PIPE,
+        for source in (ROOT / "proofs" / proof, ROOT / "tools" / "tree.lean"):
+            built = BUILT / f"{source.stem}.olean"
+            if not built.exists() or built.stat().st_mtime < source.stat().st_mtime:
+                subprocess.run([lean, "-M", "2000", "-o", built, source], check=True, stdout=subprocess.DEVNULL, timeout=600)
+        self.lean = subprocess.Popen([lean, "-M", "2000", "--run", ROOT / "tools" / script], text=True, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, env={**os.environ, "LEAN_PATH": str(BUILT)})
 
-    def __call__(self, p):
-        """Whether all rules accept it, which rule alone refuses it, and what a run of it does."""
-        self.lean.stdin.write(f"{Lean(p).text}\n")
+    def ask(self, program):
+        self.lean.stdin.write(f"{program}\n")
         self.lean.stdin.flush()
         line = self.lean.stdout.readline().strip()
         assert line and not line.startswith("error"), line or "Lean stopped"
-        real, off, end = line.split(" ", 2)
+        return line
+
+
+class Judge(Server):
+    def __init__(self, lean):
+        super().__init__(lean, "Signs.lean", "judge.lean")
+
+    def __call__(self, p):
+        """Whether all rules accept it, which rule alone refuses it, and what a run of it does."""
+        real, off, end = self.ask(Lean(p).text).split(" ", 2)
         return real == "1", [r for r, b in zip(RULES, off) if b == "1" and real == "0"], end
 
 
