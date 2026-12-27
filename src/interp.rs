@@ -755,6 +755,14 @@ impl<'a> Interp<'a> {
         Ok(if read { self.own(v) } else { v })
     }
 
+    /// The value that a block ends with or that `return` takes away. A copy is made here, as in the C: what is deferred,
+    /// and what an `access fn` does afterwards, comes too late to change it.
+    fn leaving(&mut self, e: &Ex) -> Run<Value> {
+        let v = self.eval(e)?;
+        let copied = self.w.class(&e.ty) == Class::Copy && e.lends(self.w).is_none() && !matches!(e.kind, ExKind::MutRef(_));
+        Ok(if copied { self.own(v) } else { v })
+    }
+
     /// Like `eval`, and keeps what a call lends as a reference.
     fn reach(&mut self, e: &Ex) -> Run<Value> {
         self.spend(1, e.at)?;
@@ -981,7 +989,7 @@ impl<'a> Interp<'a> {
             }
             ExKind::Return(v) => {
                 let v = match v {
-                    Some(v) => self.eval(v)?,
+                    Some(v) => self.leaving(v)?,
                     None => Value::Unit,
                 };
                 return Err(Leave::Return(v));
@@ -1529,7 +1537,7 @@ impl<'a> Interp<'a> {
             self.stmt(s, defers)?;
         }
         let mark = self.slots.len();
-        let out = b.value.as_ref().map_or(Ok(Value::Unit), |v| self.eval(v));
+        let out = b.value.as_ref().map_or(Ok(Value::Unit), |v| self.leaving(v));
         self.ended(out, mark)
     }
 

@@ -3169,6 +3169,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `a(n) | b(n)` where the two carry different types | The second was taken for the first: an internal error in the interpreter, and C that was refused | `E0110` |
 | A value in `data-hx-on:click`, `data-hx-vals`, `data-hx-get` or `data-sse-connect` of an HTML template, which htmx reads like the name without `data-` | The value was run as code, or chose from where htmx loads | The template is refused |
 | A list of views, `[s[0..]]`, and `catch` of a call that gives a view | What it viewed could be changed or freed meanwhile, and the program used freed memory | They hold it, as the view does: `E0312` |
+| `defer x[0] = 2`, or the rest of an `access fn`, after an array `x` was the value of a block or given to `return` | Interpreted the value that left was the changed one, so a constant differed from what the program computed | The copy is made first, as compiled programs do |
 
 ### What each version holds
 

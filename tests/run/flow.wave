@@ -148,3 +148,32 @@ test "a deferred statement leaves what is inside it" {
     leaves_inside(mut seen)
     assert seen == 13
 }
+
+type grid = struct { row: array[i64, 2] }
+
+access fn row_of(g: mut grid) -> mut array[i64, 2] from g {
+    yield mut g.row
+    g.row[0] = 9
+}
+fn before_defer() -> array[i64, 2] {
+    var x: array[i64, 2] = [1, 1]
+    defer x[0] = 2
+    x
+}
+fn returned_before_defer() -> array[i64, 2] {
+    var x: array[i64, 2] = [1, 1]
+    defer x[0] = 2
+    return x
+}
+fn before_the_rest(g: mut grid) -> array[i64, 2] {
+    with mut x = row_of(mut g) { return x }
+}
+
+test "a copy that leaves is made before what runs afterwards" {
+    var g = grid(row: [1, 1])
+    assert before_defer()[0] == 1 and returned_before_defer()[0] == 1
+    assert before_the_rest(mut g)[0] == 1 and g.row[0] == 9
+    g.row[0] = 1
+    let row = with mut x = row_of(mut g) { x }
+    assert row[0] == 1 and g.row[0] == 9
+}
