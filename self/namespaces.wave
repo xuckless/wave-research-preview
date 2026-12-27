@@ -1,0 +1,259 @@
+// Where `f(x)` is looked up: the type of the first argument opens its namespace.
+import calls
+import constructors
+import context
+import facts
+import fit
+import hir
+import infer
+import kinds
+import lookup
+import operators
+import program
+import solving
+import span
+import tables
+import through
+import tree
+import world
+
+// What a number that is written out is where nothing asks for another.
+fn plain_number(p: program, c: mut context.cx, id: tree.expr_id) -> option[kinds.ty_id] needs { alloc } {
+    match p.parts[c.part].tree.exprs[id].kind {
+        e_int(_) => some(c.usual.int),
+        e_float(_) => some(c.usual.float),
+        e_char(code) => some(if code < 128 { c.usual.byte } else { context.named(mut c, "u32", []) }),
+        e_unary(op, x) => {
+            if op != u_neg and op != u_bit_not { return none }
+            plain_number(p, mut c, x)
+        },
+        e_binary(_, a, _) => {
+            if not operators.loose(p, c, id) { return none }
+            plain_number(p, mut c, a)
+        },
+        _ => none,
+    }
+}
+
+// When an argument is looked at. What comes later knows what the earlier ones decided.
+pub type turn = copy enum { t_first, t_literals, t_closures, t_empty } derives eq
+
+pub fn turn_of(p: program, c: context.cx, id: tree.expr_id) -> turn needs { alloc } {
+    match p.parts[c.part].tree.exprs[id].kind {
+        e_name(sym) => {
+            let n = infer.spelled_name(p, c, sym)
+            // A variable may have that name too.
+            if n == "none" { if context.find(c, n) is none { return t_empty } }
+        },
+        e_array(items) => { return if len(items) == 0 { turn.t_empty } else { turn.t_literals } },
+        e_closure(_, _, _) => { return t_closures },
+        _ => { },
+    }
+    if operators.loose(p, c, id) { t_literals } else { t_first }
+}
+
+// The first argument's type opens its namespace.
+pub fn by_argument(
+    p: program,
+    c: mut context.cx,
+    n: str,
+    head_at: span,
+    types: move vec[kinds.ty_id],
+    args: slice[tree.arg],
+    want: option[kinds.ty_id],
+    at: span,
+    marks: context.marks,
+) -> hir.ex_id needs { alloc } {
+    let here = "{program.module_of(p, c.part)}"
+    let of = lookup.sig_of(c, here, n)
+    var generic_here = false
+    var own_generics: vec[world.generic] = []
+    var takes_number = false
+    var has_here = false
+    var own_first: option[kinds.ty_id] = none
+    if of is some(s) {
+        has_here = true
+        generic_here = len(s.generics) > 0
+        _ = replace(mut own_generics, world.copied(s.generics))
+        if len(s.params) > 0 {
+            own_first = some(s.params[0].ty)
+            takes_number = facts.is_number(c.w, s.params[0].ty)
+        }
+    }
+    // `none` and a list in brackets open a namespace too, and wait for what else says of what they are.
+    var waiting: option[kinds.ty_id] = none
+    var number: option[kinds.ty_id] = none
+    var closure = false
+    if len(args) > 0 {
+        let value = args[0].value
+        let kind_of = turn_of(p, c, value)
+        let empty = kind_of == t_empty
+        var listed = -1
+        if p.parts[c.part].tree.exprs[value].kind is e_array(items) { listed = len(items) }
+        closure = kind_of == t_closures
+        if (not has_here or generic_here) and (listed >= 0 or empty) {
+            let outer = if listed == 0 { "slice" } else if listed > 0 { "array" } else { "option" }
+            let never = c.usual.never
+            waiting = some(context.of(mut c, outer, never))
+        }
+        // So does a plain number, unless the function here says which number it takes.
+        if not takes_number { number = plain_number(p, mut c, value) }
+        if number is some(t) { if waiting is none { waiting = some(t) } }
+    }
+    var first: option[hir.ex_id] = none
+    var open = true
+    if waiting is some(_) { open = false }
+    if len(args) > 0 and not closure and open {
+        var hint: option[kinds.ty_id] = none
+        if own_first is some(t) {
+            let blank = solving.fresh(mut c, own_generics)
+            let shape = solving.filled(mut c, t, blank)
+            hint = solving.outline(mut c, shape)
+        }
+        first = some(infer.expr(p, mut c, args[0].value, hint))
+    }
+    var found: vec[constructors.made] = []
+    // Why something of this name is out of reach, which is said only if nothing else answers to it.
+    var hidden = ""
+    if lookup.sig_of(c, here, n) is some(s) { push(mut found, constructors.made(sig: copy s, make: constructors.make.mk_fn(copy here))) }
+    if here != "core" {
+        if lookup.sig_of(c, "core", n) is some(s) { push(mut found, constructors.made(sig: copy s, make: constructors.make.mk_fn("core"))) }
+    }
+    var looked: option[kinds.ty_id] = waiting
+    if first is some(f) { looked = some(context.peel(c, context.ty_of(c, f))) }
+    if looked is some(t) {
+        if t == c.usual.never and len(found) == 0 { return lookup.nothing(mut c, at) }
+        match copy c.w.kinds.types[t] {
+            y_named(name, given) => {
+                if name == "dyn" {
+                    let face = context.head(c, given[0])
+                    if lookup.method_of(c, face, n) is some(s) { push(mut found, constructors.made(sig: copy s, make: constructors.make.mk_method(copy face))) }
+                } else {
+                    if of_namespace(p, mut c, name, n, mut found) { _ = replace(mut hidden, "E0127") }
+                    if of_impls(p, mut c, name, n, mut found) {
+                        if len(hidden) == 0 { append(mut hidden, "E0101") }
+                    }
+                }
+            },
+            y_param(param) => {
+                var bounds: vec[string] = []
+                for g in c.generics { if g.name == param { for b in g.bounds { if b != "show" { push(mut bounds, copy b) } } } }
+                for b in bounds {
+                    if lookup.method_of(c, b, n) is some(s) { push(mut found, constructors.made(sig: copy s, make: constructors.make.mk_method(copy b))) }
+                }
+            },
+            y_fn(_) | y_int(_) | y_never => { },
+        }
+    }
+    // The type found what is in its namespace. One from here or from `core` is only meant if it takes such a thing.
+    var told: option[kinds.ty_id] = number
+    if first is some(f) { told = some(context.ty_of(c, f)) }
+    if told is some(t) {
+        if len(found) > 1 { narrowed(mut c, mut found, here, t) }
+    }
+    if len(found) > 1 { return context.bad(mut c, "E0107", head_at) }
+    if len(found) == 0 and len(hidden) > 0 { return context.bad(mut c, hidden, head_at) }
+    if len(found) == 1 {
+        let one = pop(mut found)
+        return through.through_from(p, mut c, move one, move types, args, first, want, at, marks)
+    }
+    if first is some(f) {
+        if context.is_a(c, context.ty_of(c, f), "maybe") {
+            infer.present(mut c, f)
+            return lookup.nothing(mut c, at)
+        }
+    }
+    context.bad(mut c, "E0101", head_at)
+}
+
+fn of_namespace(p: program, c: mut context.cx, name: str, n: str, found: mut vec[constructors.made]) -> bool needs { alloc } {
+    let here = "{program.module_of(p, c.part)}"
+    var spaces: vec[string] = []
+    // A type of this module has the functions of this module, which are there already.
+    let home = world.home(c.w, name)
+    if home is some(h) {
+        if h != here { push(mut spaces, copy h) }
+    } else {
+        for row in tables.namespaces {
+            if row.of == name { for m in split(row.modules, " ") { push(mut spaces, "{m}") } }
+        }
+    }
+    var hit = ""
+    var has = false
+    for m in spaces {
+        if not has and lookup.has_fn(c, m, n) {
+            append(mut hit, m)
+            has = true
+        }
+    }
+    if not has { return false }
+    if lookup.is_private(p, c, program.joined(hit, n)) { return true }
+    // `max` of an `atomic` is another one than that of two numbers, which takes no `atomic`.
+    var kept: vec[constructors.made] = []
+    while len(found) > 0 {
+        let one = remove_at(mut found, 0)
+        let core = if one.make is mk_fn(m) { m == "core" } else { false }
+        if not core { push(mut kept, move one) }
+    }
+    append_moved(mut found, move kept)
+    if lookup.sig_of(c, hit, n) is some(s) { push(mut found, constructors.made(sig: copy s, make: constructors.make.mk_fn(copy hit))) }
+    false
+}
+
+fn of_impls(p: program, c: mut context.cx, name: str, n: str, found: mut vec[constructors.made]) -> bool needs { alloc } {
+    var faces: vec[string] = []
+    for row in c.w.impls { if row.of == name and row.of_interface != "show" { push(mut faces, copy row.of_interface) } }
+    var hidden = false
+    for face in faces {
+        if lookup.is_private(p, c, face) { continue }
+        let module = "{face} for {name}"
+        let sig = lookup.sig_of(c, module, n) else { continue }
+        if in_reach(p, c, face, name) {
+            push(mut found, constructors.made(sig: copy sig, make: constructors.make.mk_fn(copy module)))
+        } else if calls.could_import(p, c, program.short(program.front(face))) {
+            hidden = true
+        }
+    }
+    hidden
+}
+
+fn in_reach(p: program, c: context.cx, face: str, type_name: str) -> bool needs { alloc } {
+    var given = false
+    with every = lookup(c.w.given, type_name) { given = kinds.holds(every, face) } else { }
+    if given { return true }
+    let home = world.home(c.w, face)
+    if home is some(h) {
+        return h == program.module_of(p, c.part) or lookup.imports(p, c, program.short(h))
+    }
+    true
+}
+
+fn narrowed(c: mut context.cx, found: mut vec[constructors.made], here: str, got: kinds.ty_id) needs { alloc } {
+    var meant: vec[constructors.made] = []
+    var other: vec[constructors.made] = []
+    while len(found) > 0 {
+        let one = remove_at(mut found, 0)
+        let own = if one.make is mk_fn(m) { m == here or m == "core" } else { false }
+        if not own or takes(mut c, one.sig, got) { push(mut meant, move one) } else { push(mut other, move one) }
+    }
+    if len(meant) == 0 and len(other) > 0 { push(mut meant, remove_at(mut other, 0)) }
+    append_moved(mut found, move meant)
+}
+
+// Whether the first parameter of a function can be a `got`.
+fn takes(c: mut context.cx, sig: world.sig, got: kinds.ty_id) -> bool needs { alloc } {
+    if len(sig.params) == 0 { return false }
+    let want = sig.params[0].ty
+    if copy c.w.kinds.types[want] is y_param(name) {
+        for g in sig.generics {
+            if g.name == name {
+                for b in g.bounds { if not facts.meets(mut c.w, got, b, c.generics) { return false } }
+            }
+        }
+        return true
+    }
+    let open = solving.fresh(mut c, sig.generics)
+    let shape = solving.filled(mut c, want, open)
+    let known = solving.outline(mut c, shape) else { return true }
+    fit.fits(c, got, known)
+}

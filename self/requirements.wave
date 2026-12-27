@@ -1,0 +1,114 @@
+// What a type argument has to have, and what a call does through a type parameter.
+import context
+import convert
+import facts
+import kinds
+import lookup
+import solving
+import span
+import world
+
+// The failures and effects that `s.get` stands for in one call.
+pub type stood = struct { pub failing: vec[kinds.ty_id], pub needed: vec[string] }
+
+pub fn pauses(need: str) -> bool { need == "suspend" or starts_with(need, "await ") }
+
+// Whether what is needed is what a type parameter or a function that is handed over does.
+pub fn given(sig: world.sig, need: str) -> bool needs { alloc } {
+    let like = if starts_with(need, "await ") { "{need[6..]}" } else { "{need}" }
+    let parts = collect(split(like, "."))
+    if len(parts) == 1 {
+        for x in sig.params { if x.name == like { return true } }
+        return false
+    }
+    for g in sig.generics { if g.name == parts[0] { return true } }
+    false
+}
+
+// Whether `ty`, which the call settled for `g`, may be it. A view may where it is only `lent` or is a table of texts.
+pub fn satisfied(c: mut context.cx, g: world.generic, ty: kinds.ty_id, lent: bool, at: span) needs { alloc } {
+    let is_param = if c.w.kinds.types[ty] is y_param(_) { true } else { false }
+    var copied = false
+    for b in g.bounds {
+        if b == "any" { copied = true }
+        if facts.meets(mut c.w, ty, b, c.generics) { continue }
+        // A rule of its own, which says why and not only that.
+        let code = if b == "mutex.value" and not is_param { "E0717" } else { "E0113" }
+        context.say(mut c, code, at)
+    }
+    if lent { return }
+    let view = context.class(c, ty) == k_view
+    if view or (not facts.copyable(mut c.w, ty, c.generics) and not copied) { context.say(mut c, "E0203", at) }
+}
+
+// The method of the type that stands for `of` in this call.
+fn behind(c: mut context.cx, sig: world.sig, ty: kinds.ty_id, of: str, method: str) -> option[world.sig] needs { alloc } {
+    match copy c.w.kinds.types[ty] {
+        y_named(name, args) => {
+            if name == "dyn" { return lookup.method_of(c, context.head(c, args[0]), method) }
+            // Another interface of the same type may have a method of this name too.
+            var asked: vec[string] = []
+            for g in sig.generics { if g.name == of { for b in g.bounds { push(mut asked, copy b) } } }
+            var modules: vec[string] = []
+            for row in c.w.impls {
+                if row.of == name and kinds.holds(asked, row.of_interface) { push(mut modules, "{row.of_interface} for {name}") }
+            }
+            for module in modules { if lookup.sig_of(c, module, method) is some(found) { return some(copy found) } }
+            none
+        },
+        y_param(_) | y_fn(_) | y_int(_) | y_never => none,
+    }
+}
+
+// How a method of a type parameter is named among the effects of the function that has the parameter.
+pub fn as_declared(c: context.cx, param: str, method: str) -> string needs { alloc } {
+    var faces: vec[string] = []
+    for g in c.generics { if g.name == param { for b in g.bounds { push(mut faces, copy b) } } }
+    var waits = false
+    for face in faces {
+        if lookup.method_of(c, face, method) is some(s) {
+            for n in s.needed { if not given(s, n) and pauses(n) { waits = true } }
+        }
+    }
+    let word = if waits { "await " } else { "" }
+    "{word}{param}.{method}"
+}
+
+// What `like`, a parameter and a method with a dot between, does with the types that the call settled.
+pub fn borrowed(c: mut context.cx, sig: world.sig, like: str, solved: map[string, kinds.ty_id]) -> stood needs { alloc } {
+    var out = stood(failing: [], needed: [])
+    let parts = collect(split(like, "."))
+    let of = "{parts[0]}"
+    let method = "{parts[1]}"
+    let ty = solving.found_in(solved, "${of}") else { return out }
+    if copy c.w.kinds.types[ty] is y_param(p) {
+        let open = kinds.param(mut c.w.kinds, "{p}.{method}")
+        push(mut out.failing, open)
+        push(mut out.needed, as_declared(c, p, method))
+        return out
+    }
+    if behind(mut c, sig, ty, of, method) is some(s) {
+        for f in own_failing(mut c, s) { push(mut out.failing, f) }
+        for n in s.needed { if not given(s, n) { push(mut out.needed, copy n) } }
+    }
+    out
+}
+
+// What a signature fails with whatever its type parameters are.
+pub fn own_failing(c: mut context.cx, sig: world.sig) -> vec[kinds.ty_id] needs { alloc } {
+    var none_of = map.new[string, kinds.ty_id]()
+    for g in sig.generics { insert(mut none_of, copy g.name, c.usual.never) }
+    var own: vec[kinds.ty_id] = []
+    for f in sig.failing { if kinds.filled(mut c.w.kinds, f, none_of) == f { push(mut own, f) } }
+    own
+}
+
+pub fn covered(c: context.cx, needed: slice[string]) -> bool needs { alloc } {
+    let last = context.top(c)
+    for n in needed {
+        var allowed = false
+        for have in c.frames[last].needed { if convert.covers(have, n) { allowed = true } }
+        if not allowed { return false }
+    }
+    true
+}

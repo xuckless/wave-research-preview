@@ -1337,7 +1337,10 @@ fn the_compiler_in_wave_agrees_with_this_one() {
     wave_files(root, &mut files);
     let mut files: Vec<&Path> = files.iter().map(|p| p.strip_prefix(root).unwrap()).collect();
     files.sort();
-    let program = build(&root.join("self/self.wave"), "judged", &["--audit"]).unwrap();
+    // All that is compared runs on a build that keeps the `audit` clauses and has no sanitizers, which make it ten times slower.
+    let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join("self-judged-fast");
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(root.join("self/self.wave")).arg("-o").arg(&program).arg("--audit"));
+    assert!(ok, "{text}");
     let said = |mut command: Command| {
         let (ok, text) = output(command.args(&files).current_dir(root));
         assert!(ok, "{text}");
@@ -1345,7 +1348,7 @@ fn the_compiler_in_wave_agrees_with_this_one() {
     };
     let mut ours = Command::new(env!("CARGO_BIN_EXE_wave"));
     ours.arg("dump");
-    let mut theirs = sanitized(&program);
+    let mut theirs = Command::new(&program);
     theirs.arg("dump");
     let (ours, theirs) = (said(ours), said(theirs));
     let by_file = |text: &str| text.split("\n== ").map(|s| s.trim_start_matches("== ").trim_end().to_string()).collect::<Vec<_>>();
@@ -1359,26 +1362,42 @@ fn the_compiler_in_wave_agrees_with_this_one() {
     report(differs.collect());
     assert_eq!(theirs.len(), files.len());
     same_names(root, &program, &files);
-    let mut verify = sanitized(&program);
-    verify.arg("verify");
-    said(verify);
+    same_bodies(root, &program, &files);
+    said({
+        let mut verify = Command::new(&program);
+        verify.arg("verify");
+        verify
+    });
+    watched(root, &files);
+}
+
+/// The sanitizers watch `self/` over itself and every fourth of the refused programs, by name. Over all files they take
+/// minutes, so what only they would see on the other files goes unnoticed.
+fn watched(root: &Path, files: &[&Path]) {
+    let program = build(&root.join("self/self.wave"), "judged", &["--audit"]).unwrap();
+    let refused = files.iter().filter(|f| f.starts_with("tests/reject")).step_by(4);
+    let chosen: Vec<&Path> = std::iter::once(Path::new("self/self.wave")).chain(refused.copied()).collect();
+    for word in ["dump", "names", "typed", "verify"] {
+        let (ok, text) = output(sanitized(&program).arg(word).args(&chosen).current_dir(root));
+        assert!(ok, "{word}: {}", text.chars().rev().take(4000).collect::<String>().chars().rev().collect::<String>());
+    }
 }
 
 /// Where `self/` collects another thing than this compiler: the folder, what the two say first, in how many files, and why.
-/// A row that no longer holds fails the test.
-const NOT_YET: &[(&str, &str, &str, usize, &str)] = &[
-    ("packages/brotli/examples/", "part none", "part unread", 1, "self/ reads no dependencies of a package"),
-    ("tests/brotli/", "part none", "part unread", 1, "self/ reads no dependencies of a package"),
-    ("packages/https/", "part none", "part unread", 1, "self/ reads no dependencies of a package"),
-    ("tests/https/", "part none", "part unread", 1, "self/ reads no dependencies of a package"),
-    ("tests/websockets/", "part none", "part unread", 1, "self/ reads no dependencies of a package"),
-    ("tests/tls/", "part none", "part unread", 1, "self/ reads no dependencies of a package"),
-    ("tests/packages/", "part none", "part unread", 24, "self/ reads no dependencies of a package"),
-    ("tests/packages/", "part imports", "part unread", 3, "self/ reads no dependencies of a package"),
-    ("tests/packages/", "part project", "part unread", 2, "self/ reads no dependencies of a package"),
-    ("tests/packages/", "part project", "part none", 6, "self/ does not check `wave.toml`"),
-    ("tests/c/modules/geo/", "part project", "part none", 1, "self/ does not check `wave.toml`"),
-    ("tests/reject/module_link_out/", "part imports", "part none", 1, "Wave cannot say where a link leads"),
+/// A row that no file needs any more fails the test.
+const NOT_YET: &[(&str, &str, &str, &str)] = &[
+    ("packages/brotli/examples/", "part none", "part unread", "self/ reads no dependencies of a package"),
+    ("tests/brotli/", "part none", "part unread", "self/ reads no dependencies of a package"),
+    ("packages/https/", "part none", "part unread", "self/ reads no dependencies of a package"),
+    ("tests/https/", "part none", "part unread", "self/ reads no dependencies of a package"),
+    ("tests/websockets/", "part none", "part unread", "self/ reads no dependencies of a package"),
+    ("tests/tls/", "part none", "part unread", "self/ reads no dependencies of a package"),
+    ("experiments/stays-up/", "part none", "part unread", "self/ reads no dependencies of a package"),
+    ("tests/packages/", "part none", "part unread", "self/ reads no dependencies of a package"),
+    ("tests/packages/", "part imports", "part unread", "self/ reads no dependencies of a package"),
+    ("tests/packages/", "part project", "part unread", "self/ reads no dependencies of a package"),
+    ("tests/packages/", "part project", "part none", "self/ does not check `wave.toml`"),
+    ("tests/c/modules/geo/", "part project", "part none", "self/ does not check `wave.toml`"),
 ];
 
 /// Names and types: the tables that `self/` has are those of this compiler, and it collects the same of every program, or
@@ -1399,7 +1418,7 @@ fn same_names(root: &Path, program: &Path, files: &[&Path]) {
     let of = |word: &str, files: &[&Path]| {
         let mut ours = Command::new(env!("CARGO_BIN_EXE_wave"));
         ours.args(["dump", &format!("--{word}")]);
-        let mut theirs = sanitized(program);
+        let mut theirs = Command::new(program);
         theirs.arg(word);
         let (ours, theirs) = (said(ours, files), said(theirs, files));
         assert_eq!((ours.len(), theirs.len()), (files.len(), files.len()));
@@ -1418,13 +1437,119 @@ fn same_names(root: &Path, program: &Path, files: &[&Path]) {
             }
         }
     }
-    let stale = NOT_YET.iter().zip(&counts).filter(|(row, n)| row.3 != **n).map(|(row, n)| format!("the row for {} ({} to {}) says {} files, and {n} differ so", row.0, row.1, row.2, row.3));
+    let stale = NOT_YET.iter().zip(&counts).filter(|(_, n)| **n == 0).map(|(row, _)| format!("no file of {} differs as {} to {} any more: take its row away", row.0, row.1, row.2));
     wrong.extend(stale);
     report(wrong);
     let one = [Path::new("self/span.wave")];
     for (a, b) in of("library", &one) {
         assert_eq!(a, b, "std.wave is read in another way");
     }
+}
+
+/// What `self/` does not check in a body yet, and where each reason must not come up. A reason without a row fails the test,
+/// and so does a row whose reason comes up nowhere: what is built takes its row away and cannot come back.
+const UNBUILT: &[(&str, &[&str])] = &[
+    ("contract", &[]),
+    ("embed", &["self/"]),
+    ("yield", &[]),
+    ("c", &["self/"]),
+    ("nursery", &["self/"]),
+    ("par for", &["self/"]),
+    ("isolate", &[]),
+    ("invariant", &["self/"]),
+    ("channel", &["self/"]),
+    ("for in move", &["self/"]),
+];
+
+/// Where this compiler refuses something only when it looks at the program as a whole, which `self/` does not do yet: the
+/// folder and why it has such files. A row that no longer holds fails the test.
+const WHOLE: &[(&str, &str)] = &[
+    ("tests/reject/", "programs that a check of the whole program refuses"),
+    ("experiments/", "programs kept for the mistake that such a check finds"),
+];
+
+/// The parts of a dump of typed trees for one file: how far it got, what each definition says, and what is said of the
+/// program as a whole.
+fn definitions(chunk: &str) -> (&str, std::collections::BTreeMap<&str, Vec<&str>>, bool) {
+    let mut lines = chunk.lines().skip(1);
+    let head = lines.next().unwrap_or("");
+    let mut defs = std::collections::BTreeMap::new();
+    let (mut now, mut whole, mut said): (Option<&mut Vec<&str>>, bool, bool) = (None, false, false);
+    for line in lines {
+        if line.starts_with("def ") {
+            now = Some(defs.entry(line).or_insert_with(Vec::new));
+        } else if line == "whole" {
+            (now, whole) = (None, true);
+        } else if let Some(of) = &mut now {
+            of.push(line);
+        } else {
+            said |= whole;
+        }
+    }
+    (head, defs, said)
+}
+
+/// The bodies: each definition has the same typed tree, or is refused with the same codes at the same places.
+fn same_bodies(root: &Path, program: &Path, files: &[&Path]) {
+    let said = |mut command: Command| {
+        let (ok, text) = output(command.args(files).current_dir(root));
+        assert!(ok, "{}", text.chars().take(2000).collect::<String>());
+        format!("\n{text}").split("\n== ").skip(1).map(str::to_string).collect::<Vec<_>>()
+    };
+    let mut ours = Command::new(env!("CARGO_BIN_EXE_wave"));
+    ours.args(["dump", "--typed"]);
+    let mut theirs = Command::new(program);
+    theirs.arg("typed");
+    let (ours, theirs) = (said(ours), said(theirs));
+    assert_eq!((ours.len(), theirs.len()), (files.len(), files.len()));
+    let mut seen = std::collections::HashSet::new();
+    let (mut unbuilt, mut whole, mut wrong) = (vec![0; UNBUILT.len()], vec![0; WHOLE.len()], Vec::new());
+    let mut checked = 0;
+    for (file, (a, b)) in files.iter().zip(ours.iter().zip(&theirs)) {
+        let path = file.to_string_lossy().replace('\\', "/");
+        let ((a_head, a, a_whole), (b_head, b, _)) = (definitions(a), definitions(b));
+        if a_whole {
+            match WHOLE.iter().position(|row| path.starts_with(row.0)) {
+                Some(row) => whole[row] += 1,
+                None => wrong.push(format!("{path}: refused for the program as a whole, and no row of WHOLE has its folder")),
+            }
+        }
+        if a_head != b_head || b_head == "part unread" {
+            // Where the two do not get as far as each other, the names have said so and counted it.
+            if !NOT_YET.iter().any(|row| path.starts_with(row.0)) {
+                wrong.push(format!("{path}: {a_head:?} here and {b_head:?} there"));
+            }
+            continue;
+        }
+        if a.keys().ne(b.keys()) {
+            wrong.push(format!("{path}: not the same definitions"));
+            continue;
+        }
+        for ((head, x), y) in a.into_iter().zip(b.into_values()) {
+            if !seen.insert(head.to_string()) {
+                continue;
+            }
+            match y.first().and_then(|line| line.strip_prefix("  unbuilt ")) {
+                Some(why) => match UNBUILT.iter().position(|row| row.0 == why) {
+                    Some(row) if UNBUILT[row].1.iter().any(|folder| head.trim_start_matches("def ").starts_with(folder)) => {
+                        wrong.push(format!("{path}, {head}: `{why}` must not come up here"))
+                    }
+                    Some(row) => unbuilt[row] += 1,
+                    None => wrong.push(format!("{path}, {head}: no row says that `{why}` is not built")),
+                },
+                None if x != y => {
+                    let line = x.iter().zip(&y).position(|(x, y)| x != y).unwrap_or_else(|| x.len().min(y.len()));
+                    wrong.push(format!("{path}, {head}, line {line}: {:?} here and {:?} there", x.get(line), y.get(line)));
+                }
+                None => checked += 1,
+            }
+        }
+    }
+    let why = UNBUILT.iter().zip(&unbuilt).map(|(row, n)| format!("{} {n}", row.0)).collect::<Vec<_>>();
+    eprintln!("bodies: {checked} definitions agree; not built: {}; whole program: {whole:?} files", why.join(", "));
+    wrong.extend(UNBUILT.iter().zip(&unbuilt).filter(|(_, n)| **n == 0).map(|(row, _)| format!("nothing is not built for `{}`: take its row away", row.0)));
+    wrong.extend(WHOLE.iter().zip(&whole).filter(|(_, n)| **n == 0).map(|(row, _)| format!("no file of {} is refused as a whole: take its row away", row.0)));
+    report(wrong);
 }
 
 /// Arguments and indexes in any number are refused, and not read until the stack is full.

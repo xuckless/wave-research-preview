@@ -520,6 +520,14 @@ pub(crate) fn tables() -> String {
     table(&mut out, "made_by", "string", words(&MADE_BY.iter().map(|m| m.0).collect::<Vec<_>>()));
     table(&mut out, "whole_numbers", "string", words(&INTS.iter().map(|i| i.0).collect::<Vec<_>>()));
     table(&mut out, "written_modules", "string", words(&WRITTEN.iter().map(|w| w.0).collect::<Vec<_>>()));
+    // As far below zero as above it goes.
+    out.push_str("\npub type whole = copy struct { pub below: u64, pub most: u64 }\n");
+    table(&mut out, "ranges", "whole", INTS.iter().map(|i| row("whole", &[format!("below: {}", i.1.unsigned_abs()), format!("most: {}", i.2)])).collect());
+    out.push_str("\npub type places = struct { pub of: string, pub modules: string }\n");
+    let places = crate::check::NAMESPACES.iter().map(|(of, modules)| row("places", &[word("of", of), word("modules", &modules.join(" "))]));
+    table(&mut out, "namespaces", "places", places.collect());
+    table(&mut out, "always", "string", words(crate::check::ALWAYS));
+    table(&mut out, "in_tests", "pair", pairs(crate::check::IN_TESTS));
     out
 }
 

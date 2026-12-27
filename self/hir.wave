@@ -1,0 +1,171 @@
+// The typed tree: what the checker makes of the body of a definition, and what flow and the backend walk. Implicit steps
+// of the source are written out: a move by leaving a block, `async`-like loops as the `match` and `while` they stand for.
+// Expressions, blocks and statements lie in stores of their body, so an id stays good while the tree grows.
+import kinds
+import span
+import tree
+import wide
+
+pub type ex_id = id
+pub type block_id = id
+
+// Who holds the value of a local: it, or whoever lent it. The flag says whether it may be changed.
+pub type origin = copy enum { o_owned(bool), o_ref(bool) }
+
+pub type local = struct { pub name: string, pub at: span, pub ty: kinds.ty_id, pub origin: origin }
+
+pub type body = struct {
+    pub exprs: store[ex_id, ex],
+    pub blocks: store[block_id, block],
+    // Every variable of the definition, in the order it was declared.
+    pub locals: vec[local],
+}
+
+pub fn new() -> body needs { alloc } { body(exprs: store.new(), blocks: store.new(), locals: []) }
+
+pub type block = struct {
+    pub at: span,
+    pub end: span,
+    pub stmts: vec[st],
+    pub value: option[ex_id],
+    pub ty: kinds.ty_id,
+}
+
+pub type st = struct { pub at: span, pub kind: st_kind }
+
+pub type st_kind = enum {
+    st_let(i64, ex_id),
+    st_destructure(vec[i64], ex_id),
+    // With what is done to what is there, the place, and the value.
+    st_assign(option[tree.bin_op], ex_id, ex_id),
+    st_do(ex_id),
+    st_discard(ex_id),
+    // Only when a failure leaves, where it is true.
+    st_defer(bool, st_at),
+    st_assert(ex_id),
+    // The names, what is gone over, and the body.
+    st_for(vec[i64], ex_id, block_id),
+    st_while(ex_id, block_id),
+    // `par for`: what is gone over, and what runs for each item.
+    st_par(ex_id, ex_id),
+    // `await par for`: what is gone over, the locals that take an item, the next of them, and what runs.
+    st_await_par(ex_id, vec[i64], i64, ex_id),
+    // A test ends here with what failed.
+    st_failed(ex_id),
+    st_yield(ex_id),
+}
+
+// A statement inside another one.
+pub type st_at = struct { pub at: span, pub kind: vec[st_kind] }
+
+pub type ex = struct { pub at: span, pub ty: kinds.ty_id, pub kind: ex_kind }
+
+pub type arg = copy struct { pub mode: tree.mode, pub value: ex_id }
+
+// Whether a call is awaited, and where its frame lies then.
+pub type waiting = copy enum { w_no, w_inside, w_boxed } derives eq
+
+pub type callee = enum {
+    // The module and the name of the function.
+    to_fn(string, string),
+    // The interface and the name of the method.
+    to_method(string, string),
+    // A function that a value holds.
+    to_value(ex_id),
+}
+
+pub type call = struct {
+    pub callee: callee,
+    pub types: vec[kinds.ty_id],
+    pub args: vec[arg],
+    pub failing: vec[kinds.ty_id],
+    pub wait: waiting,
+    pub heap: bool,
+}
+
+pub type arm = struct { pub patterns: vec[pat], pub body: ex_id }
+
+pub type pat = enum {
+    pt_any,
+    pt_bind(i64),
+    // Below zero where it is true.
+    pt_int(bool, wide),
+    pt_bool(bool),
+    pt_str(string),
+    // The enum, the number of the variant, and what stands inside.
+    pt_variant(string, i64, vec[pat]),
+}
+
+pub type captured = copy struct { pub mode: tree.mode, pub local: i64 }
+
+pub type closure = struct {
+    pub captures: vec[captured],
+    pub params: vec[i64],
+    // The locals that are its own: from the first up to the second.
+    pub first: i64,
+    pub end: i64,
+    pub body: block_id,
+    // The locals around it that it changes or names.
+    pub outside: vec[i64],
+}
+
+pub type ex_kind = enum {
+    // What was refused. Nothing more is said about it.
+    x_bad,
+    x_int(bool, wide),
+    x_float(u64),
+    x_bool(bool),
+    x_str(string),
+    x_join(vec[ex_id]),
+    x_local(i64),
+    x_const(string),
+    x_fn_name(string),
+    x_field(ex_id, i64),
+    x_index(ex_id, ex_id),
+    x_range(ex_id, ex_id),
+    x_call(call),
+    x_struct(vec[ex_id]),
+    x_variant(i64, vec[ex_id]),
+    x_some_ref(ex_id),
+    x_no_ref,
+    x_array(vec[ex_id]),
+    x_neg(ex_id),
+    x_not(ex_id),
+    x_bit_not(ex_id),
+    x_binary(tree.bin_op, ex_id, ex_id),
+    x_convert(ex_id),
+    x_truncate(ex_id),
+    x_box(ex_id),
+    x_dyn(ex_id),
+    x_copy(ex_id),
+    x_move(ex_id),
+    x_old(ex_id),
+    x_mut_ref(ex_id),
+    x_try(ex_id),
+    x_catch_result(ex_id),
+    // The end of what is sliced.
+    x_end,
+    // The call, the local that names its error, and what runs then.
+    x_catch_block(ex_id, i64, block_id),
+    x_block(block_id),
+    x_if(ex_id, block_id, option[ex_id]),
+    // Bindings, the value, the body and the `else`.
+    x_with(vec[i64], ex_id, block_id, option[block_id]),
+    x_lock(vec[ex_id]),
+    x_match(tree.mode, ex_id, vec[arm]),
+    // `all` where it is true, the name, the range and the body.
+    x_quant(bool, i64, ex_id, block_id),
+    // The local that is its name, the `within`, the body, and what it can fail with.
+    x_nursery(i64, option[ex_id], block_id, vec[kinds.ty_id]),
+    // The nursery, the task, whether it waits for room, and how many it may start.
+    x_spawn(i64, ex_id, waiting, i64),
+    x_closure(closure),
+    x_return(option[ex_id]),
+    x_fail(ex_id),
+    x_break,
+    x_continue,
+}
+
+pub fn add(b: mut body, at: span, ty: kinds.ty_id, kind: move ex_kind) -> ex_id needs { alloc } {
+    add(mut b.exprs, ex(at: at, ty: ty, kind: move kind))
+}

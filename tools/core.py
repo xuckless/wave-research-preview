@@ -5,7 +5,7 @@ Usage: core.py [SECONDS] [SEED]     (needs `cargo build` first)
 
 A program is of the core of `proofs/Signs.lean`. It is made to be right, and then one thing in it is changed: a clause, a type, a
 bound, a pattern, a `return` or a function that is given. `judge.lean` says what the proved rules make of it, with all of
-them and with each of the 15 left out, and `wave check` says what the checker makes of the same program written as Wave. Where
+them and with each of the 16 left out, and `wave check` says what the checker makes of the same program written as Wave. Where
 the checker accepts what the rules refuse there may be a hole, and the other way round it is stricter than it has to be.
 A difference that is known and harmless has a row in STRICTER or LOOSER.
 
@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target" / "debug" / "wave"
 BUILT = ROOT / "target" / "lean"
 # In the order of `off` in judge.lean.
-RULES = ["handed", "written", "boxed", "moved", "branch", "exact", "early", "handedM", "oneName", "decided", "noDyn", "oneTag", "openTag", "allTags", "asked"]
+RULES = ["handed", "written", "boxed", "moved", "branch", "exact", "early", "handedM", "oneName", "decided", "noDyn", "oneTag", "openTag", "allTags", "asked", "kept"]
 # The checker says where a mark is missing, and the core has no marks. So they are put where it wants them.
 MARKS = {"E0119": {"try"}, "E0701": {"await"}, "E0703": {"await", "box"}}
 UNNAMED = ["int", "data", "dyn"]
@@ -328,6 +328,8 @@ class Program:
             self.interface(i)
         for i in reversed(range(self.r.randrange(3, 7))):
             self.other(i)
+        if self.r.random() < 0.5:
+            self.relay()
         # Numbers without gaps: `main`, the others, then what they use.
         self.function(-1, [], param(), param(), INT, (("atom", 0), ("atom", 1), ("atom", 2), ("atom", 3)), self.fails_of(), size=4)
         order = {g: i for i, g in enumerate(sorted(self.fns))}
@@ -364,6 +366,32 @@ class Program:
             keep = lambda x: x[0] not in ("atom", "tag") or self.r.random() < 0.8 or x == ALLOC
             self.impls["data", n, i] = g
             self.function(g, [[]] * tvs, param(("data", n)), q, INT, tuple(filter(keep, sorted(needs))), tuple(filter(keep, sorted(fails))))
+
+    def relay(self):
+        """A function that names a parameter with a limit and hands it on, as it is or from inside a closure. The limits
+        fit, or one of them leaves out all but the pause."""
+        r = self.r
+        limit = tuple(sorted({*self.atoms(0.6), *((SUSPEND, ALLOC) if r.random() < 0.5 else ())}))
+        pause = {SUSPEND, ALLOC} & set(limit) if SUSPEND in limit else set()
+        less = lambda: limit if r.random() < 0.5 else tuple(sorted(pause))
+
+        def taker(g, type_needs, body=None):
+            """`fn(p: fn() needs {..}) needs {..}`, which calls `p` unless it has another body."""
+            wait = r.random() < 0.5
+            clause = {("par", 0, wait), *({SUSPEND, ALLOC} & set(type_needs))} | ({ALLOC} if wait else set()) if r.random() < 0.8 else set(type_needs)
+            call = body or ["bind", self.name(), None, ["app", ["var", "p"], ["num", 0], ["num", 0]], ["num", 0]]
+            self.fns[g] = {"bounds": [], "p": param(fn_type(0, INT, (), type_needs)), "q": param(), "ret": INT, "fails": (), "needs": tuple(sorted(clause)), "body": call}
+            return clause
+
+        taker(80, less())
+        hand = ["call", 80, [], False, ["var", "p"], ["num", 0]]
+        more = set()
+        if r.random() < 0.6:
+            said = less()
+            more = {n for n in taker(81, said) if n[0] == "atom"}
+            hand = ["call", 81, [], False, ["clos", self.name(), INT, self.name(), INT, INT, hand], ["num", 0]]
+        mine = taker(82, limit, ["bind", self.name(), None, hand, ["num", 0]])
+        self.fns[82]["needs"] = tuple(sorted({*mine, *more}))
 
     def given(self, i, error, value):
         """A parameter that is a function, and what the clauses say of it."""
@@ -1064,32 +1092,8 @@ def without_plain(p):
             e[:] = ["bind", e[3], None, ["num", 0], ["ite", ["num", 1], e[4], e[5]]]
 
 
-def with_limits(p):
-    """A function that names a parameter whose type has a limit says that limit too, and so does who calls it."""
-    for f in p["fns"]:
-        limits = [n for j, a in enumerate((f["p"], f["q"])) if a["type"][0] == "fn" and not a["open"] and named(f["needs"], j) is not None for n in a["type"][6]]
-        f["needs"] = tuple(sorted({*f["needs"], *limits}))
-    while True:
-        more = [{*f["needs"], *(n for e in walk({"fns": [f]}) if e[0] == "call" for n in p["fns"][e[1]]["needs"] if n[0] == "atom")} for f in p["fns"]]
-        if all(len(m) == len(f["needs"]) for m, f in zip(more, p["fns"])):
-            return
-        for f, m in zip(p["fns"], more):
-            f["needs"] = tuple(sorted(m))
-
-
-def without_limits(p):
-    """The limit of a named parameter has only what the clause says too. This reaches into closures, and only makes the core
-    ask more of what is passed."""
-    for f in p["fns"]:
-        for j, a in enumerate((f["p"], f["q"])):
-            if a["type"][0] == "fn" and not a["open"] and named(f["needs"], j) is not None:
-                a["type"] = (*a["type"][:6], tuple(n for n in a["type"][6] if n in f["needs"]))
-
-
 # What only the core refuses: once the program says it in the way of the core, all rules accept it.
 LOOSER = [
-    ("a parameter with a limit that the clause names costs what is given, and the core counts the whole limit", with_limits),
-    ("a parameter with a limit that the clause names costs what is given, and the core counts the whole limit", without_limits),
     ("a clause names a variable that the function is lent, whose type says all it does", without_lent),
     ("an `impl` says `fails q` and its interface does not, so nobody gives it a `q` that fails", without_unsaid),
     ("an `impl` says `fails q` and its interface does not, so nobody gives it a `q` that fails", with_unsaid),

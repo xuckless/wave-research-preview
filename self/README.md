@@ -1,7 +1,9 @@
 # self: a compiler of Wave in Wave
 
-So far it lexes, parses, formats, loads a program of several files and collects its names, types and signatures. Bodies,
-ownership and effects come next, then the C backend. The compiler in Rust stays the one that people use, and the judge of
+So far it lexes, parses, formats, loads a program of several files, collects its names, types and signatures, and checks
+and checks
+bodies, with generic calls, methods, closures and function values. Contracts and tasks, then ownership and the flow of
+effects come next, then the C backend. The compiler in Rust stays the one that people use, and the judge of
 this one.
 
 ## Layout
@@ -25,6 +27,16 @@ Each file imports only files above it, but for `statements`, `expressions` and `
 | `convert.wave`, `facts.wave` | Written types to types; class, bounds, sharing |
 | `declare.wave`, `sigs.wave`, `impls.wave`, `collect.wave` | Types, signatures, impls, and the order of it all |
 | `namedump.wave` | What was collected, in the form that `wave dump --names` prints too |
+| `hir.wave`, `context.wave` | The typed tree, and what the check of a body knows at each point |
+| `check.wave` | One definition after the other |
+| `bodies.wave`, `loops.wave` | Blocks and statements, and `for` |
+| `infer.wave`, `literals.wave`, `operators.wave`, `forms.wave` | Expressions |
+| `fit.wave` | Whether a type fits, and how a value is taken or changed |
+| `calls.wave`, `namespaces.wave`, `constructors.wave`, `through.wave`, `lookup.wave` | Which function a call means, and its arguments |
+| `solving.wave`, `requirements.wave` | Type parameters, their bounds, and what a call does through one |
+| `doing.wave`, `closures.wave`, `handed.wave` | What a function that is held or handed on does, and what a call does through it |
+| `matches.wave`, `coverage.wave` | `match`, and whether its arms cover every case |
+| `typedump.wave` | The typed tree, in the form that `wave dump --typed` prints too |
 
 The files from `tables.wave` on import each other as they need. All run from the root of the repository, since `src/` is
 looked for there.
@@ -37,8 +49,11 @@ looked for there.
   signatures, constants, interfaces and impls are found by them.
 - A type is a `ty_id` into `world.kinds`, and each type is there once, so two types are the same where their ids are. Only a
   function type needs `kinds.same`, which does not ask in what order effects stand. Signatures are in a store too.
-- 2b adds a typed tree in stores of its own, whose expressions carry a `ty_id`, and finds each body by the part and item of
-  its signature. It takes `collect.resolved` for granted. 2c walks that tree and changes neither.
+- The typed tree (`hir.wave`) is that of `src/hir.rs`: each definition has stores of its own for expressions and blocks, and
+  every expression carries a `ty_id`. Implicit steps are written out in it. It takes `collect.resolved` for granted. 2c
+  walks this tree and changes neither.
+- A definition that needs something that is not checked yet is marked with the reason (`context.missing`), and nothing is
+  said of it.
 
 ## The judge
 
@@ -46,19 +61,30 @@ looked for there.
 cargo test --test programs -- the_compiler_in_wave
 ```
 
-It builds `self/` once, under the sanitizers and with `--audit`, and for every `.wave` file of the repository compares what `self dump` and
+It builds `self/` with `--audit`, and for every `.wave` file of the repository compares what `self dump` and
 `wave dump` print: the tokens with their values, the tree with every place, the layout, or the code and place of each
 mistake of these passes. Then `self names` and `wave dump --names`: the types with their fields, kinds and derived things,
 signatures, constants, impls and where each name leads, or the stage that refused (`parse`, `scope`, `imports`,
 `declarations`) with the code and place of each mistake. What this compiler refuses later, or for C (`E08..`), its dump
-marks and the test leaves aside. The files that differ are rows of `NOT_YET` in the test, with a count and a reason, and a row
-that no longer holds fails it: programs that use dependencies of a package, mistakes in a `wave.toml`, and a link that leads
-out of the folder, which Wave cannot see. Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`). By hand:
+marks and the test leaves aside. The files that differ are rows of `NOT_YET` in the test, each a folder and a reason, and a row
+that no file needs any more fails it: programs that use dependencies of a package, and mistakes in a `wave.toml`. Then `self typed` and `wave dump --typed`, definition by definition: the whole typed tree, with every type, local and
+place, or the codes and places of the mistakes. What `self/` does not check yet has a reason, and each reason a row of
+`UNBUILT`, with the folders where it must not come up. `WHOLE` names the folders whose files the Rust compiler refuses
+only when it looks at the program as a whole.
+The test prints its counts where `--nocapture` is given. On 2026-12-27, of 9,570 definitions in 2,148 files, 7,026 were
+checked and agreed, and 2,544 were not checked, by the first reason met: a contract 941, C 757, a nursery 348, `par for`
+162, `yield` 145, `isolate` 89, an invariant 60, a channel 17, a file that `embed` would read 16, `for in move` 9.
+
+Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`).
+At the end `self/` is built once more, under the sanitizers, and run over `self/self.wave`, which takes in all of `self/`,
+and every fourth file of `tests/reject` by name. So a mistake in memory that only another file would reach, and that
+changes nothing that is printed, goes unnoticed. The whole test takes about a minute on an idle machine. By hand:
 
 ```sh
 cargo run --release -- build --audit self/self.wave -o target/self
 target/self dump FILE...      # as `target/release/wave dump FILE...`
 target/self names FILE...     # as `wave dump --names FILE...`
+target/self typed FILE...     # as `wave dump --typed FILE...`
 target/self fmt FILE          # prints; `wave fmt` writes the file
 target/self verify FILE...
 ```
@@ -84,6 +110,9 @@ are read and the process started once in each run, which is in the number.
 | | parse | 167 (160-275) | 112 (107-135) | 0.67 |
 | | fmt | 206 (203-207) | 185 (182-187) | 0.90 |
 
+On an i7-14700F with 28 threads, shared: the load was 6 to 8, with a busy Python process beside all of it and a Rust build
+at the start. Rust is `cargo build --release`, `self/` is `wave build`.
+
 `names` loads a program from the disk with all that it imports and collects it, against the same in Rust. 100 rounds in each
 run, milliseconds for one round, the middle of 9 runs and the least and most:
 
@@ -95,11 +124,22 @@ run, milliseconds for one round, the middle of 9 runs and the least and most:
 | `examples/pages/pages.wave` | 19.5 (18.6-39.8) | 13.3 (12.5-23.5) | 0.68 |
 | `self/self.wave` | 22.1 (21.8-22.3) | 15.0 (14.7-15.3) | 0.68 |
 
-Here the load was 7 to 27, which the spread of `jq` shows. Rust also checks what stands between Wave and C, and `self/` does
-not, so the two again do not do quite the same work.
+The same machine, with a load of 7 to 27, which the spread of `jq` shows. Rust also checks what stands between Wave and C,
+and `self/` does not, so the two again do not do quite the same work.
 
-For the first table, on an i7-14700F with 28 threads, shared: the load was 6 to 8, with a busy Python process beside all of it and a Rust build
-at the start. Rust is `cargo build --release`, `self/` is `wave build`.
+`typed` does what `names` does and then checks the bodies, so the difference of the two is the time of that part. Built
+without `--audit`, 100 rounds in each run, the middle of 9 runs with all four taking turns, milliseconds for one round:
+
+| Input | Rust `names` | Rust `typed` | self/ `names` | self/ `typed` | The bodies, self/ by Rust |
+|---|---|---|---|---|---|
+| `src/std/json.wave` | 7.19 (7.17-7.24) | 18.32 (18.16-18.90) | 5.16 (5.13-5.19) | 8.53 (8.50-8.61) | 0.30 |
+| `examples/jq.wave` | 11.57 (11.51-11.65) | 32.00 (31.88-32.37) | 8.23 (8.20-8.28) | 14.34 (14.29-14.45) | 0.30 |
+| `examples/server.wave` | 11.08 (11.02-23.85) | 29.35 (29.00-34.24) | 7.92 (7.84-9.66) | 13.71 (13.65-21.64) | 0.32 |
+| `examples/pages/pages.wave` | 17.21 (17.06-18.31) | 48.13 (47.84-75.56) | 11.97 (11.92-12.67) | 21.24 (21.19-21.79) | 0.30 |
+| `self/self.wave` | 40.48 (38.43-46.16) | 141.16 (132.67-167.46) | 30.44 (26.04-32.16) | 62.57 (53.88-65.18) | 0.32 |
+
+The load was 4 to 10. Again the two do not do the same work: Rust also looks at each program as a whole, and `self/` does
+not check all of every body.
 
 `self/` is not slower, so nothing was profiled. That it is faster is no statement about the languages: the two do not do
 the same work. A token of `self/` is its kind and place, while the Rust lexer owns a `String` for each name and copies

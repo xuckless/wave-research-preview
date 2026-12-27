@@ -1,0 +1,402 @@
+// `match`: the patterns of its arms, what they bind, and whether they cover every case.
+import literals
+import bodies
+import context
+import doing
+import coverage
+import facts
+import fit
+import hir
+import infer
+import kinds
+import names
+import operators
+import program
+import span
+import tree
+import wide
+import world
+
+// A variant of a type: its enum, its number there, its name and what it carries.
+pub type variant = struct { pub owner: string, pub index: i64, pub name: string, pub carried: vec[kinds.ty_id] }
+
+// The variants of an enum, an option, a result or a union of errors.
+pub fn variants_of(c: mut context.cx, t: kinds.ty_id) -> vec[variant] needs { alloc } {
+    var out: vec[variant] = []
+    add_variants(mut c, t, mut out)
+    out
+}
+
+fn a_variant(owner: str, index: i64, name: str, carried: move vec[kinds.ty_id]) -> variant needs { alloc } {
+    variant(owner: "{owner}", index: index, name: "{name}", carried: move carried)
+}
+
+fn add_variants(c: mut context.cx, t: kinds.ty_id, out: mut vec[variant]) needs { alloc } {
+    let name = context.head(c, t)
+    let given = context.args(c, t)
+    match name {
+        "option" | "maybe" => {
+            push(mut out, a_variant(name, 0, "none", []))
+            push(mut out, a_variant(name, 1, "some", [given[0]]))
+        },
+        "result" => {
+            push(mut out, a_variant(name, 0, "ok", [given[0]]))
+            push(mut out, a_variant(name, 1, "err", [given[1]]))
+        },
+        "one_of" => { for a in given { add_variants(mut c, a, mut out) } },
+        _ => {
+            var listed: vec[variant] = []
+            with info = lookup(c.w.types, name) {
+                if info.shape is st_enum(vs) {
+                    for i, v in vs { push(mut listed, a_variant(name, i, v.name, copy v.carried)) }
+                }
+            } else { }
+            if len(listed) == 0 { return }
+            let bound = facts.bound_args(c.w, name, given)
+            for one in listed {
+                var carried: vec[kinds.ty_id] = []
+                for x in one.carried { push(mut carried, kinds.filled(mut c.w.kinds, x, bound)) }
+                push(mut out, a_variant(name, one.index, one.name, move carried))
+            }
+        },
+    }
+}
+
+pub type variant_found = enum {
+    vo_none,
+    vo_hit(variant),
+    // What is wrong is reported.
+    vo_bad,
+}
+
+// The variant of `t` that a pattern or a call names, with the enum in front if there is one.
+pub fn variant_of(c: mut context.cx, t: kinds.ty_id, of: str, has_of: bool, n: str, at: span) -> variant_found needs { alloc } {
+    var hits = variants_of(mut c, t)
+    var kept: vec[variant] = []
+    while len(hits) > 0 {
+        let one = remove_at(mut hits, 0)
+        if one.name == n and (not has_of or one.owner == of) { push(mut kept, move one) }
+    }
+    if len(kept) > 1 {
+        context.say(mut c, "E0107", at)
+        return vo_bad
+    }
+    if len(kept) == 0 { return vo_none }
+    // Its values may be of another type there, and a pattern would take one for the other.
+    var generic = false
+    with info = lookup(c.w.types, kept[0].owner) { generic = len(info.generics) > 0 } else { }
+    if generic and stands_open(c, t) {
+        context.say(mut c, "E0107", at)
+        return vo_bad
+    }
+    vo_hit(pop(mut kept))
+}
+
+// Whether a type parameter is among the errors of a union.
+fn stands_open(c: context.cx, t: kinds.ty_id) -> bool needs { alloc } {
+    if not context.is_a(c, t, "one_of") { return false }
+    var todo = context.args(c, t)
+    while len(todo) > 0 {
+        let next = pop(mut todo)
+        if c.w.kinds.types[next] is y_param(_) { return true }
+        if context.is_a(c, next, "one_of") { append(mut todo, context.args(c, next)) }
+    }
+    false
+}
+
+fn refusals(c: context.cx) -> i64 { len(c.w.found) }
+
+fn has_said(c: context.cx, code: str, at: span, from: i64) -> bool {
+    var i = from
+    while i < len(c.w.found) {
+        if c.w.found[i].code == code and c.w.found[i].at == at { return true }
+        i = i + 1
+    }
+    false
+}
+
+// Whether a pattern of an arm names `ok` or `err`.
+fn names_an_end(p: program, c: context.cx, arms: slice[tree.arm]) -> bool needs { alloc } {
+    for a in arms {
+        for id in a.patterns {
+            if p.parts[c.part].tree.patterns[id].kind is p_variant(path, _) {
+                let written = program.dotted(p, c.part, path)
+                if written == "ok" or written == "err" { return true }
+            }
+        }
+    }
+    false
+}
+
+pub fn matching(p: program, c: mut context.cx, mode: tree.mode, written: tree.expr_id, arms: slice[tree.arm], want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
+    let before = refusals(c)
+    let value = infer.expr(p, mut c, written, none)
+    let ends = names_an_end(p, c, arms)
+    if ends and has_said(c, "E0119", context.at_of(c, value), before) { c.body.exprs[value].ty = c.usual.never }
+    if p.parts[c.part].tree.exprs[written].kind is e_unary(op, _) {
+        if op == u_try and ends and not context.is_never(c, value) {
+            var has = false
+            for v in variants_of(mut c, context.ty_of(c, value)) { if v.name == "ok" or v.name == "err" { has = true } }
+            if not has {
+                context.say(mut c, "E0120", context.at_of(c, value))
+                c.body.exprs[value].ty = c.usual.never
+            }
+        }
+    }
+    matched(p, mut c, mode, value, arms, want, at)
+}
+
+// The value that a `match` takes apart, as its mode takes it, and how the names in its patterns hold their parts.
+pub type taken = copy struct { pub mode: tree.mode, pub value: hir.ex_id, pub origin: hir.origin }
+
+pub fn take(c: mut context.cx, mode: tree.mode, value: hir.ex_id, at: span) -> taken needs { alloc } {
+    infer.present(mut c, value)
+    let fresh = fit.fresh(c, value)
+    if fresh and mode == m_move { context.say(mut c, "E0213", at) }
+    // Whoever only looks at a copy sees the same.
+    var how = mode
+    if fresh and mode == m_read and context.class(c, context.ty_of(c, value)) != k_copy { how = m_move }
+    var now = value
+    var origin = hir.origin.o_ref(false)
+    match how {
+        m_read => { },
+        m_mut => {
+            doing.held_place(mut c, value)
+            fit.writable(mut c, value)
+            origin = hir.origin.o_ref(true)
+        },
+        m_move => {
+            now = moved_value(mut c, value)
+            fit.own(mut c, now, false)
+            origin = hir.origin.o_owned(false)
+        },
+    }
+    taken(mode: how, value: now, origin: origin)
+}
+
+fn moved_value(c: mut context.cx, value: hir.ex_id) -> hir.ex_id needs { alloc } {
+    let read = copy c.body.exprs[value].kind
+    if read is x_local(i) {
+        let at = context.at_of(c, value)
+        let ty = context.ty_of(c, value)
+        let now = operators.taken(mut c, i, value, at)
+        // Its parts keep their names, so that one mistake is one error.
+        c.body.exprs[now].ty = ty
+        return now
+    }
+    value
+}
+
+fn matched(p: program, c: mut context.cx, mode: tree.mode, value: hir.ex_id, arms: slice[tree.arm], want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
+    let held = take(mut c, mode, value, at)
+    let ty = context.peel(c, context.ty_of(c, held.value))
+    var hint = want
+    var out: vec[hir.arm] = []
+    // What a refused pattern was meant to cover is not known.
+    var clear = ty != c.usual.never
+    for arm in arms {
+        context.push_scope(mut c)
+        let told = refusals(c)
+        var patterns: vec[hir.pat] = []
+        var first: vec[i64] = []
+        for i, id in arm.patterns {
+            let before = scope_size(c)
+            let made = pattern(p, mut c, id, ty, held.origin, i > 0)
+            let bound = binds(made)
+            let grew = scope_size(c) != before
+            let differs = if i > 0 { not same_numbers(bound, first) } else { false }
+            if differs or (grew and i > 0) { context.say(mut c, "E0109", p.parts[c.part].tree.patterns[id].at) }
+            if i == 0 { _ = replace(mut first, move bound) }
+            push(mut patterns, move made)
+        }
+        if refusals(c) > told { clear = false }
+        let body = bodies.stmt_value(p, mut c, arm.body, hint)
+        context.pop_scope(mut c)
+        hint = for_next(mut c, hint, context.ty_of(c, body))
+        push(mut out, hir.arm(patterns: move patterns, body: body))
+    }
+    if clear { coverage.covered(p, mut c, ty, out, arms, at) }
+    var made = c.usual.never
+    for a in out {
+        if made == c.usual.never { made = context.ty_of(c, a.body) }
+    }
+    let whole = context.add(mut c, at, made, x_match(held.mode, held.value, move out))
+    doing.chosen(mut c, whole)
+    whole
+}
+
+fn scope_size(c: context.cx) -> i64 { len(c.scopes[len(c.scopes) - 1]) }
+
+fn same_numbers(a: slice[i64], b: slice[i64]) -> bool {
+    if len(a) != len(b) { return false }
+    for i, x in a { if x != b[i] { return false } }
+    true
+}
+
+// What the next branch is told, after one that gave a `first`.
+pub fn for_next(c: mut context.cx, want: option[kinds.ty_id], first: kinds.ty_id) -> option[kinds.ty_id] needs { alloc } {
+    if want is some(w) {
+        if first == c.usual.never or not fit.holds_never(c, w) { return some(w) }
+    }
+    let other = beside(mut c, first)
+    if other == c.usual.never { return none }
+    some(other)
+}
+
+// What may stand beside a `first` on another side of an `if`, a `match`, a `with` or a `catch`.
+pub fn beside(c: mut context.cx, t: kinds.ty_id) -> kinds.ty_id needs { alloc } {
+    // Functions of one shape all go together, whichever is written first, and `doing.chosen` says what the whole is then.
+    if copy c.w.kinds.types[t] is y_fn(f) {
+        return kinds.intern(mut c.w.kinds, y_fn(kinds.fn_ty(
+            pointer: false, mode: m_move, params: copy f.params, ret: f.ret, failing: copy f.failing, open: f.open, needed: copy f.needed,
+        )))
+    }
+    t
+}
+
+fn binds(p: hir.pat) -> vec[i64] needs { alloc } {
+    var out: vec[i64] = []
+    add_binds(p, mut out)
+    sort(mut out)
+    out
+}
+
+fn add_binds(p: hir.pat, out: mut vec[i64]) needs { alloc } {
+    match p {
+        pt_bind(i) => push(mut out, i),
+        pt_variant(_, _, parts) => { for part in parts { add_binds(part, mut out) } },
+        pt_any | pt_int(_, _) | pt_bool(_) | pt_str(_) => { },
+    }
+}
+
+fn wrong(c: mut context.cx, ty: kinds.ty_id, at: span) -> hir.pat needs { alloc } {
+    if ty != c.usual.never { context.say(mut c, "E0110", at) }
+    pt_any
+}
+
+fn pattern(p: program, c: mut context.cx, id: tree.pattern_id, of: kinds.ty_id, origin: hir.origin, again: bool) -> hir.pat needs { alloc } {
+    let ty = context.peel(c, of)
+    let at = p.parts[c.part].tree.patterns[id].at
+    match p.parts[c.part].tree.patterns[id].kind {
+        p_any => pt_any,
+        p_int(below, n) => {
+            if literals.range_of(c, ty) is some(_) {
+                _ = literals.integer(mut c, below, n, ty, at)
+                pt_int(below and not wide.is_zero(n), n)
+            } else {
+                wrong(mut c, ty, at)
+            }
+        },
+        p_float => wrong(mut c, ty, at),
+        p_bool(x) => if context.is_a(c, ty, "bool") { pt_bool(x) } else { wrong(mut c, ty, at) },
+        p_string(s) => if context.is_a(c, ty, "string") or context.is_a(c, ty, "str") { pt_str(copy s) } else { wrong(mut c, ty, at) },
+        p_name(sym) => {
+            let n = infer.spelled_name(p, c, sym)
+            named(p, mut c, n, at, ty, origin, again)
+        },
+        p_variant(path, parts) => apart(p, mut c, path, parts, at, ty, origin, again),
+    }
+}
+
+// A name alone: a variant without values, or a new name.
+fn named(p: program, c: mut context.cx, n: str, at: span, ty: kinds.ty_id, origin: hir.origin, again: bool) -> hir.pat needs { alloc } {
+    match variant_of(mut c, ty, "", false, n, at) {
+        vo_bad => { return pt_any },
+        vo_hit(hit) => {
+            if len(hit.carried) > 0 { context.say(mut c, "E0105", at) }
+            var inner: vec[hir.pat] = []
+            for _ in hit.carried { push(mut inner, hir.pat.pt_any) }
+            return pt_variant(copy hit.owner, hit.index, move inner)
+        },
+        vo_none => { },
+    }
+    let constant = contains(c.w.consts, program.joined(program.module_of(p, c.part), n))
+    var owner = false
+    var listed: vec[string] = []
+    with every = lookup(c.w.variants, n) { listed = copy every } else { }
+    let here = "{program.module_of(p, c.part)}"
+    for o in listed {
+        let home = world.home(c.w, o)
+        if home is some(h) { if h == here { owner = true } } else { if not is_dotted(o) { owner = true } }
+    }
+    let general = n == "some" or n == "none" or n == "ok" or n == "err"
+    if (constant or owner or general) and ty != c.usual.never { context.say(mut c, "E0109", at) }
+    // One that was meant as a name is used as one further on.
+    if general or constant { return pt_any }
+    var known = -1
+    if again {
+        let last = len(c.scopes) - 1
+        for one in c.scopes[last] { if known < 0 and one.name == n { known = one.local } }
+    }
+    if known >= 0 { return pt_bind(known) }
+    pt_bind(context.declare(mut c, n, at, ty, origin))
+}
+
+fn is_dotted(name: str) -> bool {
+    for b in bytes(name) { if b == '.' { return true } }
+    false
+}
+
+fn apart(
+    p: program,
+    c: mut context.cx,
+    path: tree.path,
+    parts: slice[tree.pattern_id],
+    at: span,
+    ty: kinds.ty_id,
+    origin: hir.origin,
+    again: bool,
+) -> hir.pat needs { alloc } {
+    let written = program.dotted(p, c.part, path)
+    let count = len(path.parts)
+    var hit = variant_found.vo_none
+    if count == 1 {
+        hit = variant_of(mut c, ty, "", false, written, at)
+    } else if ty != c.usual.never {
+        let n = names.shown(p.parts[c.part].tree.names, path.parts[count - 1])
+        let front = written[..len(written) - len(n) - 1]
+        var of = "{front}"
+        let whole = world.whole(p, c.w, front, c.part)
+        if whole is some(full) { _ = replace(mut of, copy full) }
+        match infer.enum_named(p, mut c, of, n, at, true) {
+            nm_bad(_) => { hit = variant_found.vo_bad },
+            nm_no | nm_yes => { hit = variant_of(mut c, ty, of, true, n, at) },
+        }
+    }
+    var found: option[variant] = none
+    var bad = false
+    match hit {
+        vo_hit(v) => { found = some(copy v) },
+        vo_bad => { bad = true },
+        vo_none => { },
+    }
+    if found is some(v) {
+        if len(v.carried) != len(parts) { context.say(mut c, "E0105", at) }
+        var inner: vec[hir.pat] = []
+        for i, part in parts {
+            let t = if i < len(v.carried) { v.carried[i] } else { c.usual.never }
+            let made = pattern(p, mut c, part, t, origin, again)
+            push(mut inner, move made)
+        }
+        return pt_variant(copy v.owner, v.index, move inner)
+    }
+    // The names inside are used further on.
+    let never = c.usual.never
+    for part in parts { _ = pattern(p, mut c, part, never, origin, again) }
+    if not bad {
+        var is_struct = false
+        let whole = world.whole(p, c.w, written, c.part)
+        if whole is some(full) {
+            if context.is_a(c, ty, full) {
+                let name = context.head(c, ty)
+                with info = lookup(c.w.types, name) { if info.shape is st_struct(_) { is_struct = true } } else { }
+            }
+        }
+        if is_struct {
+            context.say(mut c, "E0110", at)
+            return pt_any
+        }
+        _ = wrong(mut c, ty, at)
+    }
+    pt_any
+}
