@@ -137,8 +137,8 @@ fn list_reply(s: shelf) -> http.reply needs { alloc } {
 
 // ---- JSON in ----
 
-// The fields of an article that a request has. `has_one` is whether it had one at all.
-type change = struct { has_one: bool, user_id: option[i64], title: option[string], slug: option[string] }
+// The fields of an article that a request has. `any` is whether it had one at all.
+type change = struct { any: bool, user_id: option[i64], title: option[string], slug: option[string] }
 
 type refused = enum { because(string) }
 
@@ -210,20 +210,20 @@ fn read_change(body: move string) -> change fails refused needs { alloc } {
         none => fail because("unexpected EOF"),
     }
     let top = json.top(d)
-    var c = change(has_one: false, user_id: none, title: none, slug: none)
+    var c = change(any: false, user_id: none, title: none, slug: none)
     match json.kind_of(d, top) {
         null => { },
         object => {
             for m in json.members(d, top) {
                 let name = json.text_in(d, m.name, "") catch _ { "" }
                 if text.same_letters(name, "title") {
-                    c.has_one = true
+                    c.any = true
                     c.title = try text_field(d, m.value, "title")
                 } else if text.same_letters(name, "slug") {
-                    c.has_one = true
+                    c.any = true
                     c.slug = try text_field(d, m.value, "slug")
                 } else if text.same_letters(name, "user_id") {
-                    c.has_one = true
+                    c.any = true
                     c.user_id = try number_field(d, m.value, "user_id")
                 } else if text.same_letters(name, "id") {
                     // The `id` of a request is taken and thrown away.
@@ -247,7 +247,7 @@ fn json_words(e: json_err) -> string needs { alloc } {
 }
 
 fn apply(a: mut article, c: move change) needs { alloc } {
-    let change(has_one, user_id, title, slug) = move c
+    let change(any, user_id, title, slug) = move c
     match user_id { some(n) => { a.user_id = n }, none => { } }
     match move title { some(t) => { a.title = move t }, none => { } }
     match move slug { some(t) => { a.slug = move t }, none => { } }
@@ -259,7 +259,7 @@ fn apply(a: mut article, c: move change) needs { alloc } {
 
 fn create(s: mut shelf, body: move string, new_id: i64) -> http.reply needs { alloc } {
     let c = read_change(move body) catch why { return refusal(why) }
-    if not c.has_one { return invalid_request("missing required Article fields.") }
+    if not c.any { return invalid_request("missing required Article fields.") }
     var a = new_article("{new_id}", 0, "", "")
     apply(mut a, move c)
     let r = article_reply(201, a)
