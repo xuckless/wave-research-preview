@@ -4,14 +4,14 @@ must print the same and stop the same way. Those without tasks are compiled as p
 allocates for itself (src/alloc.h) and Clang has a freer hand. Two thirds have tasks, or may: those are compiled twice, as
 state machines and, with the hidden option `--threads`, with a thread for each task. They run on simulated time in several
 orders, and for those of turns.py a model says as well what must come out. Those of frames.py show whether each signature is
-true that says no `alloc`. A ninth is loops on every core, of cores.py, whose model knows what they print.
+true that says no `alloc`. A ninth is loops at the ends of each width, of loops.py, and a ninth loops on every core, of cores.py, whose model knows what they print.
 
     python3 tools/fuzz.py [SECONDS] [SEED]      # 60 seconds from a random seed; a difference is kept and named
 """
 import os, random, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-import cache, cores, frames, tasks, turns, verdict
+import cache, cores, frames, loops, tasks, turns, verdict
 
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target/debug/wave"
@@ -610,7 +610,7 @@ def one(seed, folder):
     """None when the checker refused the program, "" when both agree, or the difference."""
     source, binaries = folder / f"{seed}.wave", {folder / str(seed): ["--sanitize", *(PIECES if seed // 9 % 2 else [])]}
     model = {1: turns.Program, 5: turns.Program, 3: tasks.Program, 7: frames.Program, 8: cores.Program}.get(seed % 9, lambda _: None)(seed)
-    source.write_text(model.text if model else Gen(seed).program())
+    source.write_text(model.text if model else loops.Program(seed).text if seed % 9 == 6 else Gen(seed).program())
     # Most of these are there to be refused, for holes.py, so it takes a few to get one that runs.
     for draw in range(1, DRAWS if isinstance(model, tasks.Program) else 0):
         if ": E" not in run([WAVE, "check", source])[1]:
