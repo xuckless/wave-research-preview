@@ -1,0 +1,4 @@
+// E0503 items run at the same time, so f is called again while it waits, and nothing here says that a frame comes from the heap
+fn each(f: fn(i64) needs { suspend, io.clock }) needs { suspend, par, alloc, io.clock } {
+    await par for i in 0..9 { await f(i) }
+}

@@ -208,6 +208,7 @@ MISTAKES = [
     ("a folder is listed while a task beside the loop goes on", " || n->s.up != &x->visits.s : n->s.owner != &x->main || n->s.up != &x->top) return false;", " : n->s.owner != &x->main) return false;", FOLDERS, "tasks/par_folders"),
     ("who never waits does not hear that it is called off", "  wave_look(x);\n  wave_read_notes(x);\n", "  wave_look(x);\n", "address,undefined", "tasks/par_folders"),
     ("the failure of an item on another thread is not told", "    wave_send(p->home, &p->failed);\n", "", "address,undefined", "tasks/par_across"),
+    ("a thread takes the room that another one's closure lent", "lent->owner == t->x && ", "", "thread", "tasks/par_await"),
     ("taking a mutex takes nothing", "static inline void wave_mutex_lock(wave_mutex *m) {\n", "static inline void wave_mutex_lock(wave_mutex *m) {\n  return;\n", "thread", "tasks/mutex_threads"),
     ("the next holder of a mutex may not see what the last one wrote", "&seen, 1, false, __ATOMIC_ACQUIRE", "&seen, 1, false, __ATOMIC_RELAXED", "thread", "tasks/mutex_threads"),
     ("giving a mutex back says nothing of what was written", "__atomic_exchange_n(m, 0, __ATOMIC_RELEASE)", "__atomic_exchange_n(m, 0, __ATOMIC_RELAXED)", "thread", "tasks/mutex_threads"),
