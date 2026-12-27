@@ -328,7 +328,11 @@ fn named(p: program, c: mut context.cx, n: str, at: span, ty: kinds.ty_id, origi
         let last = len(c.scopes) - 1
         for one in c.scopes[last] { if known < 0 and one.name == n { known = one.local } }
     }
-    if known >= 0 { return pt_bind(known) }
+    if known >= 0 {
+        // That the alternatives agree on its type is not checked here yet.
+        if c.body.locals[known].ty != ty and ty != c.usual.never { context.missing(mut c, "alternatives of two types") }
+        return pt_bind(known)
+    }
     pt_bind(context.declare(mut c, n, at, ty, origin))
 }
 

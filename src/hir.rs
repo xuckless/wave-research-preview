@@ -200,7 +200,10 @@ pub struct Arm {
 #[derive(Debug, Clone)]
 pub enum Pat {
     Any,
+    /// A name that refers to what it matched, or takes it.
     Bind(usize),
+    /// A name that gets a copy before the arm begins, so that the arm may change what was matched.
+    Copied(usize),
     Int(i128),
     Bool(bool),
     Str(String),
@@ -271,9 +274,18 @@ impl Pat {
     /// The locals it binds.
     pub fn names<'a>(&'a self, out: &mut Vec<&'a usize>) {
         match self {
-            Pat::Bind(i) => out.push(i),
+            Pat::Bind(i) | Pat::Copied(i) => out.push(i),
             Pat::Variant(_, _, parts) => parts.iter().for_each(|p| p.names(out)),
             Pat::Any | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => {}
+        }
+    }
+
+    /// Whether some name in it refers to what it matched.
+    pub fn refers(&self) -> bool {
+        match self {
+            Pat::Bind(_) => true,
+            Pat::Variant(_, _, parts) => parts.iter().any(Pat::refers),
+            Pat::Any | Pat::Copied(_) | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => false,
         }
     }
 }

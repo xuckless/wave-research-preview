@@ -42,19 +42,13 @@ fn open(path: string) -> cptr[sqlite3] fails db_err needs { ffi, alloc } {
         _ = sqlite3_close_v2(move out)
         fail no_file(copy path)
     }
-    match move out {
-        some(db) => db,
-        none => { fail no_file(copy path) },
-    }
+    move out else { fail no_file(copy path) }
 }
 
 fn prepare(db: cptr[sqlite3], sql: string) -> cptr[sqlite3_stmt] fails db_err needs { ffi, alloc } {
     var out: option[cptr[sqlite3_stmt]] = none
     _ = sqlite3_prepare_v2(db, sql, -1, mut out, none)
-    match move out {
-        some(q) => q,
-        none => { fail refused(unwrap_or(string.from_c(sqlite3_errmsg(db), 1000), "no text")) },
-    }
+    move out else { fail refused(unwrap_or(string.from_c(sqlite3_errmsg(db), 1000), "no text")) }
 }
 
 /// Whether there is a row.

@@ -1,0 +1,7 @@
+// E0214 `move x else` takes what `x` holds, as `match move x` does
+fn f() needs { alloc } {
+    let want: option[string] = some("mine")
+    let name = move want else { return }
+    _ = len(name)
+    _ = is_some(want)
+}
