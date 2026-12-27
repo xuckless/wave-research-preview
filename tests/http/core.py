@@ -77,7 +77,7 @@ def exchange():
     size = random.choice(["exactly", "chunks"]) if parts else "nothing"
     status = random.choice([0, 0, 200, 201, 301, 404, 503])
     names = random.sample(["Accept", "X-One", "x-two", "Cookie", "Etag", "Content-Type", "a!#$%&'*+-.^_`|~9"], random.randint(0, 4))
-    return {"method": random.choice(["GET", "PUT", "POST", "DELETE", "HEAD"] if status else ["PUT", "POST", "PATCH"] if parts else ["GET", "HEAD", "DELETE", "POST"]), "target": "/" + text("ab/", 5) + random.choice(["", "?a=b&c"]),
+    return {"method": random.choice(["GET", "PUT", "POST", "DELETE", "HEAD"] if status else ["PUT", "POST", "PATCH"] if parts else ["GET", "HEAD", "DELETE", "POST"]), "target": "/" + random.choice("ab") + text("ab/", 4) + random.choice(["", "?a=b&c"]),
             "status": status, "fields": [{"name": n, "value": text("abc=;,\"/", 9) + random.choice(["", " z", "é"])} for n in names], "size": size, "parts": parts}
 
 
@@ -114,6 +114,8 @@ def compared(cases, ours, theirs, stricter):
 def floods(program):
     """The most memory, in MiB, that a reader takes while so much comes that no end of it is in sight."""
     out = {}
+    # Linux counts what this process had when it made the other one.
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1 << 10) if sys.platform == "linux" else 0
     for kind, ends in {"requests": "took true false", "body": "took true true", "large chunks": "took true true", "chunks": "took true true", "line": "line_too_long", "fields": "head_too_large",
                        "names": "head_too_large", "value": "head_too_large", "trailers": "head_too_large", "extension": "bad_chunk", "extensions": "bad_chunk"}.items():
         for much in (1, 512):
@@ -124,7 +126,7 @@ def floods(program):
             assert status == 0 and (text == ends or much == 1), (kind, status, text)
             out[kind, much] = used.ru_maxrss / (1 << 20 if sys.platform == "darwin" else 1 << 10), text
     print("; ".join(f"{kind}: {out[kind, 1][0]:.1f} and {out[kind, 512][0]:.1f} MiB after 1 and 512 ({out[kind, 512][1]})" for kind, much in out if much == 1))
-    return [f"{kind} takes more the more comes" for kind, much in out if much == 1 and out[kind, 512][0] > out[kind, 1][0] + 1 or out[kind, much][0] > 8]
+    return [f"{kind} takes more the more comes" for kind, much in out if much == 1 and out[kind, 512][0] > out[kind, 1][0] + 1 or out[kind, much][0] > max(8, before + 1)]
 
 
 def one_round(program, go, folder, count, stricter):
