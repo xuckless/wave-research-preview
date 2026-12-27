@@ -63,6 +63,11 @@ Nothing here is proved; "held" means the programs that were written did not get 
   and indexes were worth what they were already. `x[bump(mut x)]`, `x[0] += bump(mut x)` and `x[bump(mut x)] = x`
   still see the change: the place is resolved after the operands. 2026-12-27.
 
+- Rules that look at written types, against values whose type nobody wrote (list, `catch`, `ok`, `some`, match arms,
+  solved generics, closures, lending functions as values, `impl` against its interface, `dyn`): nothing found beyond the
+  list and `catch` above. A closure is only written as an argument, so no result type of one is ever unchecked.
+  2026-12-27.
+
 ## Every kind of expression, and where the roots of a view of that kind come from
 
 Since 2026-12-27 the class of the type decides: what is a view refers into all that its parts do. Every build stops
