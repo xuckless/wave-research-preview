@@ -1196,9 +1196,37 @@ fn all_of<T: Sync>(items: &[T], one: impl Fn(&T) -> Option<String> + Sync) {
     }));
 }
 
+/// Those of `RUNS` that need `io.fs`, `io.net` or `io.proc`, which `run` refuses on Windows.
+const MORE_THAN_WINDOWS: &[&str] = &[
+    "tests/tasks/par_inner", "tests/tasks/par_files", "tests/tasks/par_across", "examples/ledger/ledger", "examples/words", "examples/usage", "examples/pages/pages", "examples/merge", "examples/jq", "examples/search", "tests/json/suite",
+];
+
 #[test]
 fn programs_print_what_they_should() {
-    report(RUNS.iter().filter_map(|run| wrong_output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(wave(run.0)), run)).collect());
+    report(RUNS.iter().filter_map(|run| {
+        let refused = cfg!(windows) && MORE_THAN_WINDOWS.contains(&run.0);
+        wrong_output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("run").arg(wave(run.0)), &if refused { (run.0, run.1, "", 2) } else { *run })
+    }).collect());
+}
+
+/// Arguments, and what is said to be missing.
+#[cfg(windows)]
+const REFUSED: &[(&[&str], &str)] = &[
+    (&["build", "examples/calc.wave"], "`wave build`"),
+    (&["ci"], "`wave ci`"),
+    (&["add", "nowhere"], "`wave add`"),
+    (&["run", "examples/words.wave", "tests/hello.txt"], "`wave run` of a program that needs `io.fs.read`"),
+    (&["facts", "tests/ask/traps.wave", "traps.own"], "the stack, the frames and the loops of a function"),
+];
+
+#[cfg(windows)]
+#[test]
+fn what_windows_does_not_have_is_refused_by_name() {
+    report(REFUSED.iter().filter_map(|(args, what)| {
+        let (_, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(*args).current_dir(env!("CARGO_MANIFEST_DIR")));
+        let said = format!("E0001 not in 0.3: {what} on Windows");
+        (!text.contains(&said)).then(|| format!("{args:?}: {text}"))
+    }).collect());
 }
 
 #[test]
@@ -1481,6 +1509,7 @@ fn a_trap_names_its_file() {
 }
 
 /// Program, a path inside the folder that `real_directories_are_read_alike` makes, more arguments, what it prints, and its exit code.
+#[cfg(unix)]
 const LISTED: &[(&str, &str, &[&str], &str, i32)] = &[
     ("tests/run/directories", "", &[], "B.txt regular\nempty directory\ninner directory\n  a.txt regular\n  up symlink\nlinked symlink\nlost symlink\npipe special\nraw regular\nshut directory\n  ! denied\nsocket special\nz é.txt regular\n", 0),
     ("tests/run/directories", "/empty/", &[], "", 0),
@@ -1537,6 +1566,7 @@ const LISTED: &[(&str, &str, &[&str], &str, i32)] = &[
     ("tests/run/reading", "", &[], "65536 65536 65536 3392 \n65535 65535 65535 3395 \n65537 65537 65537 3389 \n150000 50000 \n199999 1 \n200000 \n200000 \n1 and not_text\n65536 and not_text\n200000 and 0 and 0\nis_a_directory\n", 0),
 ];
 
+#[cfg(unix)]
 #[test]
 fn real_directories_are_read_alike() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1571,6 +1601,7 @@ fn real_directories_are_read_alike() {
 }
 
 /// A file that takes the place of another one lets in nobody who was kept out, and a link still leads where it led.
+#[cfg(unix)]
 #[test]
 fn a_file_is_replaced_as_it_was() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1606,6 +1637,7 @@ fn a_file_is_replaced_as_it_was() {
 }
 
 /// `examples/search.wave` in a folder with much that a search may stumble over, and few files that it may have open.
+#[cfg(unix)]
 #[test]
 fn a_search_leaves_nothing_out_silently() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1764,6 +1796,7 @@ fn a_program_goes_on_while_nobody_types() {
 
 /// What `tests/run/paths.wave` says of links, which a test has none of: `folder` leads to `d`, `file` to `d/x`, and `lost` to
 /// nothing. What is behind a link stays, also where a slash at the end would make a system follow it. Only `save` writes through one.
+#[cfg(unix)]
 const LINKED: &[(&[&str], &str)] = &[
     (&["remove", "folder", ""], "done"),
     (&["remove", "lost", ""], "done"),
@@ -1790,6 +1823,7 @@ const LINKED: &[(&[&str], &str)] = &[
 
 /// Each row of `tests/run/paths.wave` in a real folder, and what there is no simulating of. Its tests do the same in the files
 /// of a test. With a task the calls go to helper threads.
+#[cfg(unix)]
 #[test]
 fn a_real_folder_refuses_what_a_test_refuses() {
     use std::os::unix::fs::symlink;
@@ -2288,6 +2322,7 @@ fn what_stops_a_program_with_sockets_is_told() {
 }
 
 /// A new folder with this script as its `clang`, and the `PATH` that finds it first.
+#[cfg(unix)]
 fn another_clang(purpose: &str, script: &str) -> (PathBuf, String) {
     use std::os::unix::fs::PermissionsExt;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(purpose);
@@ -2302,6 +2337,7 @@ fn another_clang(purpose: &str, script: &str) -> (PathBuf, String) {
 
 /// Two files of the driver are refused, and the one that comes first in the list is refused last. It alone is told, and
 /// nothing stays behind.
+#[cfg(unix)]
 #[test]
 fn a_driver_that_clang_refuses_ends_the_build() {
     let (dir, path) = another_clang("refused-driver", "case \"$*\" in\n*socket.o*) sleep 1; echo no socket >&2; exit 1;;\n*posix.o*) echo no posix >&2; exit 1;;\nesac\n");
@@ -2312,6 +2348,7 @@ fn a_driver_that_clang_refuses_ends_the_build() {
 }
 
 /// `facts` has nothing to say then, and whoever looks for the cause needs the words of Clang.
+#[cfg(unix)]
 #[test]
 fn facts_show_what_clang_said() {
     let (_, path) = another_clang("refused-facts", "cat > /dev/null; echo no room >&2; exit 3\n");
@@ -2476,6 +2513,7 @@ fn a_seed_always_gives_the_same_run() {
 }
 
 /// Also bytes that are no text, names that no variable can have, and a name that begins like another.
+#[cfg(unix)]
 #[test]
 fn the_environment_is_read_alike() {
     use std::os::unix::ffi::OsStrExt;
@@ -2491,6 +2529,7 @@ fn the_environment_is_read_alike() {
 }
 
 /// Names of files are the only text from outside that need not be UTF-8, so a program that takes one as an argument says what is wrong.
+#[cfg(unix)]
 #[test]
 fn an_argument_that_is_no_text_ends_the_program() {
     use std::os::unix::ffi::OsStrExt;
