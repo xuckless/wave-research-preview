@@ -1944,14 +1944,22 @@ fn main(args: vec[string]) needs {{ alloc, io.term, io.clock }} {{
 ")
 }
 
-/// Programs whose tests are cut off, or whose `main` if they have none.
-const CUT: &[&str] = &["examples/calc", "examples/graph", "examples/hashmap", "examples/jq", "examples/tally", "examples/usage", "tests/run/memory"];
+/// Programs whose tests are cut off, or whose `main` if they have none, and what those tests may hand on.
+const CUT: &[(&str, &str)] = &[
+    ("examples/calc", ""),
+    ("examples/graph", ""),
+    ("examples/hashmap", ""),
+    ("examples/jq", "syntax_err | query_err | json_err"),
+    ("examples/tally", ""),
+    ("examples/usage", "line_err"),
+    ("tests/run/memory", ""),
+];
 
 /// With WAVE_CUT an isolate traps a bit further on each time it is started. So these programs do what their tests ask for,
 /// and stop almost everywhere on the way. All they had must be given back, and the last time they must be right.
 #[test]
 fn work_can_be_cut_off_anywhere() {
-    all_of(CUT, |name| {
+    all_of(CUT, |(name, fails)| {
         let from = wave(name);
         let source = std::fs::read_to_string(&from).unwrap();
         let (mut text, mut whole) = (String::new(), String::from("fn all_tests() needs { alloc } {\n"));
@@ -1962,8 +1970,9 @@ fn work_can_be_cut_off_anywhere() {
             };
             // What waits is not for an isolate.
             if !body.contains("await") {
-                text += &format!("\nfn test_{i}() needs {{ alloc }} {}\n}}\n", &body[body.find("\" {").unwrap() + 2..]);
-                whole += &format!("    test_{i}()\n");
+                let (fails, caught) = if body.contains("try ") { (format!("fails {fails} "), " catch _ { assert false }") } else { (String::new(), "") };
+                text += &format!("\nfn test_{i}() {fails}needs {{ alloc }} {}\n}}\n", &body[body.find("\" {").unwrap() + 2..]);
+                whole += &format!("    test_{i}(){caught}\n");
             }
             text += rest;
         }
