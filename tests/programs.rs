@@ -1347,18 +1347,15 @@ fn same_names(root: &Path, program: &Path, files: &[&Path]) {
 /// What `self/` does not check in a body yet, and where each reason must not come up. A reason without a row fails the test,
 /// and so does a row whose reason comes up nowhere: what is built takes its row away and cannot come back.
 const UNBUILT: &[(&str, &[&str])] = &[
-    ("generic call", &[]),
     ("contract", &[]),
     ("yield", &[]),
     ("c", &["self/"]),
-    ("function value", &["self/"]),
+    ("function value", &[]),
     ("nursery", &["self/"]),
     ("par for", &["self/"]),
-    ("type argument", &["self/"]),
-    ("isolate", &["self/"]),
+    ("isolate", &[]),
     ("invariant", &["self/"]),
     ("closure", &["self/"]),
-    ("dyn", &["self/"]),
     ("channel", &["self/"]),
     ("for in move", &["self/"]),
 ];
@@ -1433,7 +1430,7 @@ fn same_bodies(root: &Path, program: &Path, files: &[&Path]) {
             }
             match y.first().and_then(|line| line.strip_prefix("  unbuilt ")) {
                 Some(why) => match UNBUILT.iter().position(|row| row.0 == why) {
-                    Some(row) if UNBUILT[row].1.iter().any(|folder| path.starts_with(folder)) => {
+                    Some(row) if UNBUILT[row].1.iter().any(|folder| head.trim_start_matches("def ").starts_with(folder)) => {
                         wrong.push(format!("{path}, {head}: `{why}` must not come up here"))
                     }
                     Some(row) => unbuilt[row] += 1,

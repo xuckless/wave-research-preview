@@ -10,6 +10,7 @@ import kinds
 import lookup
 import operators
 import program
+import solving
 import span
 import tables
 import through
@@ -75,12 +76,14 @@ pub fn by_argument(
     let here = "{program.module_of(p, c.part)}"
     let of = lookup.sig_of(c, here, n)
     var generic_here = false
+    var own_generics: vec[world.generic] = []
     var takes_number = false
     var has_here = false
     var own_first: option[kinds.ty_id] = none
     if of is some(s) {
         has_here = true
         generic_here = len(s.generics) > 0
+        _ = replace(mut own_generics, world.copied(s.generics))
         if len(s.params) > 0 {
             own_first = some(s.params[0].ty)
             takes_number = facts.is_number(c.w, s.params[0].ty)
@@ -111,8 +114,11 @@ pub fn by_argument(
     if waiting is some(_) { open = false }
     if len(args) > 0 and not closure and open {
         var hint: option[kinds.ty_id] = none
-        if own_first is some(t) { if not generic_here { hint = some(t) } }
-        if generic_here { context.missing(mut c, "generic call") }
+        if own_first is some(t) {
+            let blank = solving.fresh(mut c, own_generics)
+            let shape = solving.filled(mut c, t, blank)
+            hint = solving.outline(mut c, shape)
+        }
         first = some(infer.expr(p, mut c, args[0].value, hint))
     }
     var found: vec[constructors.made] = []
@@ -255,9 +261,8 @@ fn takes(c: mut context.cx, sig: world.sig, got: kinds.ty_id) -> bool needs { al
         }
         return true
     }
-    if len(sig.generics) > 0 {
-        context.missing(mut c, "generic call")
-        return true
-    }
-    fit.fits(c, got, want)
+    let open = solving.fresh(mut c, sig.generics)
+    let shape = solving.filled(mut c, want, open)
+    let known = solving.outline(mut c, shape) else { return true }
+    fit.fits(c, got, known)
 }

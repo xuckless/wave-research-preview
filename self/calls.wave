@@ -9,6 +9,7 @@ import hir
 import infer
 import kinds
 import lookup
+import names
 import namespaces
 import operators
 import program
@@ -48,17 +49,20 @@ pub fn call(p: program, c: mut context.cx, callee: tree.expr_id, args: slice[tre
     var head = callee
     var types: vec[kinds.ty_id] = []
     if target.kind is e_index(base, items) {
-        if lookup.name_of(p, c, base) is some(boxed) { if boxed == "dyn" { return context.unbuilt(mut c, "dyn", at) } }
+        var boxes = false
+        if lookup.name_of(p, c, base) is some(word) { boxes = word == "dyn" }
+        if boxes { if dyn_type(p, mut c, items) is some(ty) { return boxed(p, mut c, ty, args, at) } }
         let named = match p.parts[c.part].tree.exprs[base].kind {
             e_name(_) | e_field(_, _) => true,
             _ => false,
         }
         if named {
             head = base
+            var every = true
             for b in items {
-                let read = type_argument(p, mut c, b) else { return context.unbuilt(mut c, "type argument", at) }
-                push(mut types, read)
+                if type_argument(p, mut c, b) is some(read) { push(mut types, read) } else { every = false }
             }
+            if not every { _ = replace(mut types, []) }
         }
     }
     let written = p.parts[c.part].tree.exprs[head]
@@ -73,24 +77,125 @@ pub fn call(p: program, c: mut context.cx, callee: tree.expr_id, args: slice[tre
     context.bad(mut c, "E0105", target.at)
 }
 
-// What stands between the brackets of a call, read as a type.
+// What stands between the brackets of a call, read as a type, where it can be one.
 fn type_argument(p: program, c: mut context.cx, b: tree.bracket) -> option[kinds.ty_id] needs { alloc } {
     match b {
         b_type(t) => some(infer.written_type(p, mut c, t)),
-        b_expr(e) => {
-            let r = convert.reading(part: c.part, generics: world.copied(c.generics))
-            let at = p.parts[c.part].tree.exprs[e].at
-            if lookup.name_of(p, c, e) is some(n) { return some(convert.path_as_type(p, mut c.w, r, n, at)) }
-            if p.parts[c.part].tree.exprs[e].kind is e_field(module, own) {
-                if lookup.name_of(p, c, module) is some(m) {
-                    let dotted = program.joined(m, program.text(p, c.part, own))
-                    return some(convert.path_as_type(p, mut c.w, r, dotted, at))
-                }
-            }
-            none
-        },
+        b_expr(e) => expr_type(p, mut c, e),
         b_from(_) => none,
     }
+}
+
+// `vec[i64]` between call brackets parses as an expression first.
+fn expr_type(p: program, c: mut context.cx, e: tree.expr_id) -> option[kinds.ty_id] needs { alloc } {
+    let r = convert.reading(part: c.part, generics: world.copied(c.generics))
+    let at = p.parts[c.part].tree.exprs[e].at
+    let nothing: vec[tree.type_id] = []
+    match copy p.parts[c.part].tree.exprs[e].kind {
+        e_int(n) => some(kinds.intern(mut c.w.kinds, y_int(n))),
+        e_name(_) | e_field(_, _) => {
+            let name = path_name(p, c, e) else { return none }
+            some(convert.path(p, mut c.w, r, name, nothing, at))
+        },
+        e_index(base, items) => {
+            let name = path_name(p, c, base) else { return none }
+            // What stands there is an interface, which is no type.
+            if name == "dyn" { return dyn_type(p, mut c, items) }
+            var given: vec[kinds.ty_id] = []
+            var places: vec[span] = []
+            for b in items {
+                if b is b_type(t) { push(mut places, p.parts[c.part].tree.types[t].at) }
+                if b is b_expr(x) { push(mut places, p.parts[c.part].tree.exprs[x].at) }
+                let read = type_argument(p, mut c, b) else { return none }
+                push(mut given, read)
+            }
+            if name == "cptr" {
+                context.missing(mut c, "c")
+                return none
+            }
+            some(convert.named_type(p, mut c.w, r, name, move given, places, at))
+        },
+        _ => none,
+    }
+}
+
+// What `dyn[…]` says, where what stands in the brackets reads as a type.
+fn dyn_type(p: program, c: mut context.cx, items: slice[tree.bracket]) -> option[kinds.ty_id] needs { alloc } {
+    if len(items) != 1 { return none }
+    let r = convert.reading(part: c.part, generics: world.copied(c.generics))
+    if items[0] is b_type(t) {
+        if p.parts[c.part].tree.types[t].kind is t_path(_, _) {
+            let written = p.parts[c.part].tree.types[t].at
+            var name = ""
+            var bare = true
+            if p.parts[c.part].tree.types[t].kind is t_path(parts, inner) {
+                bare = len(inner) == 0
+                for i, s in parts {
+                    if i > 0 { append(mut name, ".") }
+                    append(mut name, names.shown(p.parts[c.part].tree.names, s))
+                }
+            }
+            return some(convert.behind_dyn(p, mut c.w, r, name, written, bare))
+        }
+    }
+    if items[0] is b_expr(e) {
+        var head = e
+        var bare = true
+        if p.parts[c.part].tree.exprs[e].kind is e_index(base, _) {
+            head = base
+            bare = false
+        }
+        let name = path_name(p, c, head) else { return none }
+        return some(convert.behind_dyn(p, mut c.w, r, name, p.parts[c.part].tree.exprs[e].at, bare))
+    }
+    none
+}
+
+// `dyn[shape](x)`.
+fn boxed(p: program, c: mut context.cx, ty: kinds.ty_id, args: slice[tree.arg], at: span) -> hir.ex_id needs { alloc } {
+    let named = if c.w.kinds.types[ty] is y_named(_, _) { true } else { false }
+    if len(args) != 1 or not named { return context.bad(mut c, "E0105", at) }
+    let face = context.head(c, context.args(c, ty)[0])
+    var open = false
+    var faces: vec[world.sig_id] = []
+    with every = lookup(c.w.interfaces, face) { append(mut faces, every) } else { }
+    for id in faces { if not fixed(mut c, id) { open = true } }
+    if open { context.say(mut c, "E0125", at) }
+    let e = infer.expr(p, mut c, args[0].value, none)
+    fit.own(mut c, e, false)
+    let got = context.ty_of(c, e)
+    if got != c.usual.never {
+        if not facts.meets(mut c.w, got, face, c.generics) {
+            context.say(mut c, "E0113", context.at_of(c, e))
+        } else if not facts.copyable(mut c.w, got, c.generics) {
+            context.say(mut c, "E0203", context.at_of(c, e))
+        }
+    }
+    context.need(mut c, "alloc", at)
+    context.add(mut c, at, ty, x_dyn(e))
+}
+
+// Whether a method takes `self` first, mentions it nowhere else, and has no type parameters, as behind a `dyn`.
+fn fixed(c: mut context.cx, id: world.sig_id) -> bool needs { alloc } {
+    let alone = len(c.w.sigs[id].generics) == 1 and len(c.w.sigs[id].params) > 0
+    if not alone { return false }
+    let own = kinds.param(mut c.w.kinds, "self")
+    if c.w.sigs[id].params[0].ty != own { return false }
+    var gone = map.new[string, kinds.ty_id]()
+    insert(mut gone, "self", c.usual.never)
+    var others: vec[kinds.ty_id] = [c.w.sigs[id].ret]
+    for i, x in c.w.sigs[id].params { if i > 0 { push(mut others, x.ty) } }
+    for t in others { if kinds.filled(mut c.w.kinds, t, gone) != t { return false } }
+    true
+}
+
+// A name, or one of a module.
+fn path_name(p: program, c: context.cx, e: tree.expr_id) -> option[string] needs { alloc } {
+    if p.parts[c.part].tree.exprs[e].kind is e_field(module, own) {
+        let m = lookup.name_of(p, c, module) else { return none }
+        return some(program.joined(m, program.text(p, c.part, own)))
+    }
+    lookup.name_of(p, c, e)
 }
 
 // `module.name(…)`, or a variant with its enum in front.

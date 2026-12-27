@@ -226,6 +226,7 @@ fn lower(p: program, c: mut context.cx, module: move string, f: tree.fn_def, id:
     mine.failing = move failing
     if yields { mine.yields = some(ret) }
     context.open(mut c, given, move mine)
+    _ = replace(mut c.fails_like, copy likes)
     c.in_function = true
     for i, x in f.head.params {
         let mode = c.w.sigs[id].params[i].mode

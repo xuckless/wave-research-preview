@@ -63,7 +63,7 @@ pub type ex = struct { pub at: span, pub ty: kinds.ty_id, pub kind: ex_kind }
 pub type arg = copy struct { pub mode: tree.mode, pub value: ex_id }
 
 // Whether a call is awaited, and where its frame lies then.
-pub type waiting = copy enum { w_no, w_inside, w_boxed }
+pub type waiting = copy enum { w_no, w_inside, w_boxed } derives eq
 
 pub type callee = enum {
     // The module and the name of the function.
