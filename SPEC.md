@@ -3290,7 +3290,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Does the map need a stronger seeded hash? | Test the chosen hash against crafted keys before tasks ship |
 | Which vector types and operations does the library need beside those of `simd.u8x16`? | The map and a JSON reader are written with them. An operation is added when one of the two needs it, gives the same result on every chip, and loads from a list with a bounds check |
 | Does the library get a multiplication without carries, as in PMULL and PCLMULQDQ? | Open, and decided with SHA and AES, since each asks for which chip a program is built. CRC-32 without it takes 16% of the time in which a gzip of text is unpacked, and 28% with JSON |
-| Should `derives json` be built in, and may packages define their own derives? | The JSON tool of 0.2 and two more programs that read and write JSON: count the lines a derive would remove. Package derives only if a second format needs them |
+| Should `derives json` be built in, and may packages define their own derives? | Not now: the design, its cost and what decides it are under Suggested changes. Package derives only if a second format needs them |
 | Is ending the process on a trap acceptable inside someone else's program? | Embed one real library in a C project, and measure what running it in an isolate costs |
 | Do agents write this better than Rust or Go? | The evaluation below |
 | Does the upgrade report help with packages by other people? It named what is wrong for six of ten chosen changes, see Upgrading, and for four only where to look | Two versions each of ten real packages, once there are any: count the changes that broke a user, those it named, and the lines that nobody needed |
@@ -3328,6 +3328,25 @@ match await first {
 
 - **For:** a session that answers and also speaks by itself needs no task more. **Against:** it touches the checker, the interpreter and both lowerings, and `within` and cancelling already cover time limits and ending.
 - **Decided by:** a second real program that needs it, or the memory of the tasks for many open connections.
+
+**`derives json`.** A type says how it is read from JSON and written as JSON:
+
+```text
+type article = struct { id: string, user_id: i64, tags: vec[string], note: option[string] } derives json
+
+let a: article = try json.read(d, json.top(d))
+let v = json.value_of(a)
+```
+
+1. A member that is missing or `null` is an error, but for an `option`, which is `none`. So who has to tell the two apart, as a PATCH does, reads by hand.
+2. An unknown member is passed over, since the other side may be newer.
+3. A wrong type is the error that `json` gives today, with the way through nested types: `user_id: expected a number, and this is a text`. So is a number that does not fit.
+4. An `enum` without values is its name as a text. An `enum` with values, a map whose keys are no texts, and linear or shared types are refused at the type.
+5. On a `pub` type each field is `pub`, so that no private field becomes a promise.
+
+- **Open:** a name that differs from the field's, or is a word of the language, such as `type`. It needs new syntax at the field, perhaps `kind: string as "type"`, and no other derive has any. Without it the derive is of little use for JSON of others.
+- **For:** about two lines less for each field, and ten more for a type with lists or options. **Against:** the syntax for names, and by estimate 200 to 300 lines in the compiler and as many in `self/`, if it is made as source text for each type and checked like any other. By hand, reading a type with six fields, one a list and one an `option`, takes 19 lines.
+- **Decided by:** the first real program with many types of JSON that others have shaped.
 
 ### The evaluation that could kill it
 
