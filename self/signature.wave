@@ -1,0 +1,101 @@
+// Types, and what a signature is made of. Nothing here holds an expression.
+import cursor
+import diag
+import literal
+import span
+import tree
+import wide
+
+pub fn ty(p: mut cursor.parser) -> tree.type_id fails diag needs { alloc } {
+    let before = try enter(mut p, 1)
+    let read = try type_here(mut p)
+    leave(mut p, before, 1)
+    read
+}
+
+fn add_type(p: mut cursor.parser, at: span, kind: move tree.type_kind) -> tree.type_id needs { alloc } {
+    add(mut p.tree.types, tree.ty(at: at, kind: move kind))
+}
+
+fn type_here(p: mut cursor.parser) -> tree.type_id fails diag needs { alloc } {
+    let from = at(p)
+    let passed = mode(mut p)
+    let pointer = is(p, "fnptr")
+    if opt(mut p, "fn") or opt(mut p, "fnptr") {
+        _ = try eat(mut p, "(")
+        let params = try list(mut p, ")", mode_type)
+        let ret = if opt(mut p, "->") { some(try ty(mut p)) } else { none }
+        let may_fail = try fails_clause(mut p)
+        let needed = if is(p, "needs") { some(try needs_clause(mut p)) } else { none }
+        let made = tree.fn_type(pointer: pointer, mode: passed, params: move params, ret: ret, failing: move may_fail, needed: move needed)
+        return add_type(mut p, since(p, from), t_fn(move made))
+    }
+    if passed != m_read { fail expected(p, "`fn` after the mode") }
+    if is(p, "(") {
+        fail diag.syntax(at(p), "there are no tuples; values that belong together are a `struct`")
+    }
+    let named = try path_or(mut p, "box")
+    let args = if opt(mut p, "[") { try list(mut p, "]", type_argument) } else { [] }
+    add_type(mut p, since(p, from), t_path(copy named.parts, move args))
+}
+
+fn mode_type(p: mut cursor.parser) -> tree.mode_type fails diag needs { alloc } {
+    let passed = mode(mut p)
+    tree.mode_type(mode: passed, ty: try ty(mut p))
+}
+
+// A type, or the number in `array[t, 4]`.
+pub fn type_argument(p: mut cursor.parser) -> tree.type_id fails diag needs { alloc } {
+    let here = at(p)
+    if kind_at(p, 0) != t_int { return try ty(mut p) }
+    let n = literal.whole(text_at(p, p.i)) else { wide.zero() }
+    p.i += 1
+    add_type(mut p, here, t_int(n))
+}
+
+pub fn generics(p: mut cursor.parser) -> vec[tree.generic] fails diag needs { alloc } {
+    if not opt(mut p, "[") { return [] }
+    try list(mut p, "]", generic)
+}
+
+fn generic(p: mut cursor.parser) -> tree.generic fails diag needs { alloc } {
+    let called = try name(mut p)
+    let bounds = if opt(mut p, ":") { try chain(mut p, "+", bound) } else { [] }
+    tree.generic(name: called, bounds: move bounds)
+}
+
+fn bound(p: mut cursor.parser) -> tree.path fails diag needs { alloc } { try path_or(mut p, "any") }
+
+pub fn param(p: mut cursor.parser) -> tree.param fails diag needs { alloc } {
+    let front = at(p)
+    let early = mode(mut p)
+    let called = try name(mut p)
+    _ = try eat(mut p, ":")
+    let passed = mode(mut p)
+    if early != m_read {
+        let word = if early == m_mut { "mut" } else { "move" }
+        push(mut p.slips, diag.syntax(front, "`{word}` stands in front of the type of a parameter, not of its name"))
+    }
+    let taken = if passed == m_read { early } else { passed }
+    tree.param(name: called, mode: taken, ty: try ty(mut p))
+}
+
+pub fn fails_clause(p: mut cursor.parser) -> vec[tree.path] fails diag needs { alloc } {
+    if opt(mut p, "fails") { try chain(mut p, "|", one_path) } else { [] }
+}
+
+pub fn one_path(p: mut cursor.parser) -> tree.path fails diag needs { alloc } { try path(mut p) }
+
+pub fn one_name(p: mut cursor.parser) -> tree.name fails diag needs { alloc } { try name(mut p) }
+
+pub fn needs_clause(p: mut cursor.parser) -> vec[tree.effect] fails diag needs { alloc } {
+    _ = try eat(mut p, "needs")
+    _ = try eat(mut p, "\{")
+    try list(mut p, "}", effect)
+}
+
+fn effect(p: mut cursor.parser) -> tree.effect fails diag needs { alloc } {
+    let wait = opt(mut p, "await")
+    let named = if wait { try path(mut p) } else { try path_or(mut p, "par") }
+    tree.effect(wait: wait, path: move named)
+}

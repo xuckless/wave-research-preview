@@ -1,0 +1,311 @@
+// The declarations of a file, and the way in.
+import body
+import cursor
+import diag
+import dump
+import lex
+import names
+import signature
+import span
+import token
+import tree
+
+// What parsing a file gives: its tree and tokens, or all that is wrong and can be told apart, in order. One who is let
+// through has no mistake, so later passes never see a tree that is in doubt.
+pub type outcome = enum { parsed(tree, vec[token]), refused(vec[diag]) }
+
+pub fn parse(src: move string) -> outcome needs { alloc }
+    audit ensures sound(result)
+{
+    let whole = span.whole(src)
+    var slips = vec.new[diag]()
+    let toks = lex.lex(src, whole, mut slips) catch d {
+        push(mut slips, move d)
+        return refused(move slips)
+    }
+    var p = cursor.parser(tree: tree.new(move src), toks: move toks, i: 0, deep: 0, tall: 0, slips: move slips)
+    file(mut p) catch d { push(mut p.slips, move d) }
+    let cursor.parser(read, seen, _, _, _, told) = move p
+    if len(told) > 0 { return refused(move told) }
+    parsed(move read, move seen)
+}
+
+// What a parse promises the passes behind it: the place of each part of the tree lies in that of the whole.
+pub fn sound(result: outcome) -> bool needs { alloc } {
+    match result {
+        parsed(read, _) => dump.nested(read),
+        refused(found) => len(found) > 0,
+    }
+}
+
+fn file(p: mut cursor.parser) fails diag needs { alloc } {
+    newlines(mut p)
+    while kind_at(p, 0) != t_end {
+        if opt(mut p, "import") {
+            let named = try path(mut p)
+            push(mut p.tree.imports, move named)
+        } else {
+            let from = at(p)
+            let public = opt(mut p, "pub")
+            let kind = try item(mut p, public)
+            let whole = since(p, from)
+            push(mut p.tree.items, tree.item(at: whole, public: public, kind: move kind))
+        }
+        if kind_at(p, 0) != t_newline and kind_at(p, 0) != t_end { fail expected(p, "the end of the item") }
+        newlines(mut p)
+    }
+}
+
+// The text of a string token, without its quotes and as written, if one stands here.
+fn quoted_at(p: cursor.parser) -> option[string] needs { alloc } {
+    let written = text_at(p, p.i)
+    match kind_at(p, 0) {
+        t_str => some("{written[1..len(written) - 1]}"),
+        t_raw => {
+            var marks = 0
+            while written[1 + marks] == '#' { marks += 1 }
+            some("{written[marks + 2..len(written) - marks - 1]}")
+        },
+        t_name | t_sym | t_int | t_float | t_char | t_newline | t_end => none,
+    }
+}
+
+fn item(p: mut cursor.parser, public: bool) -> tree.item_kind fails diag needs { alloc } {
+    if opt(mut p, "type") { return i_type(try type_def(mut p)) }
+    if opt(mut p, "const") {
+        let called = try name(mut p)
+        _ = try eat(mut p, ":")
+        let ty = try signature.ty(mut p)
+        _ = try eat(mut p, "=")
+        return i_const(called, ty, try body.expr(mut p))
+    }
+    if opt(mut p, "interface") {
+        let called = try name(mut p)
+        _ = try eat(mut p, "\{")
+        return i_interface(called, try members(mut p, head))
+    }
+    if opt(mut p, "impl") {
+        let generics = try signature.generics(mut p)
+        let of = try path(mut p)
+        _ = try eat(mut p, "for")
+        let target = try signature.ty(mut p)
+        _ = try eat(mut p, "\{")
+        return i_impl(move generics, move of, target, try members(mut p, method))
+    }
+    if opt(mut p, "test") {
+        let title = match quoted_at(p) {
+            some(title) => title,
+            none => fail expected(p, "the test's name in quotes"),
+        }
+        p.i += 1
+        return i_test(move title, try body.block(mut p))
+    }
+    let kind = if opt(mut p, "access") {
+        tree.fn_kind.fn_access
+    } else if opt(mut p, "iter") {
+        fn_iter
+    } else if opt(mut p, "interrupt") {
+        fn_interrupt
+    } else if opt(mut p, "extern") {
+        fn_extern
+    } else {
+        fn_plain
+    }
+    if kind == fn_extern {
+        if quoted_at(p) is some(language) {
+            return try foreign(mut p, move language)
+        }
+    }
+    if not is(p, "fn") { fail expected(p, "a type, const, interface, impl, fn or test") }
+    var read = try fn_def(mut p, kind)
+    if read.kind == fn_extern {
+        read.kind = if read.fallback != none { tree.fn_kind.fn_handler } else if public { fn_extern } else { fn_callback }
+    }
+    i_fn(move read)
+}
+
+// Behind `extern`, at the language in quotes.
+fn foreign(p: mut cursor.parser, language: move string) -> tree.item_kind fails diag needs { alloc } {
+    let called = tree.name(at: at(p), sym: names.intern(mut p.tree.names, language))
+    p.i += 1
+    let from = at(p)
+    let head = try head(mut p)
+    let clauses = try clauses(mut p)
+    let whole = since(p, from)
+    let end = span(line: whole.line, col: whole.col, start: whole.end, end: whole.end)
+    let empty = add(mut p.tree.blocks, tree.block(at: end, end: whole, stmts: []))
+    i_extern(called, tree.fn_def(at: whole, kind: fn_c, head: move head, clauses: move clauses, fallback: none, body: empty))
+}
+
+// Each on lines of its own, up to the closing brace.
+fn members[t](p: mut cursor.parser, one: fnptr(mut cursor.parser) -> t fails diag needs { alloc }) -> vec[t]
+    fails diag
+    needs { alloc }
+{
+    var out = vec.new[t]()
+    newlines(mut p)
+    while not opt(mut p, "}") {
+        push(mut out, try one(mut p))
+        if not is(p, "}") and kind_at(p, 0) != t_newline { fail expected(p, "the end of the function") }
+        newlines(mut p)
+    }
+    out
+}
+
+fn method(p: mut cursor.parser) -> tree.fn_def fails diag needs { alloc } { try fn_def(mut p, fn_plain) }
+
+// The module in front of a name is for the library alone, and a later pass refuses it elsewhere.
+fn type_def(p: mut cursor.parser) -> tree.type_def fails diag needs { alloc } {
+    let named = try path(mut p)
+    let whole = tree.path_text(p.tree, named)
+    let called = tree.name(at: named.at, sym: names.intern(mut p.tree.names, whole))
+    let generics = try signature.generics(mut p)
+    _ = try eat(mut p, "=")
+    var kind = tree.data_kind.d_plain
+    if opt(mut p, "copy") {
+        kind = d_copy
+    } else if opt(mut p, "linear") {
+        kind = if opt(mut p, "extern") { tree.data_kind.d_linear_extern } else { d_linear }
+    } else if opt(mut p, "extern") {
+        kind = d_extern
+    }
+    let shape = if opt(mut p, "struct") {
+        _ = try eat(mut p, "\{")
+        tree.shape.sh_struct(try list(mut p, "}", field))
+    } else if opt(mut p, "enum") {
+        _ = try eat(mut p, "\{")
+        sh_enum(try list(mut p, "}", variant))
+    } else if name_is(p, 0, "id") {
+        p.i += 1
+        sh_id
+    } else {
+        fail expected(p, "struct, enum or id")
+    }
+    let derived = if opt(mut p, "derives") { try chain(mut p, ",", signature.one_name) } else { [] }
+    var invariants = vec.new[tree.expr_id]()
+    while opt(mut p, "invariant") { push(mut invariants, try clause_expr(mut p)) }
+    tree.type_def(name: called, generics: move generics, kind: kind, shape: move shape, derived: move derived, invariants: move invariants)
+}
+
+fn field(p: mut cursor.parser) -> tree.field fails diag needs { alloc } {
+    let public = opt(mut p, "pub")
+    let called = try name(mut p)
+    _ = try eat(mut p, ":")
+    tree.field(public: public, name: called, ty: try signature.ty(mut p))
+}
+
+fn variant(p: mut cursor.parser) -> tree.variant fails diag needs { alloc } {
+    let called = try name(mut p)
+    let carried = if opt(mut p, "(") { try list(mut p, ")", carried) } else { [] }
+    tree.variant(name: called, carried: move carried)
+}
+
+// The type of a value that a variant carries.
+fn carried(p: mut cursor.parser) -> tree.type_id fails diag needs { alloc } {
+    if kind_at(p, 0) == t_name and ahead_is(p, 1, ":") and p.i + 2 < len(p.toks) {
+        push(mut p.slips, diag.syntax(at(p), "what a variant carries has no names"))
+        p.i += 2
+    }
+    try signature.ty(mut p)
+}
+
+fn fn_def(p: mut cursor.parser, kind: tree.fn_kind) -> tree.fn_def fails diag needs { alloc } {
+    let from = at(p)
+    let head = try head(mut p)
+    let clauses = try clauses(mut p)
+    if is(p, "else") and kind != fn_extern { fail expected(p, "`\{`, since `else` is only for `extern fn`") }
+    let fallback = if opt(mut p, "else") { some(try body.expr(mut p)) } else { none }
+    newlines(mut p)
+    let body = try body.block(mut p)
+    tree.fn_def(at: since(p, from), kind: kind, head: move head, clauses: move clauses, fallback: fallback, body: body)
+}
+
+fn clauses(p: mut cursor.parser) -> vec[tree.clause] fails diag needs { alloc } {
+    var out = vec.new[tree.clause]()
+    while one_of(p, ["audit", "requires", "ensures", "example", "traps", "changes"]) {
+        let from = at(p)
+        let audited = opt(mut p, "audit")
+        if audited and not is(p, "requires") and not is(p, "ensures") { fail expected(p, "requires or ensures after audit") }
+        let kind = if opt(mut p, "changes") {
+            tree.clause_kind.c_changes(try chain(mut p, ",", signature.one_path))
+        } else if opt(mut p, "requires") {
+            c_requires(try clause_expr(mut p))
+        } else if opt(mut p, "ensures") {
+            c_ensures(try clause_expr(mut p))
+        } else if opt(mut p, "example") {
+            c_example(try clause_expr(mut p))
+        } else {
+            p.i += 1
+            c_traps(try clause_expr(mut p))
+        }
+        let whole = since(p, from)
+        push(mut out, tree.clause(at: whole, audited: audited, kind: move kind))
+    }
+    out
+}
+
+// What a clause says. A `catch` stands in brackets there, as an `else` does, which would read as that of `extern fn`.
+fn clause_expr(p: mut cursor.parser) -> tree.expr_id fails diag needs { alloc } {
+    let first = p.i
+    let e = try body.operand(mut p)
+    if not is(p, "catch") { return e }
+    p.i = first
+    let whole = try body.expr(mut p)
+    push(mut p.slips, diag.syntax(p.tree.exprs[whole].at, "in a clause a `catch` stands in brackets"))
+    whole
+}
+
+fn head(p: mut cursor.parser) -> tree.head fails diag needs { alloc } {
+    _ = try eat(mut p, "fn")
+    let called = try name(mut p)
+    let generics = try signature.generics(mut p)
+    _ = try eat(mut p, "(")
+    let params = try list(mut p, ")", signature.param)
+    let from = at(p)
+    var ret: option[tree.ret] = none
+    if opt(mut p, "->") {
+        let mutable = opt(mut p, "mut")
+        let ty = try signature.ty(mut p)
+        let optional = opt(mut p, "?")
+        let whole = since(p, from)
+        // `from` is an ordinary name everywhere else.
+        var roots = vec.new[tree.name]()
+        if name_is(p, 0, "from") {
+            p.i += 1
+            roots = try chain(mut p, ",", signature.one_name)
+        }
+        ret = some(tree.ret(at: whole, mutable: mutable, ty: ty, optional: optional, from: move roots))
+    }
+    let may_fail = try signature.fails_clause(mut p)
+    var needed = vec.new[tree.effect]()
+    var needs_at = span.whole("")
+    if is(p, "needs") {
+        let start = at(p)
+        needed = try signature.needs_clause(mut p)
+        needs_at = since(p, start)
+    } else {
+        let last = p.toks[p.i - 1].at
+        needs_at = span(line: last.line, col: last.col, start: last.end, end: last.end)
+    }
+    tree.head(
+        name: called, generics: move generics, params: move params, ret: move ret, failing: move may_fail, needed: move needed,
+        needs_at: needs_at,
+    )
+}
+
+test "a tree for what is right, and each mistake for what is not" {
+    assert read("fn f(a: i64) -> i64 \{ a + 1 }") == ""
+    assert read(r#"fn f() { let x = 1;
+ let mut y = 2 }"#) == "1:19 2:2 "
+    assert read("fn f() \{ (1, 2) }") == "1:12 "
+    assert read(r#"const s: string = "{a b}""#) == "1:23 "
+}
+
+fn read(src: str) -> string needs { alloc } {
+    var out = ""
+    match parse("{src}") {
+        parsed(_, _) => { },
+        refused(found) => { for d in found { append(mut out, "{d.at.line}:{d.at.col} ") } },
+    }
+    out
+}

@@ -1,0 +1,682 @@
+// Blocks, statements, expressions and patterns. Each holds the others, and imports may not go in a circle, so they share
+// this file.
+//
+// A level of what is written takes about five calls here, and the 10,000 calls of the stack have to hold the 1,000 levels
+// that the language allows.
+import cursor
+import diag
+import lex
+import literal
+import math
+import names
+import signature
+import span
+import tree
+import wide
+
+// A binary operator. The larger its level, the tighter it binds.
+type operator = struct { text: string, op: tree.bin_op, level: i64 }
+
+const operators: array[operator, 22] = [
+    operator(text: "or", op: op_or, level: 0),
+    operator(text: "and", op: op_and, level: 1),
+    operator(text: "==", op: op_eq, level: 2),
+    operator(text: "!=", op: op_ne, level: 2),
+    operator(text: "<", op: op_lt, level: 2),
+    operator(text: "<=", op: op_le, level: 2),
+    operator(text: ">", op: op_gt, level: 2),
+    operator(text: ">=", op: op_ge, level: 2),
+    operator(text: "..", op: op_range, level: 3),
+    operator(text: "+", op: op_add, level: 4),
+    operator(text: "-", op: op_sub, level: 4),
+    operator(text: "+%", op: op_add_wrap, level: 4),
+    operator(text: "-%", op: op_sub_wrap, level: 4),
+    operator(text: "|", op: op_bit_or, level: 4),
+    operator(text: "^", op: op_bit_xor, level: 4),
+    operator(text: "*", op: op_mul, level: 5),
+    operator(text: "/", op: op_div, level: 5),
+    operator(text: "%", op: op_rem, level: 5),
+    operator(text: "*%", op: op_mul_wrap, level: 5),
+    operator(text: "&", op: op_bit_and, level: 5),
+    operator(text: "<<", op: op_shl, level: 5),
+    operator(text: ">>", op: op_shr, level: 5),
+]
+
+// `not` binds looser than comparisons and tighter than `and`. Comparisons and ranges do not chain.
+const NOT_LEVEL: i64 = 2
+const COMPARISON: i64 = 2
+const RANGE_LEVEL: i64 = 3
+const TIGHTEST: i64 = 5
+
+type prefix = struct { text: string, op: tree.un_op }
+
+const prefixes: array[prefix, 8] = [
+    prefix(text: "-", op: u_neg), prefix(text: "~", op: u_bit_not), prefix(text: "try", op: u_try),
+    prefix(text: "await", op: u_await), prefix(text: "box", op: u_box), prefix(text: "copy", op: u_copy),
+    prefix(text: "move", op: u_move), prefix(text: "catch", op: u_catch),
+]
+
+type assign = struct { text: string, op: option[tree.bin_op] }
+
+const assigns: array[assign, 14] = [
+    assign(text: "=", op: none), assign(text: "+=", op: some(op_add)), assign(text: "-=", op: some(op_sub)),
+    assign(text: "*=", op: some(op_mul)), assign(text: "/=", op: some(op_div)), assign(text: "%=", op: some(op_rem)),
+    assign(text: "+%=", op: some(op_add_wrap)), assign(text: "-%=", op: some(op_sub_wrap)),
+    assign(text: "*%=", op: some(op_mul_wrap)), assign(text: "|=", op: some(op_bit_or)),
+    assign(text: "&=", op: some(op_bit_and)), assign(text: "^=", op: some(op_bit_xor)),
+    assign(text: "<<=", op: some(op_shl)), assign(text: ">>=", op: some(op_shr)),
+]
+
+// Which assignment stands here.
+fn assign_at(p: cursor.parser) -> option[i64] {
+    for i in 0..len(assigns) { if is(p, assigns[i].text) { return some(i) } }
+    none
+}
+
+// ---- statements
+
+pub fn block(p: mut cursor.parser) -> tree.block_id fails diag needs { alloc } {
+    let from = try eat(mut p, "\{")
+    newlines(mut p)
+    var stmts = vec.new[tree.stmt_id]()
+    while not is(p, "}") {
+        push(mut stmts, try stmt(mut p))
+        if not is(p, "}") and kind_at(p, 0) != t_newline { fail expected(p, "the end of the statement") }
+        newlines(mut p)
+    }
+    let end = try eat(mut p, "}")
+    add(mut p.tree.blocks, tree.block(at: since(p, from), end: end, stmts: move stmts))
+}
+
+fn add_stmt(p: mut cursor.parser, from: span, kind: move tree.stmt_kind) -> tree.stmt_id needs { alloc } {
+    add(mut p.tree.stmts, tree.stmt(at: since(p, from), kind: move kind))
+}
+
+fn stmt(p: mut cursor.parser) -> tree.stmt_id fails diag needs { alloc } {
+    let from = at(p)
+    let before = try enter(mut p, 1)
+    let kind = try stmt_kind(mut p)
+    leave(mut p, before, 1)
+    add_stmt(mut p, from, move kind)
+}
+
+fn stmt_kind(p: mut cursor.parser) -> tree.stmt_kind fails diag needs { alloc } {
+    let from = at(p)
+    if is(p, "let") or is(p, "var") { return try binding(mut p) }
+    if is(p, "defer") or is(p, "errdefer") {
+        let on_error = is(p, "errdefer")
+        p.i += 1
+        return s_defer(on_error, try stmt(mut p))
+    }
+    if opt(mut p, "return") {
+        if is(p, "}") or is(p, ",") or kind_at(p, 0) == t_newline { return s_return(none) }
+        return s_return(some(try expr(mut p)))
+    }
+    if opt(mut p, "break") { return s_break }
+    if opt(mut p, "continue") { return s_continue }
+    if opt(mut p, "yield") {
+        let mutable = opt(mut p, "mut")
+        return s_yield(mutable, try expr(mut p))
+    }
+    if opt(mut p, "assert") { return s_assert(try expr(mut p)) }
+    if opt(mut p, "fail") { return s_fail(try expr(mut p)) }
+    if opt(mut p, "mut") { return s_mut_ref(try expr(mut p)) }
+    if is(p, "await") and ahead_is(p, 1, "for") { fail diag.syntax(from, "`await for x in …` is written `for await x in …`") }
+    // `await` in front of anything else is an expression.
+    let waits = ahead_is(p, 1, "par") and opt(mut p, "await")
+    let spread = opt(mut p, "par")
+    if waits or spread or is(p, "for") {
+        var across = if waits { tree.across.a_await_par } else if spread { tree.across.a_par } else { tree.across.a_turn }
+        _ = try eat(mut p, "for")
+        var binds = vec.new[tree.bind]()
+        if across == a_turn and opt(mut p, "await") {
+            across = a_await
+            push(mut binds, tree.bind(mutable: false, name: try name(mut p)))
+        } else {
+            binds = try chain(mut p, ",", bind)
+        }
+        _ = try eat(mut p, "in")
+        let seq = try expr(mut p)
+        return s_for(across, move binds, seq, try block(mut p))
+    }
+    if opt(mut p, "while") {
+        let cond = try expr(mut p)
+        return s_while(cond, try block(mut p))
+    }
+    if (name_is(p, 0, "raise") or name_is(p, 0, "throw")) and kind_at(p, 1) == t_name {
+        fail diag.syntax(from, "`{text_at(p, p.i)} e` is written `fail e`")
+    }
+    let place = try expr(mut p)
+    if assign_at(p) is some(i) {
+        p.i += 1
+        let value = try expr(mut p)
+        return s_assign(copy assigns[i].op, place, value)
+    }
+    s_expr(place)
+}
+
+fn binding(p: mut cursor.parser) -> tree.stmt_kind fails diag needs { alloc } {
+    let from = at(p)
+    var mutable = is(p, "var")
+    p.i += 1
+    if is(p, "(") { fail diag.syntax(at(p), "there are no tuples; values that belong together are a `struct`") }
+    if is(p, "mut") {
+        mutable = true
+        push(mut p.slips, diag.syntax(since(p, from), "`let mut x` is written `var x`"))
+        p.i += 1
+    }
+    let named = try path(mut p)
+    let whole = tree.path_text(p.tree, named)
+    let called = tree.name(at: named.at, sym: names.intern(mut p.tree.names, whole))
+    if len(named.parts) > 1 and not is(p, "(") { fail expected(p, "`(`, since only a type has its module in front") }
+    if opt(mut p, "(") {
+        let taken = try list(mut p, ")", signature.one_name)
+        _ = try eat(mut p, "=")
+        return s_destructure(mutable, called, move taken, try expr(mut p))
+    }
+    let ty = if opt(mut p, ":") { some(try signature.ty(mut p)) } else { none }
+    _ = try eat(mut p, "=")
+    s_let(mutable, called, ty, try expr(mut p))
+}
+
+fn bind(p: mut cursor.parser) -> tree.bind fails diag needs { alloc } {
+    let mutable = opt(mut p, "mut")
+    tree.bind(mutable: mutable, name: try name(mut p))
+}
+
+// ---- expressions
+
+fn node(p: mut cursor.parser, from: span, kind: move tree.expr_kind) -> tree.expr_id needs { alloc } {
+    add(mut p.tree.exprs, tree.expr(at: since(p, from), kind: move kind))
+}
+
+// An expression without the `catch` or `else` that may stand behind one.
+pub fn operand(p: mut cursor.parser) -> tree.expr_id fails diag needs { alloc } { try climb(mut p, 0) }
+
+pub fn expr(p: mut cursor.parser) -> tree.expr_id fails diag needs { alloc } {
+    let from = at(p)
+    let e = try climb(mut p, 0)
+    if opt(mut p, "catch") {
+        let called = try name(mut p)
+        let body = try block(mut p)
+        return node(mut p, from, e_catch(e, called, body))
+    }
+    // `extern fn … else 0` has an `else` of its own, which no block follows.
+    if is(p, "else") and ahead_is(p, 1, "\{") {
+        p.i += 1
+        let body = try block(mut p)
+        return node(mut p, from, e_else(e, body))
+    }
+    e
+}
+
+// Which operator stands here, if its level is at least `least` and below `under`.
+fn operator_at(p: cursor.parser, least: i64, under: i64) -> option[i64] {
+    if kind_at(p, 0) != t_sym { return none }
+    for i in 0..len(operators) {
+        if least <= operators[i].level < under and is(p, operators[i].text) { return some(i) }
+    }
+    none
+}
+
+// Operands with the operators between them whose level is at least `least`.
+fn climb(p: mut cursor.parser, least: i64) -> tree.expr_id fails diag needs { alloc } {
+    let scope = try enter(mut p, 0)
+    let from = at(p)
+    // Which levels may still follow.
+    var under = TIGHTEST + 1
+    var left = if least <= NOT_LEVEL and opt(mut p, "not") {
+        let before = try enter(mut p, 1)
+        let e = try climb(mut p, NOT_LEVEL)
+        leave(mut p, before, 1)
+        under = NOT_LEVEL
+        node(mut p, from, e_unary(u_not, e))
+    } else {
+        try unary(mut p)
+    }
+    // A `..` in front of `]` leaves out the end of a slice.
+    while not (is(p, "..") and ahead_is(p, 1, "]")) {
+        let i = operator_at(p, least, under) else { break }
+        let op = operators[i].op
+        let level = operators[i].level
+        p.i += 1
+        let right = try climb(mut p, level + 1)
+        try grown(mut p)
+        let single = level == COMPARISON or level == RANGE_LEVEL
+        var kind = tree.expr_kind.e_binary(op, left, right)
+        let bound = if single { second_bound(p, op) } else { none }
+        if bound is some(second) {
+            p.i += 1
+            let last = try climb(mut p, level + 1)
+            try grown(mut p)
+            kind = e_between(left, op, right, second, last)
+        }
+        left = node(mut p, from, move kind)
+        if single and is_some(operator_at(p, level, level + 1)) {
+            fail expected(p, "parentheses: comparisons and ranges do not chain, but for `a <= x < b`")
+        }
+        under = level + 1
+    }
+    leave(mut p, scope, 0)
+    left
+}
+
+// The second comparison of `a <= x < b`, if it goes the way of the first one.
+fn second_bound(p: cursor.parser, first: tree.bin_op) -> option[tree.bin_op] {
+    let i = operator_at(p, COMPARISON, COMPARISON + 1) else { return none }
+    let second = operators[i].op
+    let up = (first == op_lt or first == op_le) and (second == op_lt or second == op_le)
+    let down = (first == op_gt or first == op_ge) and (second == op_gt or second == op_ge)
+    if up or down { some(second) } else { none }
+}
+
+fn prefix_at(p: cursor.parser) -> option[tree.un_op] {
+    if kind_at(p, 0) != t_sym { return none }
+    for row in prefixes { if is(p, row.text) { return some(row.op) } }
+    none
+}
+
+fn unary(p: mut cursor.parser) -> tree.expr_id fails diag needs { alloc } {
+    let from = at(p)
+    if prefix_at(p) is some(op) {
+        p.i += 1
+        let before = try enter(mut p, 1)
+        let e = try unary(mut p)
+        leave(mut p, before, 1)
+        return node(mut p, from, e_unary(op, e))
+    }
+    let before = try enter(mut p, 0)
+    let e = try postfix(mut p)
+    leave(mut p, before, 0)
+    e
+}
+
+fn postfix(p: mut cursor.parser) -> tree.expr_id fails diag needs { alloc } {
+    let from = at(p)
+    let before = try enter(mut p, 1)
+    var e = try primary(mut p)
+    leave(mut p, before, 1)
+    while true {
+        let kind = if opt(mut p, ".") {
+            tree.expr_kind.e_field(e, try name(mut p))
+        } else if opt(mut p, "[") {
+            e_index(e, try list(mut p, "]", bracket))
+        } else if opt(mut p, "(") {
+            e_call(e, try list(mut p, ")", argument))
+        } else if name_is(p, 0, "as") and kind_at(p, 1) == t_name {
+            let word = at(p)
+            p.i += 1
+            let ty = try path(mut p)
+            let called = tree.path_text(p.tree, ty)
+            fail diag.syntax(word, "`x as {called}` is written `{called}(x)`, which traps when the value does not fit")
+        } else {
+            break
+        }
+        try grown(mut p)
+        e = node(mut p, from, move kind)
+    }
+    e
+}
+
+fn bracket(p: mut cursor.parser) -> tree.bracket fails diag needs { alloc } {
+    // `box [i]` is no index and no key, so `box[` starts a type here.
+    if is(p, "fn") or is(p, "fnptr") or is(p, "mut") or is(p, "move") or is(p, "box") and ahead_is(p, 1, "[") {
+        return b_type(try signature.ty(mut p))
+    }
+    let from = at(p)
+    if opt(mut p, "..") {
+        let first = node(mut p, from, e_int(wide.zero()))
+        let end = try climb(mut p, RANGE_LEVEL + 1)
+        return b_expr(node(mut p, from, e_binary(op_range, first, end)))
+    }
+    let e = try expr(mut p)
+    // `climb` leaves this `..` where it is.
+    if opt(mut p, "..") { b_from(e) } else { b_expr(e) }
+}
+
+fn argument(p: mut cursor.parser) -> tree.arg fails diag needs { alloc } {
+    var label: option[tree.name] = none
+    if kind_at(p, 0) == t_name and ahead_is(p, 1, ":") {
+        label = some(try name(mut p))
+        p.i += 1
+    }
+    let mutable = opt(mut p, "mut")
+    tree.arg(label: label, mutable: mutable, value: try expr(mut p))
+}
+
+// What the token at hand says by itself. None if it begins something longer, or nothing.
+fn leaf(p: mut cursor.parser) -> option[tree.expr_kind] fails diag needs { alloc } {
+    let t = p.toks[p.i]
+    match t.kind {
+        t_int => some(e_int(literal.whole(text_at(p, p.i)) else { wide.zero() })),
+        t_float => some(e_float(float_bits(text_at(p, p.i)))),
+        t_char => {
+            var i = 1
+            some(e_char(try literal.character(p.tree.src[t.at.start..t.at.end - 1], mut i, t.at)))
+        },
+        t_str => some(e_str(try parts(mut p, t.at))),
+        t_raw => {
+            var whole = vec.new[tree.part]()
+            push(mut whole, p_text(raw_text(text_at(p, p.i))))
+            some(e_str(move whole))
+        },
+        t_name => some(e_name(names.intern(mut p.tree.names, p.tree.src[t.at.start..t.at.end]))),
+        t_sym => if is(p, "true") {
+            some(e_bool(true))
+        } else if is(p, "false") {
+            some(e_bool(false))
+        } else if is(p, "?") {
+            some(e_hole)
+        } else {
+            none
+        },
+        t_newline | t_end => none,
+    }
+}
+
+// What stands between the quotes of a raw text.
+fn raw_text(written: str) -> string needs { alloc } {
+    var marks = 0
+    while written[1 + marks] == '#' { marks += 1 }
+    "{written[marks + 2..len(written) - marks - 1]}"
+}
+
+// The bits of the nearest `f64`, which is infinity where the number is too large for one.
+fn float_bits(written: str) -> u64 {
+    match parse_f64(written) {
+        some(x) => math.bits(x),
+        none => 0x7ff0_0000_0000_0000,
+    }
+}
+
+fn primary(p: mut cursor.parser) -> tree.expr_id fails diag needs { alloc } {
+    let from = at(p)
+    if try leaf(mut p) is some(kind) {
+        p.i += 1
+        return node(mut p, from, move kind)
+    }
+    if opt(mut p, "(") {
+        let e = try expr(mut p)
+        _ = try eat(mut p, ")")
+        let wider = since(p, from)
+        p.tree.exprs[e].at = wider
+        return e
+    }
+    let kind = if is(p, "\{") {
+        tree.expr_kind.e_block(try block(mut p))
+    } else if opt(mut p, "[") {
+        e_array(try list(mut p, "]", expr))
+    } else if opt(mut p, "if") {
+        try condition(mut p, from)
+    } else if opt(mut p, "with") {
+        try with_block(mut p)
+    } else if opt(mut p, "match") {
+        try matching(mut p)
+    } else if opt(mut p, "fn") {
+        try closure(mut p)
+    } else if opt(mut p, "nursery") {
+        try nursery_block(mut p)
+    } else if is(p, "all") or is(p, "any") {
+        try quantifier(mut p)
+    } else {
+        fail expected(p, "an expression")
+    }
+    node(mut p, from, move kind)
+}
+
+// Behind the `if`.
+fn condition(p: mut cursor.parser, from: span) -> tree.expr_kind fails diag needs { alloc } {
+    let lent = opt(mut p, "mut")
+    let cond = try expr(mut p)
+    // `is` is an ordinary name everywhere else.
+    var asked: option[tree.pattern_id] = none
+    if name_is(p, 0, "is") {
+        p.i += 1
+        asked = some(try pattern(mut p))
+    }
+    if lent and asked == none { fail expected(p, "`is` and a pattern, which is what `mut` lends to") }
+    let then = try block(mut p)
+    var other: option[tree.expr_id] = none
+    if opt(mut p, "else") {
+        if is(p, "if") {
+            let before = try enter(mut p, 1)
+            other = some(try primary(mut p))
+            leave(mut p, before, 1)
+        } else {
+            let start = at(p)
+            let body = try block(mut p)
+            other = some(node(mut p, start, e_block(body)))
+        }
+    }
+    match asked {
+        some(wanted) => one_pattern(mut p, lent, cond, wanted, then, other),
+        none => e_if(cond, then, other),
+    }
+}
+
+// `if v is p { a } else { b }`, which is `match v { p => { a }, _ => { b } }`.
+fn one_pattern(
+    p: mut cursor.parser,
+    lent: bool,
+    asked: tree.expr_id,
+    wanted: tree.pattern_id,
+    then: tree.block_id,
+    other: option[tree.expr_id],
+) -> tree.expr_kind needs { alloc } {
+    var mode = if lent { tree.mode.m_mut } else { tree.mode.m_read }
+    var value = asked
+    if p.tree.exprs[asked].kind is e_unary(op, taken) {
+        if op == u_move {
+            mode = m_move
+            value = taken
+        }
+    }
+    let at = p.tree.blocks[then].at
+    let end = p.tree.blocks[then].end
+    let first = add(mut p.tree.exprs, tree.expr(at: at, kind: e_block(then)))
+    let second = match other {
+        some(e) => e,
+        none => {
+            let empty = add(mut p.tree.blocks, tree.block(at: end, end: end, stmts: []))
+            add(mut p.tree.exprs, tree.expr(at: end, kind: e_block(empty)))
+        },
+    }
+    let rest = add(mut p.tree.patterns, tree.pattern(at: p.tree.patterns[wanted].at, kind: p_any))
+    var arms = vec.new[tree.arm]()
+    push(mut arms, arm_of(mut p, wanted, first))
+    push(mut arms, arm_of(mut p, rest, second))
+    e_match(mode, value, move arms)
+}
+
+fn arm_of(p: mut cursor.parser, pattern: tree.pattern_id, body: tree.expr_id) -> tree.arm needs { alloc } {
+    let at = p.tree.exprs[body].at
+    var patterns = vec.new[tree.pattern_id]()
+    push(mut patterns, pattern)
+    tree.arm(patterns: move patterns, body: add(mut p.tree.stmts, tree.stmt(at: at, kind: s_expr(body))))
+}
+
+fn with_block(p: mut cursor.parser) -> tree.expr_kind fails diag needs { alloc } {
+    var binds = vec.new[tree.bind]()
+    if is(p, "mut") or ahead_is(p, 1, "=") or ahead_is(p, 1, ",") {
+        binds = try chain(mut p, ",", bind)
+        _ = try eat(mut p, "=")
+    }
+    let value = try expr(mut p)
+    let body = try block(mut p)
+    let other = if opt(mut p, "else") { some(try block(mut p)) } else { none }
+    e_with(move binds, value, body, other)
+}
+
+fn matching(p: mut cursor.parser) -> tree.expr_kind fails diag needs { alloc } {
+    let passed = mode(mut p)
+    let value = try expr(mut p)
+    _ = try eat(mut p, "\{")
+    e_match(passed, value, try list(mut p, "}", arm))
+}
+
+fn arm(p: mut cursor.parser) -> tree.arm fails diag needs { alloc } {
+    let patterns = try chain(mut p, "|", pattern)
+    _ = try eat(mut p, "=>")
+    let from = at(p)
+    var body = if is(p, "fail") or is(p, "return") or is(p, "break") or is(p, "continue") {
+        try stmt(mut p)
+    } else {
+        let e = try expr(mut p)
+        add_stmt(mut p, from, s_expr(e))
+    }
+    if is_some(assign_at(p)) { fail expected(p, "`,` or `}`") }
+    tree.arm(patterns: move patterns, body: body)
+}
+
+fn closure(p: mut cursor.parser) -> tree.expr_kind fails diag needs { alloc } {
+    let captures = if opt(mut p, "[") { try list(mut p, "]", capture) } else { [] }
+    let params = if opt(mut p, "(") { try list(mut p, ")", signature.param) } else { [] }
+    if is(p, "->") or is(p, "fails") or is(p, "needs") { fail expected(p, "`\{`") }
+    e_closure(move captures, move params, try block(mut p))
+}
+
+fn capture(p: mut cursor.parser) -> tree.capture fails diag needs { alloc } {
+    let passed = mode(mut p)
+    let called = try name(mut p)
+    if is(p, ".") { fail expected(p, "`,` or `]`") }
+    tree.capture(mode: passed, name: called)
+}
+
+fn nursery_block(p: mut cursor.parser) -> tree.expr_kind fails diag needs { alloc } {
+    var size: option[wide] = none
+    if opt(mut p, "[") {
+        if kind_at(p, 0) != t_int { fail expected(p, "how many tasks it has room for, as a number") }
+        size = literal.whole(text_at(p, p.i))
+        p.i += 1
+        _ = try eat(mut p, "]")
+    }
+    let called = try name(mut p)
+    let limit = if opt(mut p, "within") { some(try expr(mut p)) } else { none }
+    e_nursery(called, size, limit, try block(mut p))
+}
+
+fn quantifier(p: mut cursor.parser) -> tree.expr_kind fails diag needs { alloc } {
+    let every = is(p, "all")
+    p.i += 1
+    let called = try name(mut p)
+    _ = try eat(mut p, "in")
+    let range = try climb(mut p, RANGE_LEVEL)
+    _ = try eat(mut p, ":")
+    e_quant(every, called, range, try expr(mut p))
+}
+
+// Splits the string at `at` at its `{ }` and parses what is inside them.
+fn parts(p: mut cursor.parser, at: span) -> vec[tree.part] fails diag needs { alloc } {
+    var out = vec.new[tree.part]()
+    var text = ""
+    let last = at.end - 1
+    var i = at.start + 1
+    while i < last {
+        if p.tree.src[i] != '\{' {
+            var k = i - at.start - 1
+            let code = try literal.character(p.tree.src[at.start + 1..last], mut k, at)
+            if string.from_code(code) is some(c) { append(mut text, c) }
+            i = at.start + 1 + k
+            continue
+        }
+        // The lexer has seen that it is closed.
+        let size = (literal.value(p.tree.src[i..last], 0) catch _ { fail diag.syntax(at, "this `\{` is never closed") }) - 1
+        // `"\{" + x + "}"` would be the text ` + x + `. Nobody means that.
+        var k = i + 1
+        while k < i + size and (p.tree.src[k] == ' ' or p.tree.src[k] == '\t' or p.tree.src[k] == '\r') { k += 1 }
+        if k == i + size or p.tree.src[k] == '"' or p.tree.src[k] == '\\' {
+            fail literal.brace_meant(p.tree.src[at.start..at.end], at, i - at.start)
+        }
+        var inner = past(at, p.tree.src[at.start..i + 1])
+        inner.end = inner.start + size - 1
+        let e = try interpolated(mut p, inner)
+        if len(text) > 0 { push(mut out, p_text(replace(mut text, ""))) }
+        push(mut out, p_value(e))
+        i += size + 1
+    }
+    if len(text) > 0 { push(mut out, p_text(move text)) }
+    out
+}
+
+// The expression that `inner` holds. It is parsed with tokens of its own, and the lists in it do not count.
+fn interpolated(p: mut cursor.parser, inner: span) -> tree.expr_id fails diag needs { alloc } {
+    let toks = try lex.lex(p.tree.src, inner, mut p.slips)
+    let outer = replace(mut p.toks, move toks)
+    let resume = p.i
+    let tall = p.tall
+    let lists = len(p.tree.lists)
+    let slips = len(p.slips)
+    p.i = 0
+    p.tall = 0
+    // What was slipped in there is not told when it cannot be read at all.
+    let e = expr(mut p) catch d {
+        while len(p.slips) > slips { _ = pop(mut p.slips) }
+        fail d
+    }
+    if kind_at(p, 0) != t_end {
+        while len(p.slips) > slips { _ = pop(mut p.slips) }
+        fail expected(p, "the end of the interpolation")
+    }
+    while len(p.tree.lists) > lists { _ = pop(mut p.tree.lists) }
+    p.toks = move outer
+    p.i = resume
+    p.tall = max(tall, p.tall)
+    e
+}
+
+// ---- patterns
+
+fn pattern(p: mut cursor.parser) -> tree.pattern_id fails diag needs { alloc } {
+    let before = try enter(mut p, 1)
+    let from = at(p)
+    let kind = try pattern_kind(mut p)
+    let read = add(mut p.tree.patterns, tree.pattern(at: since(p, from), kind: move kind))
+    leave(mut p, before, 1)
+    read
+}
+
+fn pattern_kind(p: mut cursor.parser) -> tree.pattern_kind fails diag needs { alloc } {
+    let negative = opt(mut p, "-")
+    let t = p.toks[p.i]
+    if negative and t.kind != t_int and t.kind != t_float { fail expected(p, "a number") }
+    if t.kind == t_name and text_at(p, p.i) != "_" {
+        let named = try path(mut p)
+        if opt(mut p, "(") { return p_variant(move named, try list(mut p, ")", pattern)) }
+        if len(named.parts) > 1 { return p_variant(move named, []) }
+        return p_name(named.parts[0])
+    }
+    let kind = match t.kind {
+        t_int => tree.pattern_kind.p_int(negative, literal.whole(text_at(p, p.i)) else { wide.zero() }),
+        t_float => p_float,
+        t_char => {
+            var i = 1
+            let code = try literal.character(p.tree.src[t.at.start..t.at.end - 1], mut i, t.at)
+            var digits = "{code}"
+            p_int(false, wide.read(digits, 10) else { wide.zero() })
+        },
+        t_str => {
+            var split = try parts(mut p, t.at)
+            if len(split) == 0 {
+                p_string("")
+            } else {
+                if len(split) != 1 { fail expected(p, "a pattern without `\{ }`") }
+                match pop(mut split) {
+                    p_text(s) => p_string(move s),
+                    p_value(_) => fail expected(p, "a pattern without `\{ }`"),
+                }
+            }
+        },
+        t_raw => p_string(raw_text(text_at(p, p.i))),
+        t_sym => if text_at(p, p.i) == "true" {
+            p_bool(true)
+        } else if text_at(p, p.i) == "false" {
+            p_bool(false)
+        } else {
+            fail expected(p, "a pattern")
+        },
+        t_name => p_any,
+        t_newline | t_end => fail expected(p, "a pattern"),
+    }
+    p.i += 1
+    kind
+}
