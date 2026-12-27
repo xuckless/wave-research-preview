@@ -1489,7 +1489,13 @@ impl World {
 
     fn implement(&mut self, generics: &[Generic], interface: &Path, target: &Type, fns: &[FnDef], diags: &mut Vec<Diag>) {
         let ty = self.ty(target, &self.bounded(generics), diags);
-        let Ty::Named(type_name, _) = &ty else { return };
+        let Ty::Named(type_name, _) = &ty else {
+            // Nothing would ask for its methods or check their bodies. A type that is not known is reported already.
+            if ty != Ty::Never {
+                diags.push(Diag::new("E0108", target.at, format!("an `impl` is for a type with a name, and `{ty}` is none")));
+            }
+            return;
+        };
         let name = match self.interface_at(&interface.text(), interface.at) {
             Ok(name) => name,
             Err(d) => return diags.push(d),
