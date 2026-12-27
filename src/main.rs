@@ -150,9 +150,13 @@ fn command() -> ExitCode {
     };
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     // Neither is in the usage: they are there to compare `self/`, the compiler in Wave, with this one.
-    // Names are not one pass over a text: each round loads the program from the disk and collects it, as `self bench` does.
-    if let ["dump", "--bench", "names", times, paths @ ..] = &words[..] && let Ok(times) = times.parse::<usize>() {
-        let collected = |path: &&str| load(path).map_or(0, |source| types::collect(source).1.len() + 1);
+    // Names and typed trees are not one pass over a text: each round loads the program from the disk and collects it, and for
+    // the trees checks its bodies too, as `self bench` does.
+    if let ["dump", "--bench", pass @ ("names" | "typed"), times, paths @ ..] = &words[..] && let Ok(times) = times.parse::<usize>() {
+        let collected = |path: &&str| load(path).map_or(0, |source| {
+            let (world, found) = types::collect(source);
+            found.len() + if *pass == "typed" { check::check(&world).1.len() } else { 0 } + 1
+        });
         println!("{}", (0..times).flat_map(|_| paths.iter().map(collected)).sum::<usize>());
         return ExitCode::SUCCESS;
     }
