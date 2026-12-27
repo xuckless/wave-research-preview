@@ -33,6 +33,12 @@ Left out or different:
 Tested: the tests in the file (router, JSON in and out, and the server over the in-memory network, including the limit of
 connections and a trap); the built program with curl on 127.0.0.1. The limit of 64 was not exceeded in a real run.
 
+## rest/sqlite/rest.wave
+
+The same service with SQLite as its store: one task owns the connection and is asked over a channel. 634 lines, 499 without blank
+and comment lines, against 437 / 349 without tests for `rest/rest_with_serve.wave` and 490 / 397 for `rest/rest.wave`. It has no
+tests of its own; the `store` row of `tests/net.py` tests it, where there is SQLite.
+
 ## junit/junit.wave (go-junit-report)
 
 Run: `go test -v 2>&1 ./... | junit/junit -set-exit-code > report.xml`

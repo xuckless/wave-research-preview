@@ -1,0 +1,634 @@
+// The REST example of `../rest_with_serve.wave`, with an SQLite database as its store. From "the data" to "the routes" and
+// `answer` it is that program; what differs is who has the articles. A file cannot import from above its folder, and `[c]`
+// in the `wave.toml` there would reach the other two ports, so that part stands here a second time.
+//
+//     rest FILE [ADDRESS]   FILE is the database, made with five articles if it is not there; ADDRESS is host:port,
+//                           127.0.0.1:3333 if it is left out
+//
+// One task owns the connection. Those that answer clients ask it over a channel: a connection is for one call of C at a
+// time, and nothing may wait while a mutex is locked. What waits for the disk or for a lock is `sqlite3_step`, which says
+// `suspend` and so runs on a helper thread.
+import channel
+import clock
+import dates
+import http
+import isolate
+import json
+import net
+import rand
+import term
+import text
+
+const MOST_CONNECTIONS: i64 = 64
+// So many questions wait for the owner of the database, and whoever has another one waits for room. No more can be on their
+// way at all than there are connections.
+const MOST_QUESTIONS: i64 = 16
+// How long a statement waits for a lock that another program has on the file.
+const BUSY_MS: i64 = 10000
+
+// ---- the part of sqlite3.h that is used here; `wave build` compares it with the header
+
+type sqlite3 = linear extern struct {}
+type sqlite3_stmt = linear extern struct {}
+type column_text = extern struct {}
+type destructor = extern struct {}
+type tail = extern struct {}
+
+const SQLITE_OK: c_int = 0
+const SQLITE_ROW: c_int = 100
+const SQLITE_DONE: c_int = 101
+
+extern "c" fn sqlite3_open(path: cstr, out: mut option[cptr[sqlite3]]) -> c_int needs { ffi }
+extern "c" fn sqlite3_close_v2(db: move option[cptr[sqlite3]]) -> c_int needs { ffi }
+extern "c" fn sqlite3_busy_timeout(db: cptr[sqlite3], ms: c_int) -> c_int needs { ffi }
+extern "c" fn sqlite3_prepare_v2(db: cptr[sqlite3], sql: cstr, bytes: c_int, out: mut option[cptr[sqlite3_stmt]], rest: option[cptr[tail]]) -> c_int needs { ffi }
+extern "c" fn sqlite3_finalize(q: move option[cptr[sqlite3_stmt]]) -> c_int needs { ffi }
+// A commit writes and waits for the disk, and another program may hold the file.
+extern "c" fn sqlite3_step(q: cptr[sqlite3_stmt]) -> c_int needs { ffi, suspend }
+// Without a destructor SQLite keeps the pointer to `text`, until the statement is finalized.
+extern "c" fn sqlite3_bind_text(q: cptr[sqlite3_stmt], at: c_int, text: slice[u8], bytes: c_int, free: option[cptr[destructor]]) -> c_int needs { ffi }
+    requires i64(bytes) <= len(text)
+extern "c" fn sqlite3_column_text(q: cptr[sqlite3_stmt], column: c_int) -> option[cptr[column_text]] needs { ffi }
+extern "c" fn sqlite3_column_int64(q: cptr[sqlite3_stmt], column: c_int) -> c_longlong needs { ffi }
+extern "c" fn sqlite3_errmsg(db: cptr[sqlite3]) -> cptr[column_text] needs { ffi }
+
+// ---- the data ----
+
+type article = struct { id: string, user_id: i64, title: string, slug: string }
+
+type shelf = struct { articles: vec[article] }
+
+fn user_name(id: i64) -> option[string] needs { alloc } {
+    match id {
+        100 => some("Peter"),
+        200 => some("Julia"),
+        _ => none,
+    }
+}
+
+fn new_article(id: str, user_id: i64, title: str, slug: str) -> article needs { alloc } {
+    article(id: "{id}", user_id: user_id, title: "{title}", slug: "{slug}")
+}
+
+// Where the article is in the list.
+fn find_id(s: shelf, id: str) -> option[i64] {
+    for i in 0..len(s.articles) { if s.articles[i].id == id { return some(i) } }
+    none
+}
+
+fn find_slug(s: shelf, slug: str) -> option[i64] {
+    for i in 0..len(s.articles) { if s.articles[i].slug == slug { return some(i) } }
+    none
+}
+
+// ---- JSON out ----
+
+fn member(name: str, value: move json) -> json.member needs { alloc } {
+    json.member(name: "{name}", value: move value)
+}
+
+fn str_value(s: str) -> json needs { alloc } { text("{s}") }
+
+// The article as a response shows it: with its author, where one is known, and `elapsed`.
+fn article_value(a: article) -> json needs { alloc } {
+    var members: vec[json.member] = [
+        member("id", str_value(a.id)),
+        member("user_id", json.from_i64(a.user_id)),
+        member("title", str_value(a.title)),
+        member("slug", str_value(a.slug)),
+    ]
+    match user_name(a.user_id) {
+        some(name) => {
+            push(mut members, member("user", object([
+                member("id", json.from_i64(a.user_id)),
+                member("name", str_value(name)),
+                member("role", str_value("collaborator")),
+            ])))
+        },
+        none => { },
+    }
+    push(mut members, member("elapsed", json.from_i64(10)))
+    object(move members)
+}
+
+// Go's encoder writes these three as escapes, so that JSON can stand in a page. In JSON they are only ever inside texts.
+fn encoded(v: json) -> string needs { alloc } {
+    let plain = json.written_value(v, compact) catch _ { "null" }
+    let a = replace_all(plain, "&", r#"\u0026"#)
+    let b = replace_all(a, "<", r#"\u003c"#)
+    let c = replace_all(b, ">", r#"\u003e"#)
+    "{c}\n"
+}
+
+// ---- replies ----
+
+fn reply_of(status: i64, content_type: str, body: str) -> http.reply needs { alloc } {
+    http.reply(status: status, fields: [http.field(name: "Content-Type", value: "{content_type}")], body: copy bytes(body))
+}
+
+fn json_reply(status: i64, v: move json) -> http.reply needs { alloc } {
+    reply_of(status, "application/json", encoded(v))
+}
+
+fn plain_reply(status: i64, body: str) -> http.reply needs { alloc } {
+    reply_of(status, "text/plain; charset=utf-8", body)
+}
+
+// What Go's `http.Error` writes.
+fn error_text(status: i64, body: str) -> http.reply needs { alloc } {
+    var r = plain_reply(status, "{body}\n")
+    push(mut r.fields, http.field(name: "X-Content-Type-Options", value: "nosniff"))
+    r
+}
+
+fn no_page() -> http.reply needs { alloc } { error_text(404, "404 page not found") }
+
+fn not_allowed(allow: str) -> http.reply needs { alloc } {
+    http.reply(status: 405, fields: [http.field(name: "Allow", value: "{allow}")], body: [])
+}
+
+fn not_found() -> http.reply needs { alloc } {
+    json_reply(404, object([member("status", str_value("Resource not found."))]))
+}
+
+fn invalid_request(why: str) -> http.reply needs { alloc } {
+    json_reply(400, object([member("status", str_value("Invalid request.")), member("error", str_value(why))]))
+}
+
+fn article_reply(status: i64, a: article) -> http.reply needs { alloc } { json_reply(status, article_value(a)) }
+
+fn list_reply(s: shelf) -> http.reply needs { alloc } {
+    var items = vec.new[json]()
+    for a in s.articles { push(mut items, article_value(a)) }
+    json_reply(200, list(move items))
+}
+
+// ---- JSON in ----
+
+// The fields of an article that a request has. `has_one` is whether it had one at all.
+type change = struct { has_one: bool, user_id: option[i64], title: option[string], slug: option[string] }
+
+type refused = enum { because(string) }
+
+fn kind_name(k: json.kind) -> string needs { alloc } {
+    match k {
+        null => "null",
+        truth => "bool",
+        number => "number",
+        text => "string",
+        list => "array",
+        object => "object",
+    }
+}
+
+fn wrong_type(d: json.doc, p: json.place, field: str, wanted: str) -> refused needs { alloc } {
+    because("json: cannot unmarshal {kind_name(json.kind_of(d, p))} into Go struct field ArticleRequest.{field} of type {wanted}")
+}
+
+// A text, or nothing for `null`, which leaves what was there.
+fn text_field(d: json.doc, p: json.place, field: str) -> option[string] fails refused needs { alloc } {
+    match json.kind_of(d, p) {
+        null => none,
+        text => {
+            let s = json.text_in(d, p, "") catch _ { fail wrong_type(d, p, field, "string") }
+            some("{s}")
+        },
+        truth | number | list | object => fail wrong_type(d, p, field, "string"),
+    }
+}
+
+fn number_field(d: json.doc, p: json.place, field: str) -> option[i64] fails refused needs { alloc } {
+    match json.kind_of(d, p) {
+        null => none,
+        number => some(json.i64_in(d, p, "") catch _ { fail wrong_type(d, p, field, "int64") }),
+        truth | text | list | object => fail wrong_type(d, p, field, "int64"),
+    }
+}
+
+// `user` is read and then not used, but what is wrong in it is refused as in the original.
+fn check_user(d: json.doc, p: json.place) fails refused needs { alloc } {
+    match json.kind_of(d, p) {
+        null => { },
+        object => {
+            for m in json.members(d, p) {
+                let name = json.text_in(d, m.name, "") catch _ { "" }
+                if text.same_letters(name, "id") {
+                    _ = try number_field(d, m.value, "user.id")
+                } else if text.same_letters(name, "name") {
+                    _ = try text_field(d, m.value, "user.name")
+                } else if text.same_letters(name, "role") {
+                    _ = try text_field(d, m.value, "user.role")
+                }
+            }
+        },
+        truth | number | text | list => fail wrong_type(d, p, "user", "main.UserPayload"),
+    }
+}
+
+// The first value of the body, as Go's decoder reads it: what follows is not looked at, and of two equal names the last one
+// counts. Names match in letters of any size, and unknown ones are passed over.
+fn read_change(body: move string) -> change fails refused needs { alloc } {
+    if len(trim(body)) == 0 { fail because("EOF") }
+    var r = json.reader_of(move body)
+    r.doubled = last_kept
+    r.several = true
+    let found = json.next_value(mut r) catch e { fail because(json_words(e)) }
+    let d = match move found {
+        some(d) => d,
+        none => fail because("unexpected EOF"),
+    }
+    let top = json.top(d)
+    var c = change(has_one: false, user_id: none, title: none, slug: none)
+    match json.kind_of(d, top) {
+        null => { },
+        object => {
+            for m in json.members(d, top) {
+                let name = json.text_in(d, m.name, "") catch _ { "" }
+                if text.same_letters(name, "title") {
+                    c.has_one = true
+                    c.title = try text_field(d, m.value, "title")
+                } else if text.same_letters(name, "slug") {
+                    c.has_one = true
+                    c.slug = try text_field(d, m.value, "slug")
+                } else if text.same_letters(name, "user_id") {
+                    c.has_one = true
+                    c.user_id = try number_field(d, m.value, "user_id")
+                } else if text.same_letters(name, "id") {
+                    // The `id` of a request is taken and thrown away.
+                    _ = try text_field(d, m.value, "id")
+                } else if text.same_letters(name, "user") {
+                    try check_user(d, m.value)
+                }
+            }
+        },
+        truth | number | text | list => fail because("json: cannot unmarshal {kind_name(json.kind_of(d, top))} into Go value of type main.ArticleRequest"),
+    }
+    c
+}
+
+fn json_words(e: json_err) -> string needs { alloc } {
+    match e {
+        misread(at, what) => "{what} at line {at.line}, column {at.column}",
+        misshapen(way, what) => "{what} at {way}",
+        too_deep(n) => "nested deeper than {n}",
+    }
+}
+
+fn apply(a: mut article, c: move change) needs { alloc } {
+    let change(has_one, user_id, title, slug) = move c
+    match user_id { some(n) => { a.user_id = n }, none => { } }
+    match move title { some(t) => { a.title = move t }, none => { } }
+    match move slug { some(t) => { a.slug = move t }, none => { } }
+    // Go lowers all letters. The library has this for `a` to `z` only.
+    a.title = ascii_lower(a.title)
+}
+
+// ---- the routes ----
+
+fn create(s: mut shelf, body: move string, new_id: i64) -> http.reply needs { alloc } {
+    let c = read_change(move body) catch why { return refusal(why) }
+    if not c.has_one { return invalid_request("missing required Article fields.") }
+    var a = new_article("{new_id}", 0, "", "")
+    apply(mut a, move c)
+    let r = article_reply(201, a)
+    push(mut s.articles, move a)
+    r
+}
+
+fn refusal(why: refused) -> http.reply needs { alloc } {
+    match why { because(words) => invalid_request(words) }
+}
+
+// What is done with the article at `i`.
+fn on_article(s: mut shelf, i: i64, method: str, body: move string) -> http.reply needs { alloc } {
+    match method {
+        "GET" => article_reply(200, s.articles[i]),
+        "PUT" => {
+            let c = read_change(move body) catch why { return refusal(why) }
+            apply(mut s.articles[i], move c)
+            article_reply(200, s.articles[i])
+        },
+        "DELETE" => {
+            let gone = remove_at(mut s.articles, i)
+            article_reply(200, gone)
+        },
+        _ => not_allowed("GET, PUT, DELETE"),
+    }
+}
+
+// Whether `[a-z-]+` matches all of it.
+fn is_slug(s: str) -> bool {
+    if len(s) == 0 { return false }
+    for b in bytes(s) { if not (b == '-' or ('a' <= b and b <= 'z')) { return false } }
+    true
+}
+
+// What stands behind `/articles/`.
+fn one_article(s: mut shelf, method: str, rest: str, body: move string) -> http.reply needs { alloc } {
+    let slash = find(rest, "/")
+    let name = match slash {
+        some(i) => rest[0..i],
+        none => rest,
+    }
+    let deeper = match slash {
+        some(i) => i + 1 < len(rest),
+        none => false,
+    }
+    if len(name) == 0 { return no_page() }
+    // Two routes of their own, for `GET` alone and without a slash behind them. Other methods go on to the ID.
+    if method == "GET" and not is_some(slash) {
+        if name == "search" { return list_reply(s) }
+        if is_slug(name) {
+            return match find_slug(s, name) {
+                some(i) => article_reply(200, s.articles[i]),
+                none => not_found(),
+            }
+        }
+    }
+    // The article is looked up before anything else is asked about the request.
+    match find_id(s, name) {
+        none => not_found(),
+        some(i) => if deeper { no_page() } else { on_article(mut s, i, method, move body) },
+    }
+}
+
+// The path without the extension of its last part, so that `/articles/1.json` is `/articles/1`.
+fn without_format(path: str) -> str from path {
+    let slash = match text.find_last(path, "/") {
+        some(i) => i,
+        none => 0,
+    }
+    match text.find_last(path[slash..len(path)], ".") {
+        some(i) => if i > 0 { path[0..slash + i] } else { path },
+        none => path,
+    }
+}
+
+fn is_under(path: str, root: str) -> bool {
+    starts_with(path, root) and (len(path) == len(root) or bytes(path)[len(root)] == '/')
+}
+
+// All that the service answers, but for `/panic`. It waits for nothing, so it runs while the store is locked.
+fn route(s: mut shelf, method: str, full_path: str, body: move string, new_id: i64) -> http.reply needs { alloc } {
+    let path = without_format(full_path)
+    // Nobody is ever marked as an administrator, so all that is under `/admin` is forbidden, as in the original.
+    if is_under(path, "/admin") { return error_text(403, "Forbidden") }
+    if path == "/articles" or path == "/articles/" {
+        return match method {
+            "GET" => list_reply(s),
+            "POST" => create(mut s, move body, new_id),
+            _ => not_allowed("GET, POST"),
+        }
+    }
+    if starts_with(path, "/articles/") { return one_article(mut s, method, path[10..len(path)], move body) }
+    let fixed = match path {
+        "/" => "root.",
+        "/ping" => "pong",
+        _ => return no_page(),
+    }
+    if method != "GET" { return not_allowed("GET") }
+    plain_reply(200, fixed)
+}
+
+// ---- the server ----
+
+fn boom() -> i64 needs { alloc } {
+    let empty: vec[i64] = [0]
+    var i = 0
+    while i < 2 { i += 1 }
+    empty[i]
+}
+
+// What `middleware.Recoverer` does for a panic: the trap stays in an isolate, and the client hears 500.
+fn panic_route() -> http.reply needs { alloc, io.clock } {
+    let n = isolate.run(mb(1), ms(500), boom) catch _ { return plain_reply(500, "") }
+    plain_reply(200, "{n}")
+}
+
+// What `answer` asks of who has the store: the whole of a request, and the ID that a new article would get.
+type request = struct { method: string, path: string, body: string, new_id: i64 }
+
+fn answer(m: http.message, _none: i64, ask: fn(request) -> http.reply needs { suspend, alloc }) -> http.reply
+    needs { suspend, io.rand, io.clock, io.term, alloc }
+{
+    let began = clock.now()
+    let method = http.method(m.head)
+    var reply = if method == "GET" and without_format(http.path(m.head)) == "/panic" {
+        panic_route()
+    } else {
+        // What is no UTF-8 is no JSON either, and ends as an empty body would.
+        let body = unwrap_or(string.from_bytes(copy m.body), "")
+        // As in the original, an ID is 10 to 109 and may be one that there is already.
+        await ask(request(method: "{method}", path: "{http.path(m.head)}", body: move body, new_id: rand.secret_range(10, 110)))
+    }
+    // As Go's server does. A clock beyond the year 9999 writes none.
+    match catch dates.http_date(clock.wall()) {
+        ok(now) => { push(mut reply.fields, http.field(name: "Date", value: move now)) },
+        err(_) => { },
+    }
+    term.print("\"{method} {http.target(m.head)}\" - {reply.status} {len(reply.body)}B in {(clock.now() - began) / 1000}us")
+    reply
+}
+
+// ---- the store ----
+
+type db_err = enum { no_file(string), failed(string) } derives show
+
+fn reason(db: cptr[sqlite3]) -> db_err needs { ffi, alloc } {
+    failed(unwrap_or(string.from_c(sqlite3_errmsg(db), 1000), "no text"))
+}
+
+fn open(path: string) -> cptr[sqlite3] fails db_err needs { ffi, alloc } {
+    var out: option[cptr[sqlite3]] = none
+    let code = sqlite3_open(path, mut out)
+    if code != SQLITE_OK {
+        _ = sqlite3_close_v2(move out)
+        fail no_file(copy path)
+    }
+    move out else { fail no_file(copy path) }
+}
+
+// Runs one statement with `values` in the places of its `?1`, `?2` and so on. What it reads is put on `found` as articles,
+// and the numbers of their rows on `rows`.
+fn run(db: cptr[sqlite3], sql: string, values: vec[string], found: mut shelf, rows: mut vec[i64]) fails db_err needs { suspend, ffi, alloc } {
+    var out: option[cptr[sqlite3_stmt]] = none
+    _ = sqlite3_prepare_v2(db, sql, -1, mut out, none)
+    var q = move out else { fail reason(db) }
+    defer { _ = sqlite3_finalize(some(move q)) }
+    for i in 0..len(values) {
+        if sqlite3_bind_text(q, c_int(i + 1), bytes(values[i]), c_int(len(values[i])), none) != SQLITE_OK { fail reason(db) }
+    }
+    while true {
+        let code = await sqlite3_step(q)
+        if code == SQLITE_DONE { break }
+        if code != SQLITE_ROW { fail reason(db) }
+        push(mut rows, i64(sqlite3_column_int64(q, 0)))
+        push(mut found.articles, article(id: column(q, 2), user_id: i64(sqlite3_column_int64(q, 1)), title: column(q, 3), slug: column(q, 4)))
+    }
+}
+
+fn column(q: cptr[sqlite3_stmt], at: c_int) -> string needs { ffi, alloc } {
+    match sqlite3_column_text(q, at) {
+        some(text) => unwrap_or(string.from_c(text, 1048576), ""),
+        none => "",
+    }
+}
+
+// A statement that reads no articles.
+fn change_store(db: cptr[sqlite3], sql: string, values: vec[string]) fails db_err needs { suspend, ffi, alloc } {
+    var none_read = shelf(articles: [])
+    var no_rows = vec.new[i64]()
+    try await run(db, sql, values, mut none_read, mut no_rows)
+}
+
+fn values_of(a: article) -> vec[string] needs { alloc } {
+    ["{a.user_id}", "{a.id}", "{a.title}", "{a.slug}"]
+}
+
+const INSERT: string = "insert into articles (user_id, id, title, slug) values (?1, ?2, ?3, ?4)"
+
+// Makes the file ready. In WAL mode with `synchronous = full` a statement is on the disk when it says that it is done.
+fn prepare_store(db: cptr[sqlite3]) fails db_err needs { suspend, ffi, alloc } {
+    _ = sqlite3_busy_timeout(db, c_int(BUSY_MS))
+    for sql in ["pragma journal_mode = wal", "pragma synchronous = full", "create table if not exists articles (user_id integer not null, id text not null, title text not null, slug text not null)"] {
+        try await change_store(db, sql, [])
+    }
+    var had = shelf(articles: [])
+    var rows = vec.new[i64]()
+    try await run(db, "select rowid, user_id, id, title, slug from articles limit 1", [], mut had, mut rows)
+    if len(rows) > 0 { return }
+    // All five or none, also if the program is killed here.
+    try await change_store(db, "begin", [])
+    for a in [
+        new_article("1", 100, "Hi", "hi"),
+        new_article("2", 200, "sup", "sup"),
+        new_article("3", 300, "alo", "alo"),
+        new_article("4", 400, "bonjour", "bonjour"),
+        new_article("5", 500, "whats up", "whats-up"),
+    ] {
+        try await change_store(db, INSERT, values_of(a))
+    }
+    try await change_store(db, "commit", [])
+}
+
+// The ID or slug of the one article that a request is about, or "" where it is about all of them.
+fn named(path: str) -> str from path {
+    let p = without_format(path)
+    if not starts_with(p, "/articles/") { return "" }
+    let rest = p[10..len(p)]
+    let name = match find(rest, "/") {
+        some(i) => rest[0..i],
+        none => rest,
+    }
+    if name == "search" { "" } else { name }
+}
+
+// Loads what the request can see, lets `route` answer from that, and writes down what it changed. The reply is given only
+// when that is done, so a 201 says that the article is on the disk.
+fn answered(db: cptr[sqlite3], q: request) -> http.reply fails db_err needs { suspend, ffi, alloc } {
+    let key = named(q.path)
+    var s = shelf(articles: [])
+    var rows = vec.new[i64]()
+    // A new article needs none of the old ones.
+    if q.method != "POST" or len(key) > 0 {
+        try await run(db, "select rowid, user_id, id, title, slug from articles where ?1 = '' or id = ?1 or slug = ?1 order by rowid", ["{key}"], mut s, mut rows)
+    }
+    // The one that `route` will change or remove.
+    let at = find_id(s, key)
+    let reply = route(mut s, q.method, q.path, copy q.body, q.new_id)
+    if reply.status == 201 {
+        try await change_store(db, INSERT, values_of(s.articles[len(s.articles) - 1]))
+    } else if reply.status == 200 and q.method == "PUT" {
+        match at {
+            some(i) => {
+                var values = values_of(s.articles[i])
+                push(mut values, "{rows[i]}")
+                try await change_store(db, "update articles set user_id = ?1, id = ?2, title = ?3, slug = ?4 where rowid = ?5", values)
+            },
+            none => { },
+        }
+    } else if reply.status == 200 and q.method == "DELETE" {
+        match at {
+            some(i) => { try await change_store(db, "delete from articles where rowid = ?1", ["{rows[i]}"]) },
+            none => { },
+        }
+    }
+    reply
+}
+
+// ---- the owner and those who ask ----
+
+type question = struct { ask: request, reply: channel.sender[http.reply] }
+
+// Answers one question after another, until nobody can ask any more. A database that fails costs that question a 500.
+fn owner(db: move cptr[sqlite3], asked: move channel.receiver[question]) needs { suspend, ffi, par, alloc, io.term } {
+    defer { _ = sqlite3_close_v2(some(move db)) }
+    for await q in asked {
+        let reply = match catch await answered(db, q.ask) {
+            ok(reply) => move reply,
+            err(why) => {
+                term.print_error("store: {why}")
+                plain_reply(500, "")
+            },
+        }
+        // There is room for the one reply. Whoever asked may be gone, and what was done stays done.
+        _ = offer(q.reply, move reply)
+    }
+}
+
+fn ask_owner(owner: channel.sender[question], q: request) -> http.reply needs { suspend, par, alloc } {
+    let channel(reply, heard) = channel.new[http.reply](1)
+    let asked = request(method: copy q.method, path: copy q.path, body: copy q.body, new_id: q.new_id)
+    await send(owner, question(ask: move asked, reply: move reply)) catch _ { return plain_reply(503, "") }
+    match await recv(heard) {
+        some(r) => move r,
+        none => plain_reply(503, ""),
+    }
+}
+
+// ---- the server ----
+
+// Serves until the program is asked to end, at most `most` connections at a time: the next one waits. When this returns,
+// every session has had its answer, and the owner ends as `asks` goes with it.
+fn serve(l: move net.listener, asks: move channel.sender[question], most: i64) fails net_err
+    needs { suspend, par, lock, io.net.listen, io.rand, io.clock, io.proc, io.term, alloc }
+{
+    var limits = http.server_defaults()
+    limits.sessions = most
+    try await http.serve_asking(move l, limits, 0, answer, fn(q: request) { await ask_owner(asks, q) })
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, par, lock, ffi, io.net.listen, io.rand, io.clock, io.proc, io.term, alloc } {
+    if len(args) < 2 or len(args) > 3 {
+        term.print_error("usage: {args[0]} FILE [ADDRESS]")
+        return 2
+    }
+    var address = "127.0.0.1:3333"
+    if len(args) == 3 { address = copy args[2] }
+    var db = open(args[1]) catch why {
+        term.print_error("{why}")
+        return 1
+    }
+    errdefer { _ = sqlite3_close_v2(some(move db)) }
+    await prepare_store(db) catch why {
+        term.print_error("{why}")
+        _ = sqlite3_close_v2(some(move db))
+        return 1
+    }
+    var l = await net.listen(address) catch why {
+        term.print_error("cannot listen on {address}: {why}")
+        _ = sqlite3_close_v2(some(move db))
+        return 1
+    }
+    term.print("listening on port {net.port(l)}")
+    let channel(asks, asked) = channel.new[question](MOST_QUESTIONS)
+    var code: u8 = 0
+    await nursery n {
+        spawn(n, fn[move db, move asked] { await owner(move db, move asked) })
+        await serve(move l, move asks, MOST_CONNECTIONS) catch why {
+            term.print_error("serve: {why}")
+            code = 1
+        }
+    }
+    code
+}

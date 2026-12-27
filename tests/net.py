@@ -13,7 +13,7 @@ macOS takes no new ones for some seconds, whoever asks: other copies of this fil
 whoever connects here asks again when the system has given up.
 Only 127.0.0.1 is used and only ports that the system gives. `cargo build` comes first.
 """
-import contextlib, os, random, re, resource, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
+import contextlib, functools, json, os, pathlib, random, re, resource, shutil, signal, socket, sqlite3, stat, struct, subprocess, sys, tempfile, threading, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
@@ -565,6 +565,129 @@ def asking(command):
             server.stop()
 
 
+def store(command):
+    """experiments/ports/rest/sqlite: one task owns the database, and what was answered with 201 is in it, whatever happens.
+    Windows leaves it out, as all of this file: `resource`, `taskset` and `SIGKILL` are not there."""
+    def sent(port, method, path, body=""):
+        s = socket.create_connection(("127.0.0.1", port), timeout=PATIENCE)
+        s.sendall(f"{method} {path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: {len(body)}\r\n\r\n{body}".encode())
+        return s
+
+    def heard(s):
+        """The status and the body, or nothing where the server is gone."""
+        got = b""
+        with s, contextlib.suppress(ConnectionError):
+            while part := s.recv(1 << 16):
+                got += part
+        head, _, body = got.decode(errors="replace").partition("\r\n\r\n")
+        return (int(head.split(" ")[1]), body) if head else (0, "")
+
+    ask = lambda *request: heard(sent(*request))
+    post = lambda port, title, user: ask(port, "POST", "/articles", json.dumps({"title": title, "user_id": user, "slug": f"s-{title}"}))
+
+    def started(command):
+        server = Server(command, [database, "127.0.0.1:0"])
+        return server, int(server.line().removeprefix("listening on port "))
+
+    def writing(port, round):
+        """Eight clients that write until the server is gone, what they sent, and what was answered with 201."""
+        tried, kept, more = {}, set(), threading.Condition()
+        def client(user):
+            for n in range(10_000):
+                title = f"{round}-{user}-{n}"
+                tried[title] = user
+                try:
+                    status, _ = post(port, title, user)
+                except OSError:
+                    return
+                if status != 201:
+                    return
+                with more:
+                    kept.add(title)
+                    more.notify()
+        clients = [threading.Thread(target=client, args=(user,)) for user in range(8)]
+        for t in clients:
+            t.start()
+        def after(n):
+            # However slow the writes are, only one that never comes ends the wait.
+            with more:
+                while (seen := len(kept)) < n:
+                    assert more.wait_for(lambda: len(kept) > seen, PATIENCE), f"nothing is written after {seen}"
+        return clients, tried, kept, after
+
+    def right(tried, kept):
+        with contextlib.closing(sqlite3.connect(database, timeout=PATIENCE)) as db:
+            assert db.execute("pragma integrity_check").fetchall() == [("ok",)]
+            rows = db.execute("select title, user_id, slug from articles").fetchall()
+        written = [r for r in rows if r[0] in tried]
+        assert all(r[1] == tried[r[0]] and r[2] == f"s-{r[0]}" for r in written), "an article is there in part"
+        assert len(written) == len({r[0] for r in written}), "an article is there twice"
+        assert not kept - {r[0] for r in written}, f"answered with 201 and gone: {sorted(kept - {r[0] for r in written})[:5]}"
+
+    everything, answered = {}, set()
+    with tempfile.TemporaryDirectory() as folder:
+        database = os.path.join(folder, "articles.db")
+        server = None
+        try:
+            # Killed in the middle of writing, and then asked to end in the middle of writing.
+            for round, how in enumerate((signal.SIGKILL, signal.SIGTERM)):
+                server, port = started(command)
+                clients, tried, kept, after = writing(port, round)
+                after(60)
+                server.p.send_signal(how)
+                for t in clients:
+                    t.join()
+                server.p.wait(PATIENCE)
+                everything |= tried
+                answered |= kept
+                right(everything, answered)
+                if how == signal.SIGTERM:
+                    assert server.p.returncode == 0, server.why()
+                    assert not os.path.exists(database + "-wal"), "the connection was not closed"
+                    without_report(server.why())
+                server.stop()
+
+            # One core, so that a call of the database that held its thread would hold everybody.
+            one = ["taskset", "-c", str(min(os.sched_getaffinity(0)))] if sys.platform == "linux" else []
+            server, port = started([*one, *command])
+            status, listed = ask(port, "GET", "/articles")
+            assert status == 200 and answered <= {a["title"] for a in json.loads(listed)}
+            with contextlib.closing(sqlite3.connect(database, timeout=PATIENCE, isolation_level=None)) as other:
+                # Another program holds the file, so a write waits, and who needs no database is answered meanwhile: a write
+                # that held the thread would never let these be. That the write has reached the file by then is likely and
+                # not sure, so such a mistake may escape a run; a right program passes however it goes.
+                other.execute("begin immediate")
+                first = sent(port, "POST", "/articles", json.dumps({"title": "held"}))
+                for _ in range(20):
+                    assert ask(port, "GET", "/panic")[0] == 500
+                # More than the queue holds, if they all arrive before the file is free. Some leave: their sessions ask all
+                # the same, and the reply has nowhere to go. A session cancelled while it waits for its answer is not
+                # exercised, since a client that leaves cancels none.
+                waiting = [sent(port, "POST", "/articles", json.dumps({"title": f"queued-{n}"})) for n in range(40)]
+                for n in range(8):
+                    sent(port, "POST", "/articles", json.dumps({"title": f"left-{n}"})).close()
+                other.execute("rollback")
+                got = [heard(s)[0] for s in [first, *waiting]]
+                assert got == [201] * 41, got
+                # A database that fails is an answer.
+                other.execute("create trigger refuse before insert on articles when new.title = 'refuse me' begin select raise(abort, 'refused'); end")
+                assert post(port, "refuse me", 1)[0] == 500
+                assert post(port, "after", 1)[0] == 201
+            status, one_article = ask(port, "PUT", "/articles/hi", "{}")
+            assert status == 404, (status, one_article)
+            assert [ask(port, m, "/articles/1", b)[0] for m, b in [("PUT", '{"title":"Changed"}'), ("GET", ""), ("DELETE", ""), ("GET", "")]] == [200, 200, 200, 404]
+            server.p.send_signal(signal.SIGTERM)
+            server.p.wait(PATIENCE)
+            # All that it said, with the traps of `/panic` in front of what the database did.
+            server.errors.seek(0)
+            why = server.errors.read().decode(errors="replace")
+            assert server.p.returncode == 0 and "store: failed(" in why, why[-1500:]
+            without_report(why)
+        finally:
+            if server:
+                server.stop()
+
+
 def tested(command, name):
     for seed in map(str, range(4 * SEEDS)):
         # Each test is a child of its own, and has threads.
@@ -598,7 +721,7 @@ def rows(run, built, only=None, each_task=False):
     """What went wrong, by row. `run` gives the command for a program."""
     wrong = {}
     every = [*((r[0], lambda r=r: meet(run("serve"), r)) for r in PEERS), *((n, lambda n=n: alone(run(n), n, each_task)) for n in ALONE if built or not ALONE[n]), *([("leased", lambda: leased(run("leased")))] if sys.platform == "linux" else [])]
-    for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY), *((n, lambda n=n: tested(run(n), n)) for n in TESTED)] if built else []), ("raise", lambda: leaves_nobody(run("raise"))), ("asked", lambda: asked(run("asked"))), ("shares", lambda: asked(run("shares"), SHARES)), ("asking", lambda: asking(run("asking")))]:
+    for name, one in [*every, *([("random", lambda: at_random(run("random"))), *((f"{n} in memory", lambda n=n: in_memory(run(n), n)) for n in IN_MEMORY), *((n, lambda n=n: tested(run(n), n)) for n in TESTED)] if built else []), ("raise", lambda: leaves_nobody(run("raise"))), ("asked", lambda: asked(run("asked"))), ("shares", lambda: asked(run("shares"), SHARES)), ("asking", lambda: asking(run("asking"))), *([("store", lambda: store(run("store")))] if built and HAS_SQLITE else [])]:
         if not only or name in only:
             try:
                 one()
@@ -613,7 +736,34 @@ def rows(run, built, only=None, each_task=False):
 NAMED = ("waits", "parts", "pipe", "ways", "children", "quiet", "raise", "asked", "shares", "crowd", "leased", "ready", "away", "contained", "asking")
 
 
+def has_sqlite():
+    probe = "#include <sqlite3.h>\nint main(void) { return !sqlite3_libversion_number(); }"
+    with tempfile.TemporaryDirectory() as folder:
+        return subprocess.run(["clang", "-x", "c", "-", "-lsqlite3", "-o", os.path.join(folder, "probe")], input=probe, capture_output=True, text=True, timeout=60).returncode == 0
+
+
+HAS_SQLITE = has_sqlite()
+# What a program is linked with besides.
+LINKED = {"store": ["-lsqlite3"]}
+
+
+@functools.cache
+def patient_store():
+    """A copy of the SQLite port that waits longer for a locked file than any program here may run. The one in the tree
+    gives up after 10 s, and `store` holds the file for as long as its requests take, however long that is."""
+    folder, port = tempfile.TemporaryDirectory(prefix="wave_store_"), os.path.join(ROOT, "experiments", "ports", "rest", "sqlite")
+    for part in ("rest.wave", "wave.toml"):
+        shutil.copy(os.path.join(port, part), folder.name)
+    source = pathlib.Path(folder.name, "rest.wave")
+    short, text = "const BUSY_MS: i64 = 10000", source.read_text()
+    assert text.count(short) == 1, "the port waits for a locked file in another way"
+    source.write_text(text.replace(short, f"const BUSY_MS: i64 = {2000 * LONGEST}"))
+    return folder
+
+
 def program(name):
+    if name == "store":
+        return os.path.join(patient_store().name, "rest.wave")
     return os.path.join(ROOT, "tests", "tasks" if name in (*IN_MEMORY, "serve_asking") else "run" if name == "processes" else "net", name + ".wave")
 
 
@@ -622,7 +772,7 @@ def clang(args, text=None, cwd=None):
     assert out.returncode == 0, out.stderr[:2000]
 
 
-def compiled(folder, how, lowering, mistake=None, names=("serve", *NAMED, "random", *IN_MEMORY, *TESTED)):
+def compiled(folder, how, lowering, mistake=None, names=("serve", *NAMED, "random", *IN_MEMORY, *TESTED, *(["store"] if HAS_SQLITE else []))):
     """Builds both parts, perhaps with one place of the runtime changed."""
     folder = tempfile.mkdtemp(dir=folder)
     parts = ["common.c", "socket.c", "posix.c", "version.c", *(["epoll.c", "uring.c"] if sys.platform == "linux" else ["kqueue.c"])]
@@ -638,7 +788,7 @@ def compiled(folder, how, lowering, mistake=None, names=("serve", *NAMED, "rando
         for what, old, new in [*changes, *([LOOKS[name]] if name in LOOKS else [])]:
             assert text.count(old) == 1, f"{what}: {text.count(old)} places are like that"
             text = text.replace(old, new)
-        clang([*FLAGS, CHECKS[how], "-x", "c", "-", "-x", "none", *([stand_in] if name == "random" else driver), "-lm", "-o", os.path.join(folder, name)], text)
+        clang([*FLAGS, CHECKS[how], "-x", "c", "-", "-x", "none", *([stand_in] if name == "random" else driver), *LINKED.get(name, []), "-lm", "-o", os.path.join(folder, name)], text)
     return lambda name: [os.path.join(folder, name)]
 
 
@@ -756,7 +906,7 @@ def as_shipped(folder):
     yield "wave run", lambda name: [WAVE, "run", program(name)], False
     for lowering, flags in LOWERINGS.items():
         own = tempfile.mkdtemp(dir=folder)
-        for name in ["serve", *NAMED]:
+        for name in ["serve", *NAMED, *(["store"] if HAS_SQLITE else [])]:
             subprocess.run([WAVE, "build", program(name), *flags, "-o", os.path.join(own, name)], check=True, timeout=60)
         random = compiled(folder, "address,undefined", flags, names=["random", *IN_MEMORY, *TESTED])
         yield lowering, lambda name: random(name) if name in ("random", *IN_MEMORY, *TESTED) else [os.path.join(own, name)], True
@@ -778,6 +928,8 @@ def main():
     if part not in PARTS or sys.argv[2:]:
         sys.exit(f"usage: net.py [{' | '.join(PARTS)}]")
     ways, mistakes = PARTS[part]
+    if not HAS_SQLITE:
+        print("store: skipped, because there is no SQLite to compile with", flush=True)
     folder = tempfile.mkdtemp(prefix="wave_net_", dir=os.environ.get("TMPDIR"))
     failed = 0
     try:
