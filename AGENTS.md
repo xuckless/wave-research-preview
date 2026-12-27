@@ -35,6 +35,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tools/holes.py` | Random programs that borrow, move and exit. An internal error is a hole in the checker. One in three is read again with its declarations in another order, which must change nothing. `tools/tasks.py` is its part for nurseries, with a model that plays them through |
 | `tools/tasks.py`, `tools/turns.py` | Programs with tasks for `holes.py` and `fuzz.py`: one plays through every order, the other knows what each seed must print |
 | `tools/paths.py` | Functions that lend by a path of fields, for `holes.py`, and callers that change the value by other paths |
+| `tools/patterns.py` | Programs for `holes.py` that change what was matched in the arm, and check what the names of the pattern say, interpreted and compiled |
 | `tools/frames.py` | Programs for `fuzz.py` that give functions that wait to each other. A checked build stops when a frame comes from the heap and no signature says `alloc` |
 | `tools/choices.py` | Hides a function that does what it may not in choices inside of choices, beside a harmless twin that must be accepted |
 | `tools/cores.py` | Programs with `par for` and atomics for `fuzz.py` and `tests/par.py`, and a model that knows what they print |
