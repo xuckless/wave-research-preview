@@ -1,0 +1,5 @@
+// E0904 which file the program holds is written there
+import embed
+
+const own: str = "embed_path_computed.wave"
+const page: str = embed.text(own)

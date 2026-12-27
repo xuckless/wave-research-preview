@@ -139,7 +139,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0190", "reject/hole", "explain/E0190",
         "A `?` stands for code that is not written yet. The message says what type goes there and which names fit.";
     "E0201", "reject/view_in_field", "explain/E0201",
-        "A reference such as `str`, `slice` or a closure is passed down or named, and never stored, returned by a function type or moved into a closure. Store an owned value, an id or a span.";
+        "A reference such as `str`, `slice` or a closure is passed down or named, and never stored, returned by a function type or moved into a closure. Store an owned value, an id or a span. A constant alone may keep texts, such as an `array[str, 4]`: every one is a literal, and nothing changes the table.";
     "E0202", "reject/copy_of_owned", "explain/E0202",
         "A `copy struct` holds only what is copied by copying its bytes: numbers, ids, handles and other `copy` types.";
     "E0203", "reject/linear_in_generic", "explain/E0203",
@@ -174,8 +174,10 @@ pub const ENTRIES: &[Entry] = entries! {
         "A value without a name ends with its statement, so no reference into it may outlive that. Name the value first.";
     "E0304", "reject/root_returned_local", "explain/E0304",
         "A reference may not leave the block that declares what it refers into.";
+    "E0305", "reject/from_path_private", "explain/E0305",
+        "What `from` names in a public function is a promise to its callers, so each field on the way to it is one that they can see.";
     "E0306", "reject/root_not_named", "explain/E0306",
-        "A returned reference points only into the parameters that `from` names.";
+        "A returned reference points only into the parameters that `from` names, and where it names a path of fields, only into the place that this leads to.";
     "E0307", "reject/access_leaves_block", "explain/E0307",
         "What an `access fn` lends ends with the block that opened it, because the rest of the function runs then. The same holds for what an `iter fn` with a `mut` parameter gives to a loop.";
     "E0308", "reject/access_let", "explain/E0308",
@@ -300,6 +302,10 @@ pub const ENTRIES: &[Entry] = entries! {
         "A file is called by the last part of its import, so two with the same last part cannot be told apart. No file is called like a module of the library, and none is imported twice.";
     "E0903", "reject/module_link_out" "module_link_out", "explain/E0903" "E0903" "geo/sea",
         "`import geo.sea` reads the file `geo/sea.wave`, from the folder of the file that `wave` was given. It is a file of its own under exactly that name, which can be read and lies in that folder, also when links are followed.";
+    "E0904", "reject/embed_in_function", "explain/E0904" "E0904",
+        "A function of `embed` stands only as the whole value of a `const`, with the path written there as a text. So which files a program holds is known by looking, and nothing that runs reads one. Whoever needs the file uses the constant.";
+    "E0905", "reject/embed_missing" "embed_missing", "explain/E0905" "E0905",
+        "A constant holds a file of its package, by a path from the folder of the package, or of the file that `wave` was given where there is no `wave.toml`. The path has `/` between its parts, none of them empty, `.` or `..`, in printable ASCII; no link may lead out, and the file is found under exactly that spelling. It is a regular file of at most 16 MiB, and UTF-8 where it is taken as text.";
     "calls_c", "run/test_of_c", "remark/nothing",
         "A test that calls C is run by compiled programs only: by `wave ci`, and by what `wave build --tests` makes. `check` runs no C, and says how many tests it left out. So it is with an `example` that gets to C for which a package answers.";
     "longer", "remark/longer", "remark/nothing",
@@ -307,7 +313,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "lost", "remark/lost_event", "explain/lost",
         "A handler that takes its state `mut` is not run while the state is in use, and one without a result has no way to say so. Such an event is lost. A `channel.sender` is only read, so all of them get through until the channel is full.";
     "unsaid", "remark/unsaid_field", "remark/nothing",
-        "A public function changes something that none of its clauses mentions, so callers cannot tell.";
+        "The `ensures` of a public function speak of a `mut` parameter, and the function changes a part of it that none of its clauses mentions. So what they say of the parameter is less than what happens to it.";
     "untested", "remark/untested_ensures", "remark/nothing",
         "`check` tries each contract on made-up inputs and changed bodies. This clause was never tried, or nothing made it false, so it may say less than it seems to.";
     "unused", "remark/unused_import", "explain/E0101",

@@ -1,0 +1,233 @@
+// The types of a program: their names first, then their shapes, and then what a shape may not be.
+import convert
+import facts
+import kinds
+import program
+import tables
+import tree
+import world
+
+// A type definition and the file it is in.
+pub type defined = copy struct { pub part: i64, pub item: i64 }
+
+// The definitions of types in the parts `from..to`, in order.
+pub fn type_defs(p: program, from: i64, to: i64) -> vec[defined] needs { alloc } {
+    var out = vec.new[defined]()
+    for part in from..to {
+        for i, item in program.tree_of(p, part).items {
+            if item.kind is i_type(_) { push(mut out, defined(part: part, item: i)) }
+        }
+    }
+    out
+}
+
+fn is_builtin(w: world, name: str) -> bool { contains(w.builtin, name) }
+
+// The module that a type of the library shows in its name.
+fn module_of(w: world, name: str) -> bool {
+    let stem = if ends_with(name, "_err") { name[..len(name) - 4] } else { name }
+    let before = if find(name, ".") is some(dot) { name[..dot] } else { name }
+    for m in w.modules { if m == name or m == stem or m == before { return true } }
+    false
+}
+
+// Types may refer to each other in any order, so names go in before shapes.
+pub fn declare(p: program, w: mut world, defs: slice[defined]) needs { alloc } {
+    // The library is declared first, so what is there already is its own.
+    for d in defs {
+        if program.tree_of(p, d.part).items[d.item].kind is i_type(t) {
+            let name = program.text(p, d.part, t.name)
+            if is_builtin(w, name) or contains(w.types, name) { say(mut w, "E0102", d.part, t.name.at) }
+        }
+    }
+    for d in defs { skeleton(p, mut w, d) }
+    for d in defs { shape(p, mut w, d) }
+    let endless = endless_types(p, mut w, defs)
+    for i in endless { say_at_name(p, mut w, "E0104", defs[i]) }
+    // Callers must use up a linear value, so that is written on the type and never follows silently from a field.
+    for d in defs {
+        if len(endless) > 0 { break }
+        if program.tree_of(p, d.part).items[d.item].kind is i_type(t) {
+            if t.kind == d_linear or t.kind == d_extern or t.kind == d_linear_extern { continue }
+            let name = full_name(p, d)
+            let held = facts.parts(w, name)
+            for x in held {
+                if facts.class(w, x) == k_linear {
+                    say(mut w, "E0406", d.part, t.name.at)
+                    break
+                }
+            }
+        }
+    }
+    for d in defs {
+        if len(endless) > 0 { break }
+        if program.tree_of(p, d.part).items[d.item].kind is i_type(t) {
+            if t.kind != d_copy { continue }
+            let held = facts.parts(w, full_name(p, d))
+            for x in held { if facts.class(w, x) != k_copy { say(mut w, "E0202", d.part, t.name.at) } }
+        }
+    }
+}
+
+pub fn full_name(p: program, d: defined) -> string needs { alloc } {
+    if program.tree_of(p, d.part).items[d.item].kind is i_type(t) {
+        return program.joined(program.module_of(p, d.part), program.text(p, d.part, t.name))
+    }
+    ""
+}
+
+fn say_at_name(p: program, w: mut world, code: str, d: defined) needs { alloc } {
+    if program.tree_of(p, d.part).items[d.item].kind is i_type(t) { say(mut w, code, d.part, t.name.at) }
+}
+
+// Whether it is opaque has to be known before any shape is.
+fn skeleton(p: program, w: mut world, d: defined) needs { alloc } {
+    if program.tree_of(p, d.part).items[d.item].kind is i_type(t) {
+        var derived = vec.new[string]()
+        for n in t.derived { push(mut derived, "{program.text(p, d.part, n)}") }
+        var private = vec.new[string]()
+        var shape = world.shape_ty.st_id
+        if t.shape is sh_struct(fields) {
+            if len(fields) == 0 { shape = world.shape_ty.st_struct([]) }
+            for f in fields { if not f.public { push(mut private, "{program.text(p, d.part, f.name)}") } }
+        }
+        let generics = world.bounded(p, w, t.generics, d.part)
+        insert(mut w.types, full_name(p, d), world.type_info(generics: move generics, kind: t.kind, shape: move shape, derived: move derived, private: move private))
+    }
+}
+
+fn part_type(p: program, w: mut world, r: convert.reading, t: tree.type_id) -> kinds.ty_id needs { alloc } {
+    let read = convert.ty(p, mut w, r, t)
+    if facts.class(w, read) == k_view { say(mut w, "E0201", r.part, program.tree_of(p, r.part).types[t].at) }
+    read
+}
+
+fn shape(p: program, w: mut world, d: defined) needs { alloc } {
+    let item = program.tree_of(p, d.part).items[d.item]
+    if item.kind is i_type(t) {
+        let r = convert.reading(part: d.part, generics: world.bounded(p, w, t.generics, d.part))
+        let name = full_name(p, d)
+        var made = world.shape_ty.st_id
+        match t.shape {
+            sh_struct(fields) => {
+                var out = vec.with_room[world.field_ty](len(fields))
+                for f in fields {
+                    let read = part_type(p, mut w, r, f.ty)
+                    push(mut out, world.field_ty(name: "{program.text(p, d.part, f.name)}", ty: read))
+                }
+                made = st_struct(move out)
+            },
+            sh_enum(variants) => {
+                var out = vec.with_room[world.variant_ty](len(variants))
+                for v in variants {
+                    var carried = vec.with_room[kinds.ty_id](len(v.carried))
+                    for c in v.carried { push(mut carried, part_type(p, mut w, r, c)) }
+                    let own = program.text(p, d.part, v.name)
+                    add_variant(mut w, own, name)
+                    push(mut out, world.variant_ty(name: "{own}", carried: move carried))
+                }
+                made = st_enum(move out)
+            },
+            sh_id => { },
+        }
+        var renewed: option[world.type_info] = none
+        with info = lookup(w.types, name) {
+            renewed = some(world.type_info(generics: world.copied(info.generics), kind: info.kind, shape: move made, derived: copy info.derived, private: copy info.private))
+        } else { }
+        if move renewed is some(known) { insert(mut w.types, copy name, move known) }
+        for n in t.derived {
+            var known = false
+            for x in tables.derived { if x == program.text(p, d.part, n) { known = true } }
+            if not known { say(mut w, "E0101", d.part, n.at) }
+        }
+    }
+}
+
+// The enums that have a variant of each name, in the order of their names.
+fn add_variant(w: mut world, own: str, of: str) needs { alloc } {
+    var listed = vec.new[string]()
+    with found = lookup(w.variants, own) { listed = copy found } else { }
+    var at = 0
+    while at < len(listed) and listed[at] < of { at += 1 }
+    if at == len(listed) or listed[at] != of { insert_at(mut listed, at, "{of}") }
+    insert(mut w.variants, "{own}", move listed)
+}
+
+// The types that are in themselves, by their place in `defs`.
+fn endless_types(p: program, w: mut world, defs: slice[defined]) -> vec[i64] needs { alloc } {
+    let kept = kept(mut w)
+    var out = vec.new[i64]()
+    for i, d in defs {
+        let name = full_name(p, d)
+        if holds_itself(w, name, kept) { push(mut out, i) }
+    }
+    out
+}
+
+fn holds_inline(name: str) -> bool { name == "option" or name == "result" or name == "array" }
+
+// The types of all that a value of the type `name` has inside, not looking into other types of the program. A type of the
+// library has its type arguments inside if it holds them inline, and one of the program those that are `kept`.
+fn held(w: world, name: str, kept: map[string, bool]) -> vec[kinds.ty_id] needs { alloc } {
+    var out = vec.new[kinds.ty_id]()
+    var todo = facts.parts(w, name)
+    while len(todo) > 0 {
+        let next = pop(mut todo)
+        if w.kinds.types[next] is y_named(n, args) {
+            for i, a in args {
+                var inside = false
+                with info = lookup(w.types, n) {
+                    // One with too many is refused elsewhere.
+                    if i < len(info.generics) { inside = contains(kept, "{n}|{info.generics[i].name}") }
+                } else {
+                    inside = holds_inline(n)
+                }
+                if inside { push(mut todo, a) }
+            }
+        }
+        push(mut out, next)
+    }
+    out
+}
+
+// The type parameters of which a value has one inside. Each round finds those that lead to one found before.
+fn kept(w: mut world) -> map[string, bool] needs { alloc } {
+    var kept = map.new[string, bool]()
+    var again = true
+    while again {
+        again = false
+        var every = vec.new[world.pair]()
+        for n, t in w.types { for g in t.generics { push(mut every, world.pair(first: copy n, second: copy g.name)) } }
+        for row in every {
+            let label = "{row.first}|{row.second}"
+            if contains(kept, label) { continue }
+            let wanted = kinds.param(mut w.kinds, row.second)
+            let inside = held(w, row.first, kept)
+            for x in inside {
+                if x == wanted {
+                    insert(mut kept, copy label, true)
+                    again = true
+                    break
+                }
+            }
+        }
+    }
+    kept
+}
+
+fn holds_itself(w: world, name: str, kept: map[string, bool]) -> bool needs { alloc } {
+    var todo = held(w, name, kept)
+    var seen = map.new[string, bool]()
+    while len(todo) > 0 {
+        let next = pop(mut todo)
+        if w.kinds.types[next] is y_named(n, _) {
+            if n == name { return true }
+            if contains(w.types, n) and not contains(seen, n) {
+                var more = held(w, n, kept)
+                append_moved(mut todo, move more)
+                insert(mut seen, copy n, true)
+            }
+        }
+    }
+    false
+}

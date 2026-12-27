@@ -106,6 +106,20 @@ impl Disk {
         }
     }
 
+    /// The names on the way from the root to what a path leads to. A test has no links.
+    pub fn real_path(&self, path: &[u8]) -> Result<Vec<u8>> {
+        let mut at = self.find(path).0?;
+        let mut names = Vec::new();
+        while at != ROOT {
+            let above = self.0[at].folder.expect("what a path leads to is in a folder");
+            let Holds::Folder(inside) = &self.0[above].holds else { unreachable!("a folder") };
+            names.push(&inside.iter().find(|(_, node)| **node == at).expect("its folder has it").0[..]);
+            at = above;
+        }
+        names.reverse();
+        Ok([b"/", &names.join(&b'/')[..]].concat())
+    }
+
     pub fn look(&self, path: &[u8]) -> Result<Facts> {
         self.find(path).0.map(|node| self.facts(node))
     }

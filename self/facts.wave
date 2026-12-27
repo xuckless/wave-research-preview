@@ -1,0 +1,399 @@
+// What is known of a type once it is collected: how it may be kept, and which bounds it meets.
+import kinds
+import tables
+import world
+
+pub fn is_int(g: world.generic) -> bool { kinds.holds(g.bounds, "int") }
+
+// Whether this is a number and no type: `32`, or the `n` of `[n: int]`.
+pub fn is_size(w: world, t: kinds.ty_id, generics: slice[world.generic]) -> bool {
+    match w.kinds.types[t] {
+        y_int(_) => true,
+        y_param(p) => {
+            for g in generics { if g.name == p and is_int(g) { return true } }
+            false
+        },
+        y_named(_, _) | y_fn(_) | y_never => false,
+    }
+}
+
+// Whether a number stands at this place in the brackets of a type, and not a type.
+pub fn takes_size(w: world, name: str, i: i64) -> bool {
+    if name == "array" { return i == 1 }
+    with info = lookup(w.types, name) { return i < len(info.generics) and is_int(info.generics[i]) } else { }
+    false
+}
+
+fn worse(a: tables.class, b: tables.class) -> tables.class { if b > a { b } else { a } }
+
+// A type of the program is what it is declared as, or worse where a type argument is. That its parts are no worse is
+// checked where it is declared, so nobody looks into it here: it may hold others without end.
+pub fn class(w: world, t: kinds.ty_id) -> tables.class needs { alloc } {
+    match w.kinds.types[t] {
+        y_fn(f) => if f.pointer { tables.class.k_copy } else { tables.class.k_view },
+        y_param(_) => tables.class.k_owned,
+        y_int(_) | y_never => tables.class.k_copy,
+        y_named(name, args) => {
+            // How many there are says nothing of what they are.
+            var of_args = tables.class.k_copy
+            for i, a in args { if not takes_size(w, name, i) { of_args = worse(of_args, class(w, a)) } }
+            with row = lookup(w.builtin, name) {
+                let b = tables.builtins[row]
+                return if b.holds { worse(of_args, b.class) } else { b.class }
+            } else { }
+            with info = lookup(w.types, name) {
+                let declared = declared_class(info)
+                return worse(declared, of_args)
+            } else { }
+            tables.class.k_owned
+        },
+    }
+}
+
+fn may_keep_texts(w: world, name: str) -> bool {
+    if name == "array" or name == "option" { return true }
+    with info = lookup(w.types, name) { if info.shape is st_struct(_) { return true } } else { }
+    false
+}
+
+// Whether it is a `str`, or a table of texts: an `array`, `option` or struct with a `str` in it and no other reference.
+pub fn is_text(w: world, t: kinds.ty_id) -> bool needs { alloc } {
+    if kinds.is_named(w.kinds, t, "str") { return true }
+    if class(w, t) != k_view { return false }
+    if copy w.kinds.types[t] is y_named(name, args) {
+        if not may_keep_texts(w, name) { return false }
+        for a in args { if class(w, a) == k_view and not is_text(w, a) { return false } }
+        return true
+    }
+    false
+}
+
+pub fn table(w: world, name: str) -> bool { w.in_constant and may_keep_texts(w, name) }
+
+fn declared_class(info: world.type_info) -> tables.class {
+    let id_type = if info.shape is st_id { true } else { false }
+    if id_type or info.kind == d_copy { return k_copy }
+    if info.kind == d_linear or info.kind == d_linear_extern { return k_linear }
+    // Of an opaque one there are only pointers, and those are numbers.
+    if info.kind == d_extern and is_empty_struct(info) { return k_copy }
+    k_owned
+}
+
+fn is_empty_struct(info: world.type_info) -> bool {
+    match info.shape {
+        st_struct(fields) => len(fields) == 0,
+        st_enum(_) | st_id => false,
+    }
+}
+
+pub fn is_number(w: world, t: kinds.ty_id) -> bool { is_whole(w, t) or is_float(w, t) }
+
+pub fn is_whole(w: world, t: kinds.ty_id) -> bool {
+    match w.kinds.types[t] {
+        y_named(n, _) => {
+            for x in tables.whole_numbers { if x == n { return true } }
+            false
+        },
+        y_param(_) | y_fn(_) | y_int(_) | y_never => false,
+    }
+}
+
+pub fn is_float(w: world, t: kinds.ty_id) -> bool {
+    kinds.is_named(w.kinds, t, "f32") or kinds.is_named(w.kinds, t, "f64")
+}
+
+// The types of the fields of a type, or of what its variants carry.
+pub fn parts(w: world, name: str) -> vec[kinds.ty_id] needs { alloc } {
+    var out = vec.new[kinds.ty_id]()
+    with info = lookup(w.types, name) {
+        match info.shape {
+            st_struct(fields) => { for f in fields { push(mut out, f.ty) } },
+            st_enum(variants) => { for v in variants { append(mut out, v.carried) } },
+            st_id => { },
+        }
+    } else { }
+    out
+}
+
+pub type part_ty = struct { pub name: string, pub ty: kinds.ty_id }
+
+// The type parameters of `name` with these arguments for them.
+pub fn bound_args(w: world, name: str, args: slice[kinds.ty_id]) -> map[string, kinds.ty_id] needs { alloc } {
+    var given = map.new[string, kinds.ty_id]()
+    with info = lookup(w.types, name) {
+        for i, g in info.generics { if i < len(args) { insert(mut given, copy g.name, args[i]) } }
+    } else { }
+    given
+}
+
+// The variants of an enum, an option, a result or a union of errors, one row for each value that a variant carries, and
+// one with no type where it carries none.
+pub fn variants(w: mut world, t: kinds.ty_id) -> vec[part_ty] needs { alloc } {
+    var out = vec.new[part_ty]()
+    if copy w.kinds.types[t] is y_named(name, args) {
+        if name == "option" or name == "maybe" {
+            push(mut out, part_ty(name: "some", ty: args[0]))
+        } else if name == "result" {
+            push(mut out, part_ty(name: "ok", ty: args[0]))
+            push(mut out, part_ty(name: "err", ty: args[1]))
+        } else if name == "one_of" {
+            for a in args {
+                var inner = variants(mut w, a)
+                append_moved(mut out, move inner)
+            }
+        } else {
+            var listed = vec.new[part_ty]()
+            with info = lookup(w.types, name) {
+                if info.shape is st_enum(vs) {
+                    for v in vs { for c in v.carried { push(mut listed, part_ty(name: copy v.name, ty: c)) } }
+                }
+            } else { }
+            let given = bound_args(w, name, args)
+            for row in listed { push(mut out, part_ty(name: copy row.name, ty: kinds.filled(mut w.kinds, row.ty, given))) }
+        }
+    }
+    out
+}
+
+pub fn fields(w: mut world, t: kinds.ty_id) -> vec[part_ty] needs { alloc } {
+    var out = vec.new[part_ty]()
+    if copy w.kinds.types[t] is y_named(name, args) {
+        var listed = vec.new[part_ty]()
+        with info = lookup(w.types, name) {
+            if info.shape is st_struct(fs) { for f in fs { push(mut listed, part_ty(name: copy f.name, ty: f.ty)) } }
+        } else { }
+        let given = bound_args(w, name, args)
+        for row in listed { push(mut out, part_ty(name: copy row.name, ty: kinds.filled(mut w.kinds, row.ty, given))) }
+    }
+    out
+}
+
+// The names of all types in `t`, however far inside.
+pub fn inside(w: world, t: kinds.ty_id) -> vec[string] needs { alloc } {
+    var todo: vec[kinds.ty_id] = [t]
+    var seen = vec.new[string]()
+    var known = map.new[string, bool]()
+    while len(todo) > 0 {
+        let next = pop(mut todo)
+        if w.kinds.types[next] is y_named(name, args) {
+            // A number says which hook it is, and has nothing of the state.
+            if name != "hook.id" { append(mut todo, args) }
+            if not contains(known, name) {
+                var found = parts(w, name)
+                append_moved(mut todo, move found)
+                insert(mut known, copy name, true)
+                push(mut seen, copy name)
+            }
+        }
+    }
+    seen
+}
+
+// Whether something in it can change through a read reference.
+pub fn holds_shared(w: world, t: kinds.ty_id) -> bool needs { alloc } {
+    let every = inside(w, t)
+    for s in tables.shared_types { if kinds.holds(every, s.name) { return true } }
+    false
+}
+
+fn copies_of_shared(w: world, t: kinds.ty_id) -> bool needs { alloc } {
+    let every = inside(w, t)
+    for s in tables.shared_types { if not s.copies and kinds.holds(every, s.name) { return false } }
+    true
+}
+
+// The class inside a generic body, where a parameter with the bound `any` may turn out linear.
+pub fn class_in(w: mut world, t: kinds.ty_id, generics: slice[world.generic]) -> tables.class needs { alloc } {
+    var given = map.new[string, kinds.ty_id]()
+    // `fs.file` stands in for the worst such type.
+    let worst = kinds.plain(mut w.kinds, "fs.file")
+    for g in generics { if kinds.holds(g.bounds, "any") { insert(mut given, copy g.name, worst) } }
+    let filled = kinds.filled(mut w.kinds, t, given)
+    class(w, filled)
+}
+
+// Whether there may be a second one. A type parameter without `any` stands only for such types.
+pub fn copyable(w: mut world, t: kinds.ty_id, generics: slice[world.generic]) -> bool needs { alloc } {
+    class_in(mut w, t, generics) < k_linear and copies_of_shared(w, t)
+}
+
+// Why no `t` crosses the border of an isolate, if that is so.
+pub fn stays_out(w: mut world, t: kinds.ty_id, generics: slice[world.generic]) -> bool needs { alloc } {
+    var todo: vec[kinds.ty_id] = [t]
+    var seen = map.new[string, bool]()
+    var next = 0
+    while next < len(todo) {
+        let at = todo[next]
+        next += 1
+        if copy w.kinds.types[at] is y_named(name, args) {
+            for x in tables.stays_out { if x == name { return true } }
+            for s in tables.shared_types { if s.name == name { return true } }
+            if name == "hook.id" { continue }
+            // By name, since a type may hold ever larger ones of its own kind. Whatever differs in those is an argument.
+            if contains(w.types, name) and not contains(seen, name) {
+                insert(mut seen, copy name, true)
+                let listed = fields(mut w, at)
+                for f in listed { push(mut todo, f.ty) }
+                let carried = variants(mut w, at)
+                for v in carried { push(mut todo, v.ty) }
+            }
+            append(mut todo, args)
+        } else if not meets(mut w, at, "isolate.value", generics) {
+            let number = if w.kinds.types[at] is y_int(_) { true } else { false }
+            if not number { return true }
+        }
+    }
+    false
+}
+
+// Why another thread could not be given a `t` to keep, as the state of a hook or what a mutex holds.
+pub fn stays(w: world, t: kinds.ty_id) -> bool needs { alloc } {
+    let held = class(w, t)
+    if held == k_view or held == k_linear { return true }
+    let every = inside(w, t)
+    for x in tables.stays_put { if kinds.holds(every, x) { return true } }
+    false
+}
+
+fn is_closed(bound: str) -> bool {
+    for row in tables.closed_bounds { if row.first == bound { return true } }
+    false
+}
+
+pub fn is_closed_bound(bound: str) -> bool { is_closed(bound) }
+
+// Whether `t` meets `bound`. `generics` are the parameters in scope.
+pub fn meets(w: mut world, t: kinds.ty_id, bound: str, generics: slice[world.generic]) -> bool needs { alloc } {
+    match copy w.kinds.types[t] {
+        y_never => true,
+        y_int(_) => bound == "int",
+        // One that may be a closure has something with it.
+        y_fn(f) => bound == "any" or (bound == "isolate.value" or bound == "mutex.value") and f.pointer,
+        y_param(p) => meets_param(p, bound, generics),
+        y_named(name, args) => meets_named(mut w, t, name, args, bound, generics),
+    }
+}
+
+fn has_bound(p: str, bound: str, generics: slice[world.generic]) -> bool {
+    for g in generics { if g.name == p and kinds.holds(g.bounds, bound) { return true } }
+    false
+}
+
+fn meets_param(p: str, bound: str, generics: slice[world.generic]) -> bool {
+    let by_number = (bound == "eq" or bound == "order" or bound == "show") and has_bound(p, "number", generics)
+    let crosses = bound == "isolate.value" and (has_bound(p, "number", generics) or has_bound(p, "int", generics) or has_bound(p, "atomic.value", generics))
+    has_bound(p, bound, generics) or bound == "any" or by_number or crosses
+}
+
+fn meets_all(w: mut world, every: slice[kinds.ty_id], bound: str, generics: slice[world.generic]) -> bool needs { alloc } {
+    for x in every { if not meets(mut w, x, bound, generics) { return false } }
+    true
+}
+
+fn is_id(w: world, name: str) -> bool {
+    with info = lookup(w.types, name) {
+        let id_type = if info.shape is st_id { true } else { false }
+        return id_type
+    } else { }
+    false
+}
+
+fn meets_named(w: mut world, t: kinds.ty_id, name: str, args: slice[kinds.ty_id], bound: str, generics: slice[world.generic]) -> bool needs { alloc } {
+    if is_closed(bound) {
+        for row in tables.closed_bounds { if row.first == bound and row.second == name { return true } }
+        return false
+    }
+    match bound {
+        "any" => true,
+        "number" => is_number(w, t),
+        "int" => false,
+        "atomic.value" => name == "bool" or is_whole(w, t) or is_id(w, name),
+        "atomic.bits" => name == "bool" or is_whole(w, t),
+        "isolate.value" => not stays_out(mut w, t, generics),
+        "mutex.value" => not stays(w, t),
+        "eq" | "hash" | "order" | "show" => meets_derived(mut w, t, name, args, bound, generics),
+        _ => {
+            // A call through a table takes its frame from the heap.
+            var built = name == "dyn" and len(args) > 0 and kinds.is_named(w.kinds, args[0], bound)
+            if built {
+                with methods = lookup(w.interfaces, bound) {
+                    for m in methods {
+                        let s = w.sigs[m]
+                        if kinds.holds(s.needed, "suspend") and not kinds.holds(s.needed, "alloc") { built = false }
+                    }
+                } else { }
+            }
+            built or implemented(mut w, t, bound, generics)
+        },
+    }
+}
+
+fn is_sealed(name: str) -> bool {
+    for x in tables.sealed { if x == name { return true } }
+    false
+}
+
+fn meets_derived(w: mut world, t: kinds.ty_id, name: str, args: slice[kinds.ty_id], bound: str, generics: slice[world.generic]) -> bool needs { alloc } {
+    let float = is_float(w, t)
+    match name {
+        "bool" | "string" | "str" | "blob" | "unit" => true,
+        "handle" => bound != "order" and bound != "show",
+        _ => {
+            if is_sealed(name) { return false }
+            if name == "array" { return len(args) == 0 or meets_all(mut w, args[..1], bound, generics) }
+            if name == "option" or name == "result" or name == "box" or name == "vec" or name == "slice" or name == "one_of" {
+                return meets_all(mut w, args, bound, generics)
+            }
+            if is_number(w, t) { return not float or bound == "show" }
+            if bound == "show" {
+                if implemented(mut w, t, bound, generics) { return true }
+            }
+            var declared = false
+            var held = vec.new[kinds.ty_id]()
+            with info = lookup(w.types, name) {
+                if info.shape is st_id { return bound != "show" }
+                declared = kinds.holds(info.derived, bound)
+            } else { }
+            if not declared { return false }
+            for i, a in args { if not takes_size(w, name, i) { push(mut held, a) } }
+            meets_all(mut w, held, bound, generics)
+        },
+    }
+}
+
+pub fn implemented(w: mut world, t: kinds.ty_id, face: str, generics: slice[world.generic]) -> bool needs { alloc } {
+    for i in 0..len(w.impls) {
+        if w.impls[i].of_interface != face or not kinds.is_named(w.kinds, t, w.impls[i].of) { continue }
+        let target = w.impls[i].target
+        let of = world.copied(w.impls[i].generics)
+        if is_a(mut w, t, target, of, generics) { return true }
+    }
+    false
+}
+
+// Whether `t` is `target` with something allowed in place of each parameter in `of`.
+fn is_a(w: mut world, t: kinds.ty_id, target: kinds.ty_id, of: slice[world.generic], generics: slice[world.generic]) -> bool needs { alloc } {
+    var args = vec.new[kinds.ty_id]()
+    var params = vec.new[kinds.ty_id]()
+    if w.kinds.types[t] is y_named(_, found) { append(mut args, found) } else { return false }
+    if w.kinds.types[target] is y_named(_, found) { append(mut params, found) } else { return false }
+    var given = map.new[string, kinds.ty_id]()
+    // `pair[t, t]` takes one type twice.
+    for i, p in params {
+        if i >= len(args) { break }
+        if w.kinds.types[p] is y_param(n) {
+            for g in of { if g.name == n { insert(mut given, copy n, args[i]) } }
+        }
+    }
+    let filled = kinds.filled(mut w.kinds, target, given)
+    if not kinds.same(w.kinds, t, filled) { return false }
+    for i, p in params {
+        if i >= len(args) { break }
+        var row = -1
+        if w.kinds.types[p] is y_param(n) { for j, g in of { if g.name == n { row = j } } }
+        if row < 0 { continue }
+        if not kinds.holds(of[row].bounds, "any") and not copyable(mut w, args[i], generics) { return false }
+        for b in of[row].bounds { if not meets(mut w, args[i], b, generics) { return false } }
+    }
+    true
+}

@@ -17,7 +17,7 @@ pub(super) enum Part {
     Entries,
     Frames,
     Names,
-    /// Tables of places, which are elsewhere.
+    /// Tables of places and files that are held, which are elsewhere.
     Places,
     Methods,
     Data,
@@ -97,13 +97,14 @@ pub(super) struct Parts<'e> {
     items: Vec<&'e Item>,
     made: &'e [Made],
     places: &'e [(String, Vec<Span>)],
+    files: &'e [(String, Embedded)],
     /// The items, and behind them the functions, that each tag names.
     known: Table<&'e str, Vec<usize>>,
 }
 
 impl<'e> Parts<'e> {
-    pub fn new(items: &'e [Item], made: &'e [Made], places: &'e [(String, Vec<Span>)]) -> Parts<'e> {
-        let mut all = Parts { items: sorted(items), made, places, known: Table::default() };
+    pub fn new(items: &'e [Item], made: &'e [Made], places: &'e [(String, Vec<Span>)], files: &'e [(String, Embedded)]) -> Parts<'e> {
+        let mut all = Parts { items: sorted(items), made, places, files, known: Table::default() };
         let names = all.items.iter().map(|i| i.name.as_str()).chain(made.iter().map(|m| m.name.as_str()));
         for (i, name) in names.enumerate() {
             all.known.entry(tag(name)).or_default().push(i);
@@ -111,10 +112,11 @@ impl<'e> Parts<'e> {
         all
     }
 
-    /// The tables of places, as `Emit::at` counts them.
+    /// The tables of places, as `Emit::at` counts them, and the files.
     fn tables(&self, w: &World, shown: &str) -> String {
         let row = |s: &Span| format!("{:#x}", (s.line as u64) << 40 | (w.source.number(*s) as u64) << 20 | u64::from(s.col.min(0xF_FFFF)));
-        self.places.iter().map(|(name, all)| format!("{shown}const uint64_t {name}[] = {{{}}};\n", all.iter().map(row).collect::<Vec<_>>().join(", "))).collect()
+        let places = self.places.iter().map(|(name, all)| format!("{shown}const uint64_t {name}[] = {{{}}};\n", all.iter().map(row).collect::<Vec<_>>().join(", ")));
+        places.chain(self.files.iter().map(|(name, file)| format!("{shown}const uint8_t {name}[] =\n{};\n", in_lines(file.bytes())))).collect()
     }
 
     pub fn whole(&self, w: &World, runtime: &str, main: &str) -> String {
@@ -265,6 +267,27 @@ impl Kept {
             Kept::Named => format!("extern {SHARED}{bare}"),
         }
     }
+}
+
+/// A file as texts of C, a line for every 64 bytes. Clang reads this faster than a list of numbers, by far, and the C stays
+/// whole without a file beside it. A `.` is written as a number too, so that no file looks like assembly that reads another.
+fn in_lines(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for line in bytes.chunks(64) {
+        out.push('"');
+        for &b in line {
+            match b {
+                b'"' | b'\\' | b'?' => out.extend(['\\', b as char]),
+                b' '..=b'~' if b != b'.' => out.push(b as char),
+                _ => out.extend(['\\', char::from(b'0' + (b >> 6)), char::from(b'0' + (b >> 3 & 7)), char::from(b'0' + (b & 7))]),
+            }
+        }
+        out.push_str("\"\n");
+    }
+    if bytes.is_empty() {
+        out.push_str("\"\"");
+    }
+    out
 }
 
 /// The items in an order that C takes. Two of them stand in the same order in every program that has both.

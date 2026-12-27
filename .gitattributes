@@ -1,2 +1,4 @@
 # Tests compare texts byte for byte. Git finds binary files by itself and leaves them alone.
 * text=auto eol=lf
+# Held by constants, byte for byte.
+tests/run/embedded/pages/* -text

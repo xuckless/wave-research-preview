@@ -957,6 +957,7 @@ fn file_call(cx: &mut Interp, name: &str, args: &[Value], at: Span) -> Run<Resul
             Ok(Value::Unit)
         }
         "size" => cx.files.size(cx.text(&args[0])).map(|n| whole(n.into())),
+        "real_path" => cx.files.real_path(cx.text(&args[0])).map(Value::Str),
         "facts" | "facts_behind" => cx.files.facts(cx.text(&args[0]), name == "facts_behind").map(|own| {
             Value::Struct("fs.facts".into(), vec![kind(own.kind), whole(own.size.into()), moment(own.changed)])
         }),

@@ -45,7 +45,7 @@ pub fn path_text(t: tree, p: path) -> string needs { alloc } {
 }
 
 // How a value is passed or bound. `m_read` is the default and is never written.
-pub type mode = copy enum { m_read, m_mut, m_move } derives eq
+pub type mode = copy enum { m_read, m_mut, m_move } derives eq, hash
 
 pub type ty = struct { pub at: span, pub kind: type_kind }
 
@@ -93,7 +93,7 @@ pub type data_kind = copy enum {
     // Laid out as in C. Of a `linear` one only C knows what is in it.
     d_extern,
     d_linear_extern,
-}
+} derives eq
 
 pub type type_def = struct {
     pub name: name,
@@ -155,7 +155,8 @@ pub type ret = struct {
     pub ty: type_id,
     // `t?`: may return nothing.
     pub optional: bool,
-    pub from: vec[name],
+    // A parameter, or a path of fields into one.
+    pub from: vec[path],
 }
 
 pub type clause = struct { pub at: span, pub audited: bool, pub kind: clause_kind }

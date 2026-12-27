@@ -5,6 +5,7 @@
 
 use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
 use crate::check::{impl_types, peel};
+use crate::embed::Embedded;
 use crate::hir::*;
 use crate::interp::{Files, Interp, Value};
 use crate::package::CALLS;
@@ -332,6 +333,8 @@ pub struct Emit<'a> {
     writer: Writer,
     /// For each function the places that its traps name.
     places: Vec<(String, Vec<Span>)>,
+    /// The files that constants hold, each once. Like the places they stand in one piece for all.
+    files: Vec<(String, Embedded)>,
     /// Which function has which C name, for a fault to find.
     names: String,
     // The function being written.
@@ -464,7 +467,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
     let mut done = written(w, p, root, lowering, audit, if p.isolates { None } else { Some(HashSet::new()) })?;
     if p.isolates {
         let cx = &done.0;
-        let within = pieces::Parts::new(&cx.items, &cx.made, &cx.places).reached(&cx.works, &cx.pointed);
+        let within = pieces::Parts::new(&cx.items, &cx.made, &cx.places, &cx.files).reached(&cx.works, &cx.pointed);
         done = written(w, p, root, lowering, audit, Some(within))?;
     }
     let (cx, start) = done;
@@ -516,7 +519,7 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
     let runtime = [defines.as_str(), &calls_c, &runtime, &isolates, &hooks, if walks { MARKS } else { "" }, &sizes()].join("\n");
     // Only the first piece tells of a crash. All of them have marks.
     let main = fitted(CRASH, &parts) + "\n" + &main;
-    let all = pieces::Parts::new(&cx.items, &cx.made, &cx.places);
+    let all = pieces::Parts::new(&cx.items, &cx.made, &cx.places, &cx.files);
     let pieces = if matches!(root, Root::Main | Root::Tests) { all.pieces(w, cut, &runtime, &start, &main) } else { vec![] };
     Ok(Emitted { c: all.whole(w, &runtime, &main), pieces, copies: cx.copies, driver: cx.io, called_back: p.called_back })
 }
@@ -559,6 +562,7 @@ fn written<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering,
         whole: vec![],
         writer,
         places: vec![],
+        files: vec![],
         names: String::new(),
         within: "",
         map: HashMap::new(),
@@ -2097,7 +2101,7 @@ fn naturals(f: &Func, bare: bool) -> HashSet<usize> {
             ExKind::Lock(all) => lent.extend(all),
             ExKind::MutRef(e) | ExKind::SomeRef(e) | ExKind::With { value: e, .. } | ExKind::Match { value: e, .. } => lent.push(e),
             // These read their parts, or hold statements, which are looked at above.
-            ExKind::Bad | ExKind::End | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Join(_) | ExKind::Local(_)
+            ExKind::Bad | ExKind::End | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::File(_) | ExKind::Join(_) | ExKind::Local(_)
             | ExKind::Const(_) | ExKind::FnName(_) | ExKind::Field(..) | ExKind::Index(..) | ExKind::Range(..) | ExKind::Struct(_) | ExKind::Variant(..)
             | ExKind::NoRef | ExKind::Array(_) | ExKind::Neg(_) | ExKind::Not(_) | ExKind::BitNot(_) | ExKind::Binary(..) | ExKind::Convert(_)
             | ExKind::Truncate(_) | ExKind::Box(_) | ExKind::Dyn(_) | ExKind::Copy(_) | ExKind::Move(_) | ExKind::Old(_) | ExKind::Try(_)

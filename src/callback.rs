@@ -155,7 +155,7 @@ pub fn check(w: &World, file: &File) -> Vec<Diag> {
 }
 
 /// What another thread could not be given.
-const STAYS: &[(&str, &str)] = &[
+pub(crate) const STAYS: &[(&str, &str)] = &[
     ("signal", "a `signal` belongs to the tasks of one thread"),
     ("channel.receiver", "the receiver of a channel belongs to a task; keep it, and share the `channel.sender`"),
     ("dyn", "nothing says what is in a `dyn`"),

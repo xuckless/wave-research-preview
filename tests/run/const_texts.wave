@@ -1,0 +1,35 @@
+// Tables of texts in constants: every text is a literal, which lives as long as the program.
+import term
+
+type pair[t] = struct { a: t, b: i64 } derives show, eq
+
+const first: str = "if"
+const keywords: array[str, 3] = [first, "else", "for"]
+const nested: array[array[str, 2], 2] = [["a", "b"], ["c", "d"]]
+const maybe: option[str] = some("m")
+const nothing: option[str] = none
+const one: pair[str] = pair(a: "x", b: 1 + 1)
+const table: array[pair[str], 2] = [pair(a: "y", b: 2), one]
+const deep: option[array[str, 2]] = some(["p", "q"])
+
+/// What a table gives is a literal, so it may leave a function that lends from anything.
+fn of(i: i64, s: str) -> str from s { if i < len(keywords) { keywords[i] } else { s } }
+
+fn main() needs { alloc, io.term } {
+    for i, w in keywords { term.print("{i} {w}") }
+    let w = keywords[1]
+    let part = keywords[1..3]
+    term.print("{of(2, "")} {w} {len(keywords)} {len(part)} {part[0]} {nested[1][0]}")
+    match maybe { some(s) => term.print(s), none => term.print("none") }
+    if nothing is some(s) { term.print(s) }
+    term.print("{one.a} {one.b} {table[0].a} {table[1].a}")
+    if deep is some(d) { term.print(d[1]) }
+    term.print("{maybe} {one} {keywords}")
+    let tables = [keywords]
+    term.print("{tables[0][2]} {keywords == keywords} {w == "else"}")
+}
+
+test "a table is read like any list" {
+    assert of(0, "") == "if"
+    assert keywords[2] == "for" and len(keywords) == 3
+}

@@ -57,14 +57,14 @@ pub enum Class {
     View,
 }
 
-enum Builtin {
+pub(crate) enum Builtin {
     Is(Class),
     /// As strict as its arguments, but at least this.
     Holds(Class),
 }
 
 /// Name, number of type arguments, and how it may be kept.
-const BUILTIN: &[(&str, usize, Builtin)] = &[
+pub(crate) const BUILTIN: &[(&str, usize, Builtin)] = &[
     ("bool", 0, Builtin::Is(Class::Copy)),
     ("unit", 0, Builtin::Is(Class::Copy)),
     ("i8", 0, Builtin::Is(Class::Copy)),
@@ -129,21 +129,21 @@ const BUILTIN: &[(&str, usize, Builtin)] = &[
 
 /// What can change through a read reference, whether `copy` makes another one of it, and whether it needs the runtime of
 /// tasks.
-const SHARED: &[(&str, bool, bool)] = &[("channel.sender", true, true), ("channel.receiver", false, true), ("signal", false, true), ("atomic", false, false), ("hook", false, false), ("mutex", false, false)];
+pub(crate) const SHARED: &[(&str, bool, bool)] = &[("channel.sender", true, true), ("channel.receiver", false, true), ("signal", false, true), ("atomic", false, false), ("hook", false, false), ("mutex", false, false)];
 
 /// What a type parameter has to say so that its values may cross the border of an isolate.
 pub const CROSSES: &str = "isolate.value";
 /// What neither goes into an isolate nor comes out, besides what is shared.
-const STAYS_OUT: &[(&str, &str)] = &[
+pub(crate) const STAYS_OUT: &[(&str, &str)] = &[
     ("blob", "whose count would be wrong after a trap; lend or give a list"),
     ("dyn", "and nothing says what else is in that"),
     ("cptr", "and only C knows whose memory that is"),
 ];
 
 /// Library functions that lend to the block of a `with`, as an `access fn` does.
-const OPENED: &[(&str, &str)] = &[("channel", "reserve"), ("hook", "state"), ("slice", "lift")];
+pub(crate) const OPENED: &[(&str, &str)] = &[("channel", "reserve"), ("hook", "state"), ("slice", "lift")];
 
-const EFFECTS: &[&str] = &["alloc", "suspend", "par", "lock", "io.fs.read", "io.fs.write", "io.net.connect", "io.net.listen", "io.clock", "io.rand", "io.env", "io.term", "io.proc", "ffi"];
+pub(crate) const EFFECTS: &[&str] = &["alloc", "suspend", "par", "lock", "io.fs.read", "io.fs.write", "io.net.connect", "io.net.listen", "io.clock", "io.rand", "io.env", "io.term", "io.proc", "ffi"];
 
 /// Whether there is an effect with this name. `io` stands for whatever of it there is.
 pub fn has(effect: &str) -> bool {
@@ -161,13 +161,13 @@ pub fn vouched(need: &str) -> bool {
     [VOUCHED, THREADS].contains(&need)
 }
 
-const LATER_MODULES: &[&str] = &["board"];
+pub(crate) const LATER_MODULES: &[&str] = &["board"];
 pub const DERIVES: &[&str] = &["eq", "hash", "order", "show"];
 /// Bounds the compiler knows besides the derivable ones and `OPENED_BY`. `int` marks a whole-number parameter.
 /// An `atomic.value` can be in an `atomic`, and an `atomic.bits` has bits to set there.
-const BOUNDS: &[&str] = &["any", "int", "number", "atomic.value", "atomic.bits", "mutex.value", CROSSES];
+pub(crate) const BOUNDS: &[&str] = &["any", "int", "number", "atomic.value", "atomic.bits", "mutex.value", CROSSES];
 /// Bounds that only types of the library meet: which they are, and what to say of any other.
-const OPENED_BY: &[(&str, &[&str], &str)] = &[
+pub(crate) const OPENED_BY: &[(&str, &[&str], &str)] = &[
     ("fs.opened", &["fs.file", "fs.appended"], "only a `fs.file` and a `fs.appended` have it, and a `fs.temp_file` ends with `persist` or `discard`"),
     ("fs.writes", &["fs.temp_file", "fs.appended"], "only a `fs.temp_file` and a `fs.appended` have it"),
     ("net.socket", &["net.conn", "net.listener"], "only a whole `net.conn` or a `net.listener` has it"),
@@ -175,7 +175,7 @@ const OPENED_BY: &[(&str, &[&str], &str)] = &[
     ("net.writes", &["net.conn", "net.writing"], "only a `net.conn` and its `outgoing` have it"),
 ];
 /// What only one module makes and takes apart. Having one is the permission to use it, so nobody may forge one.
-const SEALED: &[&str] = &["fs.file", "fs.temp_file", "fs.appended", "net.conn", "net.reading", "net.writing", "net.listener", "rand.repeatable", "simd.u8x16", "proc.command", "proc.child"];
+pub(crate) const SEALED: &[&str] = &["fs.file", "fs.temp_file", "fs.appended", "net.conn", "net.reading", "net.writing", "net.listener", "rand.repeatable", "simd.u8x16", "proc.command", "proc.child"];
 
 /// Where a value passes between Wave and C.
 #[derive(Clone, Copy, PartialEq)]
@@ -220,7 +220,7 @@ pub struct TypeInfo {
     pub shape: ShapeTy,
     pub derives: Vec<String>,
     /// The fields that only its own module may use.
-    private: Vec<String>,
+    pub(crate) private: Vec<String>,
     /// Of a type that is copied, whether an array is in it apart from the type arguments, once every type is known. The
     /// interpreter asks for each argument that it passes.
     arrays: Option<bool>,
@@ -253,6 +253,15 @@ pub enum ShapeTy {
     Id,
 }
 
+/// What `from` names: a parameter, or a place inside one that a path of fields leads to.
+#[derive(Debug, Clone)]
+pub struct Reach {
+    pub param: String,
+    /// The number of each field on the way.
+    pub fields: Vec<usize>,
+    pub written: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Sig {
     pub kind: FnKind,
@@ -262,7 +271,7 @@ pub struct Sig {
     pub ret: Ty,
     /// Set when the result is a reference: whether it is `mut`, and whether it may be absent.
     pub lends: Option<(bool, bool)>,
-    pub from: Vec<String>,
+    pub from: Vec<Reach>,
     pub fails: Vec<Ty>,
     /// Failures and effects taken from a parameter or an interface method, by its written name.
     pub fails_like: Vec<String>,
@@ -309,7 +318,7 @@ pub enum Meaning {
 pub struct World {
     pub types: Table<String, TypeInfo>,
     /// The enums that have a variant of each name, in the order of their names.
-    variants: Table<String, Vec<String>>,
+    pub(crate) variants: Table<String, Vec<String>>,
     pub source: Arc<Source>,
     /// By full name, which is `geo.shapes.tree` for a type `tree` in `geo/shapes.wave`, and `tree` in the first file.
     /// Everything that the program defines.
@@ -324,11 +333,13 @@ pub struct World {
     /// Interface and type name of every `impl`.
     pub impls: Vec<(String, String)>,
     /// The parameters and the whole type of each of those, in the same order.
-    targets: Vec<(Vec<Generic>, Ty)>,
+    pub(crate) targets: Vec<(Vec<Generic>, Ty)>,
     /// The interfaces that a type's own module implements for it, by the type.
-    given: Table<String, Vec<String>>,
+    pub(crate) given: Table<String, Vec<String>>,
     /// What C is given in a `box` by some export of the first file, and lends back.
     pub objects: Vec<Ty>,
+    /// Set while the type of a constant is read, where a `str` may be in a table of texts.
+    in_constant: bool,
     /// Through whom each function gets to C that a package answers for, itself first, by module and name.
     pub reach: Table<(String, String), Vec<String>>,
 }
@@ -438,7 +449,7 @@ pub fn library() -> &'static File {
 
 /// The modules of the library that are written in Wave, each in a file of `std/`. A program that imports one has it
 /// among its files.
-const WRITTEN: &[(&str, &str)] = &[("binary", include_str!("std/binary.wave")), ("bits", include_str!("std/bits.wave")), ("bitset", include_str!("std/bitset.wave")), ("bytes", include_str!("std/bytes.wave")), ("checksums", include_str!("std/checksums.wave")), ("csv", include_str!("std/csv.wave")), ("dates", include_str!("std/dates.wave")), ("deflate", include_str!("std/deflate.wave")), ("deque", include_str!("std/deque.wave")), ("encodings", include_str!("std/encodings.wave")), ("files", include_str!("std/files.wave")), ("flags", include_str!("std/flags.wave")), ("folders", include_str!("std/folders.wave")), ("heap", include_str!("std/heap.wave")), ("http", include_str!("std/http.wave")), ("json", include_str!("std/json.wave")), ("lines", include_str!("std/lines.wave")), ("lists", include_str!("std/lists.wave")), ("log", include_str!("std/log.wave")), ("mime", include_str!("std/mime.wave")), ("numbers", include_str!("std/numbers.wave")), ("parallel", include_str!("std/parallel.wave")), ("paths", include_str!("std/paths.wave")), ("pattern", include_str!("std/pattern.wave")), ("sample", include_str!("std/sample.wave")), ("set", include_str!("std/set.wave")), ("sorted_map", include_str!("std/sorted_map.wave")), ("tar", include_str!("std/tar.wave")), ("template", include_str!("std/template.wave")), ("text", include_str!("std/text.wave")), ("url", include_str!("std/url.wave")), ("utf8", include_str!("std/utf8.wave")), ("websocket", include_str!("std/websocket.wave")), ("whole", include_str!("std/whole.wave")), ("zip", include_str!("std/zip.wave"))];
+pub(crate) const WRITTEN: &[(&str, &str)] = &[("binary", include_str!("std/binary.wave")), ("bits", include_str!("std/bits.wave")), ("bitset", include_str!("std/bitset.wave")), ("bytes", include_str!("std/bytes.wave")), ("checksums", include_str!("std/checksums.wave")), ("csv", include_str!("std/csv.wave")), ("dates", include_str!("std/dates.wave")), ("deflate", include_str!("std/deflate.wave")), ("deque", include_str!("std/deque.wave")), ("encodings", include_str!("std/encodings.wave")), ("files", include_str!("std/files.wave")), ("flags", include_str!("std/flags.wave")), ("folders", include_str!("std/folders.wave")), ("heap", include_str!("std/heap.wave")), ("http", include_str!("std/http.wave")), ("json", include_str!("std/json.wave")), ("lines", include_str!("std/lines.wave")), ("lists", include_str!("std/lists.wave")), ("log", include_str!("std/log.wave")), ("mime", include_str!("std/mime.wave")), ("numbers", include_str!("std/numbers.wave")), ("parallel", include_str!("std/parallel.wave")), ("paths", include_str!("std/paths.wave")), ("pattern", include_str!("std/pattern.wave")), ("sample", include_str!("std/sample.wave")), ("set", include_str!("std/set.wave")), ("sorted_map", include_str!("std/sorted_map.wave")), ("tar", include_str!("std/tar.wave")), ("template", include_str!("std/template.wave")), ("text", include_str!("std/text.wave")), ("url", include_str!("std/url.wave")), ("utf8", include_str!("std/utf8.wave")), ("websocket", include_str!("std/websocket.wave")), ("whole", include_str!("std/whole.wave")), ("zip", include_str!("std/zip.wave"))];
 
 /// Two types of `ordered` whose order is not that of their part. It is told here, since Wave cannot say one.
 pub const DOWN: &str = "ordered.down";
@@ -471,6 +482,47 @@ pub fn leads(module: &str, own: &str) -> bool {
     own.strip_suffix("_err").unwrap_or(own) == module || own == module
 }
 
+fn row(name: &str, fields: &[String]) -> String {
+    format!("    {name}({}),\n", fields.join(", "))
+}
+
+fn table(out: &mut String, name: &str, of: &str, rows: Vec<String>) {
+    *out += &format!("\npub const {name}: array[{of}, {}] = [\n{}]\n", rows.len(), rows.concat());
+}
+
+/// The tables above and those of its neighbours that say what the language knows, as a file of `self/`.
+pub(crate) fn tables() -> String {
+    let q = |s: &str| format!("{s:?}");
+    let word = |name: &str, s: &str| format!("{name}: {}", q(s));
+    let flag = |name: &str, b: bool| format!("{name}: {b}");
+    let class = |c: Class| format!("class: k_{}", format!("{c:?}").to_lowercase());
+    let words = |all: &[&str]| all.iter().map(|w| format!("    {},\n", q(w))).collect::<Vec<_>>();
+    let pairs = |all: &[(&str, &str)]| all.iter().map(|(a, b)| row("pair", &[word("first", a), word("second", b)])).collect::<Vec<_>>();
+    let mut out = String::from("// Written by `wave dump --tables` from the tables of the Rust compiler, which are the one source of them.\n// A test fails when this file and they differ. Change them there.\n\n// How a value may be kept. Later is stricter.\npub type class = copy enum { k_copy, k_owned, k_linear, k_view } derives eq, order\n\n// A type of the language: as strict as its class says, or, where it `holds`, as its arguments, but at least that.\npub type builtin = struct { pub name: string, pub arity: i64, pub holds: bool, pub class: class }\n\npub type shared = struct { pub name: string, pub copies: bool, pub tasks: bool }\n\npub type pair = struct { pub first: string, pub second: string }\n");
+    table(&mut out, "builtins", "builtin", BUILTIN.iter().map(|(n, a, b)| {
+        let (holds, c) = match b {
+            Builtin::Is(c) => (false, *c),
+            Builtin::Holds(c) => (true, *c),
+        };
+        row("builtin", &[word("name", n), format!("arity: {a}"), flag("holds", holds), class(c)])
+    }).collect());
+    table(&mut out, "shared_types", "shared", SHARED.iter().map(|(n, c, t)| row("shared", &[word("name", n), flag("copies", *c), flag("tasks", *t)])).collect());
+    table(&mut out, "stays_out", "string", words(&STAYS_OUT.iter().map(|s| s.0).collect::<Vec<_>>()));
+    table(&mut out, "stays_put", "string", words(&crate::callback::STAYS.iter().map(|s| s.0).collect::<Vec<_>>()));
+    table(&mut out, "opened", "pair", pairs(OPENED));
+    table(&mut out, "effects", "string", words(EFFECTS));
+    table(&mut out, "later_modules", "string", words(LATER_MODULES));
+    table(&mut out, "later_words", "pair", pairs(crate::scope::LATER));
+    table(&mut out, "derived", "string", words(DERIVES));
+    table(&mut out, "bounds", "string", words(BOUNDS));
+    table(&mut out, "closed_bounds", "pair", pairs(&OPENED_BY.iter().flat_map(|(b, types, _)| types.iter().map(move |t| (*b, *t))).collect::<Vec<_>>()));
+    table(&mut out, "sealed", "string", words(SEALED));
+    table(&mut out, "made_by", "string", words(&MADE_BY.iter().map(|m| m.0).collect::<Vec<_>>()));
+    table(&mut out, "whole_numbers", "string", words(&INTS.iter().map(|i| i.0).collect::<Vec<_>>()));
+    table(&mut out, "written_modules", "string", words(&WRITTEN.iter().map(|w| w.0).collect::<Vec<_>>()));
+    out
+}
+
 /// Reads the library, then the files. Every problem found is returned; the world is usable for what was fine.
 pub fn collect(source: Arc<Source>) -> (World, Vec<Diag>) {
     let std = library();
@@ -486,7 +538,7 @@ pub fn collect(source: Arc<Source>) -> (World, Vec<Diag>) {
             w.modules.push(module.text.clone());
             for head in heads {
                 let opened = OPENED.contains(&(module.text.as_str(), head.name.text.as_str()));
-                let sig = w.sig(if opened { FnKind::Access } else { FnKind::Plain }, head, &mut diags);
+                let sig = w.sig(if opened { FnKind::Access } else { FnKind::Plain }, false, head, &mut diags);
                 w.fns.insert((module.text.clone(), head.name.text.clone()), Arc::new(sig));
             }
         }
@@ -546,7 +598,9 @@ pub fn collect(source: Arc<Source>) -> (World, Vec<Diag>) {
         match &item.kind {
             ItemKind::Type(_) => {}
             ItemKind::Const(name, ty, _) => {
+                w.in_constant = true;
                 let ty = w.ty(ty, &[], &mut diags);
+                w.in_constant = false;
                 w.consts.insert(w.mine(name), ty);
             }
             ItemKind::Interface(name, _) => {
@@ -559,14 +613,14 @@ pub fn collect(source: Arc<Source>) -> (World, Vec<Diag>) {
                 if language.text != "c" {
                     diags.push(Diag::new("E0803", language.at, format!("there is no `extern \"{}\"`, only `extern \"c\"`", language.text)));
                 }
-                let mut sig = w.sig(FnKind::C, &f.head, &mut diags);
+                let mut sig = w.sig(FnKind::C, item.public, &f.head, &mut diags);
                 w.foreign(&sig, f, &mut diags);
                 // C has no way to copy, drop or store one.
                 sig.generics.iter_mut().for_each(|g| g.bounds.push(crate::ast::Path { at: g.name.at, parts: vec!["any".into()] }));
                 w.fns.insert(w.function_key(&f.head.name), Arc::new(sig));
             }
             ItemKind::Fn(FnDef { kind, head, .. }) => {
-                let sig = w.sig(*kind, head, &mut diags);
+                let sig = w.sig(*kind, item.public, head, &mut diags);
                 if kind.opens() {
                     w.yields(&sig, head, &mut diags);
                 }
@@ -758,7 +812,8 @@ impl World {
         // `self` is the implementing type, so it acts as one more type parameter.
         let this = Generic { name: Name { at: name.at, text: "self".into() }, bounds: Vec::new() };
         let with_self = |h: &Head| Head { generics: h.generics.iter().cloned().chain([this.clone()]).collect(), ..h.clone() };
-        let sigs = heads.iter().map(|h| Arc::new(self.sig(FnKind::Plain, &with_self(h), diags))).collect();
+        let shown = self.items.get(&self.mine(name)).is_some_and(|known| known.public);
+        let sigs = heads.iter().map(|h| Arc::new(self.sig(FnKind::Plain, shown, &with_self(h), diags))).collect();
         self.interfaces.insert(self.mine(name), sigs);
     }
 
@@ -1111,7 +1166,7 @@ impl World {
             (Kind::Extern { linear: false }, ShapeTy::Struct(fields)) if fields.is_empty() => Class::Copy,
             (Kind::Plain | Kind::Extern { linear: false }, _) => Class::Owned,
         };
-        declared.max(of_args.min(Class::Linear))
+        declared.max(of_args)
     }
 
     /// Whether `ty` is an `extern struct {}`: C knows what is in it, and nobody here does.
@@ -1300,7 +1355,8 @@ impl World {
                         return Ty::Never;
                     }
                 }
-                for a in args.iter().filter(|a| self.class(a) == Class::View && !["items", "slice.two", "map.view"].contains(&name.as_str())) {
+                let table = self.in_constant && self.may_keep_texts(&name);
+                for a in args.iter().filter(|a| self.class(a) == Class::View && !["items", "slice.two", "map.view"].contains(&name.as_str()) && !(table && self.is_text(a))) {
                     let mut d = Diag::new("E0201", t.at, format!("`{a}` is a reference and cannot be a type argument"));
                     if name == "option" {
                         let whole = if let Ty::Named(n, of) = a && n == "slice" { Ty::Named("vec".into(), of.clone()) } else { Ty::Named("string".into(), Vec::new()) };
@@ -1358,7 +1414,8 @@ impl World {
         None
     }
 
-    fn sig(&self, kind: FnKind, h: &Head, diags: &mut Vec<Diag>) -> Sig {
+    /// `shown` says whether other modules see this signature, so that what `from` names is a promise to them.
+    fn sig(&self, kind: FnKind, shown: bool, h: &Head, diags: &mut Vec<Diag>) -> Sig {
         for b in h.generics.iter().flat_map(|g| &g.bounds) {
             let name = b.text();
             if !DERIVES.contains(&name.as_str()) && !BOUNDS.contains(&name.as_str()) && closed_bound(&name).is_none() {
@@ -1420,7 +1477,7 @@ impl World {
         if matches!(&ret, Ty::Fn(f) if !f.pointer) {
             diags.push(Diag::new("E0201", h.name.at, "a closure is only passed down, so no function returns one".into()));
         }
-        let from: Vec<Name> = h.ret.as_ref().map_or_else(Vec::new, |r| r.from.clone());
+        let from: &[Path] = h.ret.as_ref().map_or(&[], |r| &r.from);
         if kind != FnKind::C && from.is_empty() && (lends.is_some() || self.class(&ret) == Class::View) {
             let mut d = Diag::new("E0301", h.name.at, format!("`{}` returns a reference, so it must say `from` which parameter", h.name.text));
             // What is moved in dies with the call, and a small value has no part to point at.
@@ -1436,15 +1493,18 @@ impl World {
             }
             diags.push(d);
         }
-        for name in &from {
-            match h.params.iter().find(|p| p.name.text == name.text) {
-                None => diags.push(Diag::new("E0101", name.at, format!("there is no parameter `{}`", name.text))),
-                Some(p) if p.mode == Mode::Move => {
-                    diags.push(Diag::new("E0302", name.at, format!("`{}` is moved in and dies with the call, so nothing can be returned from it", name.text)))
-                }
-                Some(_) => {}
+        let from: Vec<Reach> = from.iter().filter_map(|path| {
+            let name = &path.parts[0];
+            let Some(i) = params.iter().position(|p| p.0 == *name) else {
+                diags.push(Diag::new("E0101", path.at, format!("there is no parameter `{name}`")));
+                return None;
+            };
+            if params[i].1 == Mode::Move {
+                diags.push(Diag::new("E0302", path.at, format!("`{name}` is moved in and dies with the call, so nothing can be returned from it")));
             }
-        }
+            let fields = self.reach(&params[i].2, path, shown, diags)?;
+            Some(Reach { param: name.clone(), fields, written: path.text() })
+        }).collect();
         let (like, named): (Vec<&Path>, Vec<&Path>) = h.fails.iter().partition(|p| given(p));
         let fails: Vec<Ty> = named.iter().map(|p| self.ty(&path_type(p), &generics, diags)).collect();
         for (ty, p) in fails.iter().zip(&named).filter(|(ty, _)| self.class_in(ty, &generics) >= Class::Linear) {
@@ -1458,7 +1518,7 @@ impl World {
             params,
             ret,
             lends,
-            from: from.into_iter().map(|n| n.text).collect(),
+            from,
             fails,
             fails_like: like.iter().map(|p| p.text()).collect(),
             needs,
@@ -1467,6 +1527,38 @@ impl World {
 }
 
 impl World {
+    /// The numbers of the fields that `path` leads through, from the parameter of type `ty` that it begins with.
+    fn reach(&self, ty: &Ty, path: &Path, shown: bool, diags: &mut Vec<Diag>) -> Option<Vec<usize>> {
+        let mut ty = ty.clone();
+        let mut fields = Vec::new();
+        for (step, field) in path.parts.iter().enumerate().skip(1) {
+            // One that was refused for its type has said so.
+            if ty == Ty::Never {
+                return None;
+            }
+            let of = crate::check::peel(&ty).clone();
+            let Some(has) = self.fields(&of) else {
+                diags.push(Diag::new("E0117", path.at, format!("`from` goes through the fields of structs, and `{}` is a `{of}`", path.parts[..step].join("."))));
+                return None;
+            };
+            let Some(i) = has.iter().position(|f| f.0 == *field) else {
+                diags.push(Diag::new("E0117", path.at, format!("`{of}` has no field `{field}`")));
+                return None;
+            };
+            let Ty::Named(name, _) = &of else { return None };
+            if let Some(d) = self.private_field(name, field, path.at) {
+                diags.push(d);
+            } else if shown && !self.open_field(name, field) {
+                let mut d = Diag::new("E0305", path.at, format!("`from {}` shows callers the field `{field}` of `{name}`, which is private", path.text()));
+                d.hint(format!("name `{}` as a whole, or write `pub` in front of the field", path.parts[..step].join(".")));
+                diags.push(d);
+            }
+            fields.push(i);
+            ty = has[i].1.clone();
+        }
+        Some(fields)
+    }
+
     /// What an `access fn` and an `iter fn` may take and give.
     fn yields(&self, sig: &Sig, h: &Head, diags: &mut Vec<Diag>) {
         if sig.kind == FnKind::Access {
@@ -1489,7 +1581,13 @@ impl World {
 
     fn implement(&mut self, generics: &[Generic], interface: &Path, target: &Type, fns: &[FnDef], diags: &mut Vec<Diag>) {
         let ty = self.ty(target, &self.bounded(generics), diags);
-        let Ty::Named(type_name, _) = &ty else { return };
+        let Ty::Named(type_name, _) = &ty else {
+            // Nothing would ask for its methods or check their bodies. A type that is not known is reported already.
+            if ty != Ty::Never {
+                diags.push(Diag::new("E0108", target.at, format!("an `impl` is for a type with a name, and `{ty}` is none")));
+            }
+            return;
+        };
         let name = match self.interface_at(&interface.text(), interface.at) {
             Ok(name) => name,
             Err(d) => return diags.push(d),
@@ -1521,16 +1619,19 @@ impl World {
                 continue;
             };
             let head = Head { generics: generics.iter().chain(&def.head.generics).cloned().collect(), ..def.head.clone() };
-            let sig = self.sig(FnKind::Plain, &head, diags);
-            // Which parameter each lent result comes from, whatever it is called here.
-            let from = |s: &Sig| s.from.iter().map(|n| s.params.iter().position(|p| p.0 == *n)).collect::<Vec<_>>();
+            let shown = self.items.get(&name).is_none_or(|known| known.public);
+            let sig = self.sig(FnKind::Plain, shown, &head, diags);
+            // Each place that it may lend from is one that the interface names, or lies in one, whatever the parameter is
+            // called here.
+            let of = |s: &Sig, r: &Reach| s.params.iter().position(|p| p.0 == r.param);
+            let within = sig.from.iter().all(|r| want.from.iter().any(|w| of(want, w) == of(&sig, r) && r.fields.starts_with(&w.fields)));
             let asks = |g: &Generic| g.bounds.iter().map(Path::text).collect::<Vec<_>>();
             let own = |s: &Sig| s.generics.iter().filter(|g| g.name.text != "self" && !generics.iter().any(|h| h.name.text == g.name.text)).map(asks).collect::<Vec<_>>();
             let same = sig.params.len() == want.params.len()
                 && sig.params.iter().zip(&want.params).all(|(a, b)| a.1 == b.1 && a.2 == b.2.with(&this))
                 && sig.ret == want.ret.with(&this)
                 && sig.lends == want.lends
-                && from(&sig) == from(want)
+                && within
                 && own(&sig) == own(want)
                 && sig.fails.iter().all(|f| want.fails.contains(f));
             if !same {
@@ -1604,6 +1705,21 @@ impl World {
     pub fn caseless<'t>(&self, ty: &'t Ty) -> Option<&'t Ty> {
         let Ty::Named(_, all) = ty else { return None };
         all.iter().filter(|_| ty.is("one_of")).find_map(|t| if t.is("one_of") { self.caseless(t) } else { self.variants(t).is_empty().then_some(t) })
+    }
+
+    fn may_keep_texts(&self, name: &str) -> bool {
+        ["array", "option"].contains(&name) || matches!(self.types.get(name), Some(TypeInfo { shape: ShapeTy::Struct(_), .. }))
+    }
+
+    /// Whether it is a `str`, or a table of texts: an `array`, `option` or struct with a `str` in it and no other
+    /// reference. Only a constant is such a table, so nothing may change one.
+    pub fn is_text(&self, ty: &Ty) -> bool {
+        ty.is("str") || self.keeps_texts(ty)
+    }
+
+    pub fn keeps_texts(&self, ty: &Ty) -> bool {
+        let Ty::Named(name, args) = ty else { return false };
+        self.may_keep_texts(name) && self.class(ty) == Class::View && args.iter().all(|a| self.class(a) != Class::View || self.is_text(a))
     }
 
     pub fn fields(&self, ty: &Ty) -> Option<Vec<(String, Ty)>> {
@@ -1763,7 +1879,7 @@ pub fn varies(ty: &Ty) -> bool {
 }
 
 /// What the language writes like a call, and nothing with a name in front of it.
-const MADE_BY: &[(&str, &str)] = &[("some", "an `option`"), ("none", "an `option`"), ("ok", "a `result`"), ("err", "a `result`")];
+pub(crate) const MADE_BY: &[(&str, &str)] = &[("some", "an `option`"), ("none", "an `option`"), ("ok", "a `result`"), ("err", "a `result`")];
 
 /// Whether `name` is a type of the language or the library.
 pub fn is_builtin(name: &str) -> bool {

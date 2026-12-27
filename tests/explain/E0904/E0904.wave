@@ -1,0 +1,5 @@
+import embed
+
+const page: str = embed.text("page.txt")
+
+fn size() -> i64 { len(page) }

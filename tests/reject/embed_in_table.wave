@@ -1,0 +1,4 @@
+// E0904 a file has a constant of its own, and a table names those
+import embed
+
+const pages: array[str, 1] = [embed.text("embed_in_table.wave")]

@@ -1,0 +1,259 @@
+// The files of a program: the one that was given, and every file that its imports reach, each once, in the order in which
+// the Rust compiler reads them. `std.wave` and the modules that are written in Wave are read from a folder of sources.
+import diag
+import files
+import fs
+import names
+import paths
+import parse
+import program
+import span
+import tables
+import token
+import tree
+import world
+
+pub type loaded = struct {
+    pub program: program,
+    // What does not parse, what is left for a later version, and what is wrong with the imports.
+    pub slips: vec[world.finding],
+    pub later: vec[world.finding],
+    pub refused: vec[world.finding],
+    // Set where the program uses what is not read here: a dependency of its package.
+    pub beyond: bool,
+    // The place of each file and its module.
+    found: map[string, string],
+    // The folder of the package, its name for the first file, and what it depends on.
+    folder: string,
+    root: string,
+    deps: vec[string],
+    // Where `std.wave` and `std/` are.
+    sources: string,
+}
+
+pub type load_err = enum { unreadable } derives eq, show
+
+fn read_file(path: str) -> option[string] needs { suspend, io.fs.read, alloc } {
+    let text = await files.read_text(path) catch _ { return none }
+    some(move text)
+}
+
+fn is_file(path: str) -> bool needs { suspend, io.fs.read } {
+    let facts = await fs.facts_behind(path) catch _ { return false }
+    facts.kind == fs.entry_kind.regular
+}
+
+// The folder that a path is in: "" for a name alone.
+fn folder_of(path: str) -> str from path {
+    var to = 0
+    for i, c in bytes(path) { if c == '/' { to = i } }
+    path[..to]
+}
+
+fn inside(folder: str, name: str) -> string needs { alloc } { if len(folder) == 0 { "{name}" } else { "{folder}/{name}" } }
+
+fn file_of(module: str) -> string needs { alloc } { "{replace_all(module, ".", "/")}.wave" }
+
+// Whether this text is a `wave.toml` of a package: then its name and what it depends on, the name first.
+fn package_names(text: str) -> option[vec[string]] needs { alloc } {
+    var here = ""
+    var package = false
+    var deps: vec[string] = [""]
+    for line in lines(text) {
+        let trimmed = trim(line)
+        if starts_with(trimmed, "[") {
+            here = "{trimmed}"
+            if here == "[package]" { package = true }
+            continue
+        }
+        if here == "[package]" and starts_with(trimmed, "name") {
+            if find(trimmed, "\"") is some(at) { _ = replace(mut deps[0], replace_all(trimmed[at..], "\"", "")) }
+        }
+        if here == "[deps]" and len(trimmed) > 0 and not starts_with(trimmed, "#") {
+            if find(trimmed, "=") is some(at) { push(mut deps, "{trim(trimmed[..at])}") }
+        }
+    }
+    if package { some(move deps) } else { none }
+}
+
+pub fn load(path: str, library: move tree, sources: str) -> loaded fails load_err needs { suspend, io.fs.read, alloc }
+    audit ensures one_each(result)
+{
+    let given = await read_file(path)
+    var text = ""
+    if move given is some(t) { _ = replace(mut text, move t) } else { fail unreadable }
+    var l = loaded(
+        program: program(library: move library, parts: []), slips: [], later: [], refused: [], beyond: false,
+        found: map.new(), folder: "{folder_of(path)}", root: "", deps: [], sources: "{sources}",
+    )
+    await find_package(mut l, path)
+    insert(mut l.found, paths.clean(path), "")
+    await box add_part(mut l, "", "{path}", move text, false)
+    l
+}
+
+// What every later pass takes for granted: a module is one part, and an import leads to one of them or to none.
+pub fn one_each(l: loaded) -> bool needs { alloc } {
+    var modules = map.new[string, bool]()
+    for part in l.program.parts {
+        if contains(modules, part.module) { return false }
+        insert(mut modules, copy part.module, true)
+    }
+    true
+}
+
+// The nearest folder above with a `wave.toml` that has a `[package]`, and what the first file is called from there.
+fn find_package(l: mut loaded, path: str) needs { suspend, io.fs.read, alloc } {
+    var at = "{folder_of(path)}"
+    while true {
+        let manifest = await read_file(inside(at, "wave.toml"))
+        if manifest is some(text) {
+            let names = package_names(text)
+            if names is some(found) {
+                // A program in `examples/` uses the package as others do, so its own name is one more dependency.
+                let examples = inside(at, "examples")
+                let outside = starts_with("{folder_of(path)}/", "{examples}/")
+                if not outside { _ = replace(mut l.folder, copy at) }
+                let first = if outside { 0 } else { 1 }
+                for i in first..len(found) { push(mut l.deps, copy found[i]) }
+                break
+            }
+        }
+        if len(at) == 0 { break }
+        at = "{folder_of(at)}"
+    }
+    let below = if len(l.folder) == 0 { path } else { path[min(len(l.folder) + 1, len(path))..] }
+    let stem = if ends_with(below, ".wave") { below[..len(below) - 5] } else { below }
+    _ = replace(mut l.root, replace_all(stem, "/", "."))
+}
+
+fn is_library_module(l: loaded, name: str) -> bool needs { alloc } {
+    for x in tables.written_modules { if x == name { return true } }
+    for x in tables.later_modules { if x == name { return true } }
+    for item in l.program.library.items {
+        if item.kind is i_interface(module, _) {
+            let called = names.shown(l.program.library.names, module.sym)
+            var derived = false
+            for x in tables.derived { if x == called { derived = true } }
+            if not derived and called == name { return true }
+        }
+    }
+    false
+}
+
+fn add_slip(l: mut loaded, part: i64, d: diag) needs { alloc } {
+    push(mut l.slips, world.finding(part: part, code: copy d.code, at: d.at))
+}
+
+type wanted = struct { at: span, module: string }
+
+// Reads one file and, behind it, all that it imports and that was not read.
+fn add_part(l: mut loaded, module: move string, path: move string, text: move string, library: bool) needs { suspend, io.fs.read, alloc } {
+    let number = len(l.program.parts)
+    var made = tree.new("")
+    var toks: vec[token] = []
+    match parse.parse(move text) {
+        parsed(read, seen) => {
+            made = move read
+            toks = move seen
+        },
+        refused(found) => { for d in found { add_slip(mut l, number, d) } },
+    }
+    for t in toks {
+        if t.kind == t_sym {
+            var later = false
+            for row in tables.later_words { if made.src[t.at.start..t.at.end] == row.first { later = true } }
+            if later {
+                push(mut l.later, world.finding(part: number, code: "E0001", at: t.at))
+                break
+            }
+        }
+    }
+    var imports = vec.new[wanted]()
+    for p in made.imports { push(mut imports, wanted(at: p.at, module: tree.path_text(made, p))) }
+    push(mut l.program.parts, program.part(module: move module, path: move path, tree: move made, toks: move toks, names: map.new(), library: library))
+    var seen = vec.new[string]()
+    for w in imports {
+        var twice = false
+        for x in seen { if program.short(x) == program.short(w.module) { twice = true } }
+        if twice {
+            push(mut l.refused, world.finding(part: number, code: "E0902", at: w.at))
+            continue
+        }
+        push(mut seen, copy w.module)
+        let found = await import_one(mut l, w.at, w.module, number, library)
+        if found is some(full) { insert(mut l.program.parts[number].names, "{program.short(w.module)}", copy full) }
+    }
+}
+
+fn refuse(l: mut loaded, part: i64, code: str, at: span) needs { alloc } {
+    push(mut l.refused, world.finding(part: part, code: "{code}", at: at))
+}
+
+fn has_part(l: loaded, module: str) -> bool {
+    for p in l.program.parts { if p.module == module { return true } }
+    false
+}
+
+fn is_written(name: str) -> bool {
+    for x in tables.written_modules { if x == name { return true } }
+    false
+}
+
+// The full name of `module` if it is a file of the program, which is read then. One of the library that is no file is
+// looked at when names are.
+fn import_one(l: mut loaded, at: span, module: str, part: i64, from_library: bool) -> option[string] needs { suspend, io.fs.read, alloc } {
+    let first_word = if find(module, ".") is some(dot) { module[..dot] } else { module }
+    if not from_library and is_dependency(l, first_word) {
+        _ = replace(mut l.beyond, true)
+        return none
+    }
+    let folder = if from_library { "std" } else { copy l.folder }
+    let file = inside(folder, file_of(module))
+    let there = await is_file(file)
+    if is_library_module(l, program.short(module)) {
+        var ours: option[string] = none
+        if is_written(module) { ours = await read_file(inside(l.sources, "std/{file_of(module)}")) }
+        var other = false
+        if there {
+            let theirs = await read_file(file)
+            other = theirs != ours
+        }
+        let dotted = contains(module, ".")
+        let missing = if ours is none { there } else { false }
+        if dotted or not from_library and (other or missing) {
+            refuse(mut l, part, "E0902", at)
+            return none
+        }
+        if move ours is some(text) {
+            if not has_part(l, module) { await box add_part(mut l, "{module}", "std/{module}.wave", move text, true) }
+            return some("{module}")
+        }
+        return none
+    }
+    if not there {
+        refuse(mut l, part, "E0101", at)
+        return none
+    }
+    let real = paths.clean(file)
+    var first: option[string] = none
+    with found = lookup(l.found, real) { first = some(copy found) } else { }
+    if move first is some(other) {
+        if other == module or len(other) == 0 and module == l.root { return some(move other) }
+        refuse(mut l, part, "E0903", at)
+        return none
+    }
+    let read = await read_file(file)
+    if move read is some(text) {
+        insert(mut l.found, move real, "{module}")
+        await box add_part(mut l, "{module}", copy file, move text, from_library)
+        return some("{module}")
+    }
+    refuse(mut l, part, "E0903", at)
+    none
+}
+
+fn is_dependency(l: loaded, name: str) -> bool {
+    for d in l.deps { if d == name { return true } }
+    false
+}

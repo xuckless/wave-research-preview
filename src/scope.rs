@@ -6,7 +6,7 @@ use crate::lex::{Tok, Token};
 use crate::source::{Part, Source, short};
 
 /// A keyword that no feature of today has, and what to say.
-const LATER: &[(&str, &str)] = &[("interrupt", "interrupts")];
+pub(crate) const LATER: &[(&str, &str)] = &[("interrupt", "interrupts")];
 
 pub fn later(toks: &[Token]) -> Vec<Diag> {
     let hit = |(word, what): &(&'static str, &str)| {

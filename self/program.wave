@@ -1,0 +1,66 @@
+// The files of a program, as they were loaded. The first is the one that was given.
+import names
+import span
+import token
+import tree
+
+pub type part = struct {
+    // `geo.shapes`, or "" for the first file.
+    pub module: string,
+    // As it is printed.
+    pub path: string,
+    pub tree: tree,
+    pub toks: vec[token],
+    // The program's modules that it imports, by what they are called there.
+    pub names: map[string, string],
+    // It is one of the library's, written in Wave.
+    pub library: bool,
+}
+
+pub type program = struct {
+    // `std.wave`, which every program has.
+    pub library: tree,
+    pub parts: vec[part],
+}
+
+// Where in the program. The part -1 is `std.wave`.
+pub type place = copy struct { pub part: i64, pub at: span }
+
+pub fn tree_of(p: program, part: i64) -> tree from p { if part < 0 { p.library } else { p.parts[part].tree } }
+
+pub fn module_of(p: program, part: i64) -> str from p { if part < 0 { "" } else { p.parts[part].module } }
+
+pub fn text(p: program, part: i64, name: tree.name) -> str from p { names.shown(tree_of(p, part).names, name.sym) }
+
+pub fn dotted(p: program, part: i64, path: tree.path) -> string needs { alloc } { tree.path_text(tree_of(p, part), path) }
+
+// The last part of a module's name, which is what an importing file calls it.
+pub fn short(module: str) -> str from module {
+    var from = 0
+    for i, c in bytes(module) { if c == '.' { from = i + 1 } }
+    module[from..]
+}
+
+// The name of what `module` calls `own`.
+pub fn joined(module: str, own: str) -> string needs { alloc } {
+    if len(module) == 0 { "{own}" } else { "{module}.{own}" }
+}
+
+// The module of a full name, which is "" for the first file.
+pub fn front(name: str) -> str from name {
+    var to = 0
+    for i, c in bytes(name) { if c == '.' { to = i } }
+    name[..to]
+}
+
+// And its own name.
+pub fn own(name: str) -> str from name {
+    var from = 0
+    for i, c in bytes(name) { if c == '.' { from = i + 1 } }
+    name[from..]
+}
+
+// Whether a module `module` gives this type or interface to others with nothing in front.
+pub fn leads(module: str, name: str) -> bool {
+    name == module or ends_with(name, "_err") and name[..len(name) - 4] == module
+}

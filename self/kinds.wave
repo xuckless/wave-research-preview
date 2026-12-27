@@ -1,0 +1,198 @@
+// What a type is, as the passes behind the parser know it. Each is in the store once, so that two are the same when
+// their ids are. Names are full names: `geo.shapes.tree`, and `tree` in the first file.
+import tree
+import wide
+
+pub type ty_id = id
+
+pub type moded = copy struct { pub mode: tree.mode, pub ty: ty_id } derives eq, hash
+
+pub type fn_ty = struct {
+    pub pointer: bool,
+    pub mode: tree.mode,
+    pub params: vec[moded],
+    pub ret: ty_id,
+    pub failing: vec[ty_id],
+    // Whether no `needs` says what it may do, and then `needed` is empty.
+    pub open: bool,
+    pub needed: vec[string],
+} derives eq, hash
+
+pub type ty = enum {
+    y_named(string, vec[ty_id]),
+    y_param(string),
+    y_fn(fn_ty),
+    y_int(wide),
+    // The type of what never finishes, and of one that is not known because of a mistake.
+    y_never,
+} derives eq, hash
+
+pub type kinds = struct { pub types: store[ty_id, ty], known: map[ty, ty_id] }
+
+pub fn new() -> kinds needs { alloc } { kinds(types: store.new(), known: map.new()) }
+
+// Two types with the same parts have one id, whenever they are asked for.
+pub fn intern(k: mut kinds, made: ty) -> ty_id needs { alloc }
+    audit ensures k.types[result] == made
+{
+    with found = lookup(k.known, made) { return copy found } else { }
+    let added = add(mut k.types, copy made)
+    insert(mut k.known, copy made, added)
+    added
+}
+
+pub fn named(k: mut kinds, name: str, args: move vec[ty_id]) -> ty_id needs { alloc } {
+    intern(mut k, y_named("{name}", move args))
+}
+
+pub fn plain(k: mut kinds, name: str) -> ty_id needs { alloc } { named(mut k, name, []) }
+
+pub fn param(k: mut kinds, name: str) -> ty_id needs { alloc } { intern(mut k, y_param("{name}")) }
+
+pub fn never(k: mut kinds) -> ty_id needs { alloc } { intern(mut k, y_never) }
+
+// Whether this is the named type `name`, whatever its arguments.
+pub fn is_named(k: kinds, t: ty_id, name: str) -> bool {
+    if k.types[t] is y_named(n, _) { n == name } else { false }
+}
+
+// Whether two types are the same. In what order effects are written says nothing, so ids are not enough for a function
+// type that stands anywhere in them.
+pub fn same(k: kinds, a: ty_id, b: ty_id) -> bool {
+    if a == b { return true }
+    match k.types[a] {
+        y_named(n, args) => match k.types[b] {
+            y_named(m, others) => n == m and same_all(k, args, others),
+            _ => false,
+        },
+        y_fn(f) => match k.types[b] {
+            y_fn(g) => same_fn(k, f, g),
+            _ => false,
+        },
+        y_param(_) | y_int(_) | y_never => false,
+    }
+}
+
+fn same_all(k: kinds, a: slice[ty_id], b: slice[ty_id]) -> bool {
+    if len(a) != len(b) { return false }
+    for i, x in a { if not same(k, x, b[i]) { return false } }
+    true
+}
+
+fn same_fn(k: kinds, f: fn_ty, g: fn_ty) -> bool {
+    if f.pointer != g.pointer or f.mode != g.mode or f.open != g.open or len(f.params) != len(g.params) { return false }
+    if not (below(f.needed, g.needed) and below(g.needed, f.needed)) { return false }
+    for i, p in f.params {
+        if p.mode != g.params[i].mode or not same(k, p.ty, g.params[i].ty) { return false }
+    }
+    same(k, f.ret, g.ret) and same_all(k, f.failing, g.failing)
+}
+
+fn below(a: slice[string], b: slice[string]) -> bool {
+    for x in a { if not holds(b, x) { return false } }
+    true
+}
+
+// Whether `all` has this text.
+pub fn holds(every: slice[string], one: str) -> bool {
+    for x in every { if x == one { return true } }
+    false
+}
+
+// `t` with the types of `map` for its type parameters. `map.view[string]` becomes `str`, and `map.view` of anything else
+// that thing.
+pub fn filled(k: mut kinds, t: ty_id, given: map[string, ty_id]) -> ty_id needs { alloc } {
+    match copy k.types[t] {
+        y_param(p) => with found = lookup(given, p) { copy found } else { t },
+        y_named(n, args) => {
+            var every = vec.with_room[ty_id](len(args))
+            for a in args { push(mut every, filled(mut k, a, given)) }
+            if n == "map.view" and len(every) > 0 {
+                var viewed = ""
+                if k.types[every[0]] is y_named(s, _) { viewed = copy s }
+                if viewed == "string" { return plain(mut k, "str") }
+                if len(viewed) > 0 { return every[0] }
+            }
+            intern(mut k, y_named(move n, move every))
+        },
+        y_fn(f) => {
+            var params = vec.with_room[moded](len(f.params))
+            for p in f.params { push(mut params, moded(mode: p.mode, ty: filled(mut k, p.ty, given))) }
+            var failing = vec.with_room[ty_id](len(f.failing))
+            for e in f.failing { push(mut failing, filled(mut k, e, given)) }
+            let ret = filled(mut k, f.ret, given)
+            intern(mut k, y_fn(fn_ty(pointer: f.pointer, mode: f.mode, params: move params, ret: ret, failing: move failing, open: f.open, needed: copy f.needed)))
+        },
+        y_int(_) | y_never => t,
+    }
+}
+
+// `f: mut fn(t)` reads as a mode, and it is also part of the function type.
+pub fn passed(k: mut kinds, t: ty_id, mode: tree.mode) -> ty_id needs { alloc } {
+    if mode != m_read {
+        if copy k.types[t] is y_fn(f) {
+            if not f.pointer {
+                return intern(mut k, y_fn(fn_ty(pointer: f.pointer, mode: mode, params: copy f.params, ret: f.ret, failing: copy f.failing, open: f.open, needed: copy f.needed)))
+            }
+        }
+    }
+    t
+}
+
+// The type as `wave dump` writes it.
+pub fn shown(k: kinds, t: ty_id) -> string needs { alloc } {
+    var out = ""
+    show_into(k, t, mut out)
+    out
+}
+
+pub fn shown_all(k: kinds, every: slice[ty_id], between: str) -> string needs { alloc } {
+    var out = ""
+    for i, t in every {
+        if i > 0 { append(mut out, between) }
+        show_into(k, t, mut out)
+    }
+    out
+}
+
+fn show_into(k: kinds, t: ty_id, out: mut string) needs { alloc } {
+    match k.types[t] {
+        y_named(n, args) => {
+            append(mut out, n)
+            if len(args) > 0 { append(mut out, "[{shown_all(k, args, ", ")}]") }
+        },
+        y_param(n) => append(mut out, n),
+        y_int(n) => append(mut out, wide.decimal(n)),
+        y_never => append(mut out, "never"),
+        y_fn(f) => show_fn(k, f, mut out),
+    }
+}
+
+fn show_fn(k: kinds, f: fn_ty, out: mut string) needs { alloc } {
+    let word = if f.pointer { "fnptr" } else if f.mode == m_mut { "mut fn" } else if f.mode == m_move { "move fn" } else { "fn" }
+    append(mut out, word)
+    append(mut out, "(")
+    for i, p in f.params {
+        if i > 0 { append(mut out, ", ") }
+        // The type of a function holds its mode.
+        let inner = k.types[p.ty]
+        let holds_mode = if inner is y_fn(_) { true } else { false }
+        if not holds_mode and p.mode == m_mut { append(mut out, "mut ") }
+        if not holds_mode and p.mode == m_move { append(mut out, "move ") }
+        show_into(k, p.ty, mut out)
+    }
+    append(mut out, ")")
+    if not is_named(k, f.ret, "unit") {
+        append(mut out, " -> ")
+        show_into(k, f.ret, mut out)
+    }
+    if len(f.failing) > 0 {
+        append(mut out, " fails ")
+        append(mut out, shown_all(k, f.failing, " | "))
+    }
+    if len(f.needed) > 0 {
+        append(mut out, " needs \{ ")
+        append(mut out, join(f.needed, ", "))
+        append(mut out, " }")
+    }
+}

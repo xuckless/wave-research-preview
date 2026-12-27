@@ -1,0 +1,5 @@
+// E0117 what stands in an `option` has no path to it
+type tree = struct { pub src: string }
+type parser = struct { pub tree: option[tree] }
+
+fn f(p: parser) -> str from p.tree.src { "" }

@@ -26,7 +26,7 @@ import os, random, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import signs, tasks, turns, verdict
+import paths, signs, tasks, turns, verdict
 
 WAVE = Path(__file__).resolve().parent.parent / "target" / "debug" / "wave"
 JOBS = int(os.environ.get("JOBS", 4))
@@ -214,6 +214,7 @@ READS = {
     "gap": "len(lifted({x}))", "string": "len({x})", "str": "len({x})", "vec[string]": "len({x})", "vec": "len({x})", "purse": "{x}.cents", "option[string]": "len(copy_of({x}))",
     "buf[string]": "len({x})", "map[string, string]": "len({x})", "dyn[named]": "len(label({x}))", "tok": "{x}.n",
 }
+LIBRARY += paths.LIBRARY
 LIBRARY += '\nfn copy_of(o: option[string]) -> string needs { alloc } { match o { some(s) => copy s, none => "" } }\n'
 
 
@@ -231,6 +232,8 @@ class Writer:
         self.scopes, self.held, self.loops, self.floor, self.fallible = [[]], [], 0, 0, False
         # What a deferred statement uses, and so nobody may give away.
         self.later_used = set()
+        # The functions that the statements call, beside the library.
+        self.made = []
         # How often to ignore what is known to be refused.
         self.rash = self.r.choice([0.0, 0.01, 0.05])
         # Whether `one_side` does what is refused, in a program that may do nothing else wrong.
@@ -671,14 +674,14 @@ class Writer:
             around, call = self.around()
             test += [f"        {call}"]
         test += ["        assert live == 0", "        assert open == 0", "    }", "}"]
-        return "\n".join([LIBRARY, around, start] + self.lines + ["}"] + test) + "\n"
+        return "\n".join([LIBRARY, *self.made, around, start] + self.lines + ["}"] + test) + "\n"
 
 
 STATEMENTS = {
     "make": (Writer.make, 7), "change": (Writer.change, 8), "read": (Writer.read, 3), "move": (Writer.move, 3), "put_back": (Writer.put_back, 1),
     "lend": (Writer.lend, 12), "halves": (Writer.halves, 2), "loop": (Writer.loop, 6), "branch": (Writer.branch, 4), "scope": (Writer.scope, 2),
     "later": (Writer.later, 4), "clean_up": (Writer.clean_up, 3), "match": (Writer.match, 3), "closure": (Writer.closure, 4), "leave": (Writer.leave, 3), "hoist": (Writer.hoist, 3), "one_side": (Writer.one_side, 2), "two": (Writer.two, 1), "attempt": (Writer.attempt, 3),
-    "cores": (Writer.cores, 5),
+    "cores": (Writer.cores, 5), "path": (lambda w, _: paths.statement(w), 4),
 }
 
 

@@ -1,0 +1,6 @@
+// E0108 callers only hold `a.src`
+type tree = struct { pub src: string, pub note: string }
+
+interface pick { fn pick(s: self, a: tree) -> str from a.src }
+
+impl pick for i64 { fn pick(s: i64, a: tree) -> str from a { a.note } }

@@ -1,0 +1,4 @@
+// E0305 callers cannot see `src`, so it is no promise to them
+pub type parser = struct { src: string, pub i: i64 }
+
+pub fn text(p: parser) -> str from p.src { p.src }

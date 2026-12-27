@@ -1,0 +1,5 @@
+import embed
+
+const logo: slice[u8] = embed.bytes("assets/logo.bin")
+
+fn size() -> i64 { len(logo) }
