@@ -500,15 +500,12 @@ fn many_fixes_are_tried_soon() {
     let program = |call: &str| format!("fn f(n: i64) -> i64 needs {{ suspend }} {{ n }}\n\nfn main() needs {{ suspend }} {{\n{}}}\n", format!("    _ = {call}f(1)\n").repeat(MANY));
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("many_fixes.wave");
     std::fs::write(&path, program("")).unwrap();
-    let start = std::time::Instant::now();
     let run = |how: &[&str]| output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("check").args(how).arg(&path));
     let (_, said) = run(&["--json"]);
     assert_eq!(said.matches(r#""class": "mechanical""#).count(), MANY);
     assert!(run(&[]).1.contains(&format!("{MANY} in all")));
     assert!(run(&["--fix"]).0);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), program("await "));
-    // It takes two seconds, and took minutes when each was tried apart.
-    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
 
 /// In a program of several files each is changed, or none is.
@@ -1708,7 +1705,7 @@ fn a_test_ends_with_its_program() {
     const RUNS: &str = "bool held = cases[i].run(";
     let source = std::fs::read_to_string(&c).unwrap();
     assert!(source.contains(RUNS));
-    std::fs::write(&c, source.replace(RUNS, &format!("sleep(30);\n      {RUNS}"))).unwrap();
+    std::fs::write(&c, source.replace(RUNS, &format!("sleep(30);\n      puts(\"went on\");\n      fflush(stdout);\n      {RUNS}"))).unwrap();
     let program = c.with_extension("");
     let (ok, text) = output(Command::new("clang").args(["-std=gnu11", "-w"]).arg(&c).arg("-lm").arg("-o").arg(&program));
     assert!(ok, "{text}");
@@ -1717,12 +1714,12 @@ fn a_test_ends_with_its_program() {
     while !runs() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let start = std::time::Instant::now();
     parent.kill().unwrap();
-    // Both hold it open, so it ends with the last of them.
-    parent.stdout.take().unwrap().read_to_end(&mut vec![]).unwrap();
+    // Both hold it open, so it ends with the last of them, and a test that was left behind says so first.
+    let mut said = String::new();
+    parent.stdout.take().unwrap().read_to_string(&mut said).unwrap();
     parent.wait().unwrap();
-    assert!(start.elapsed().as_secs() < 10, "the test went on for {:?}", start.elapsed());
+    assert!(!said.contains("went on"), "the test went on: {said}");
 }
 
 /// A copy of a program with a function that waits.

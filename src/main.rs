@@ -1359,3 +1359,21 @@ fn try_examples(world: &types::World, program: &hir::Program, seed: u64) -> Vec<
     let found = crew::all(jobs, || (), |(), i| examples.get(i).map_or_else(|| test(&program.tests[i - examples.len()]), |(f, e)| example(f, e)));
     found.into_iter().flatten().collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Class, Diag, Offer, ast, diag, together};
+
+    /// What keeps a file with very many fixes from taking minutes: those in different places are tried in one check.
+    #[test]
+    fn fixes_at_different_places_are_tried_together() {
+        let at = |n: usize| ast::Span { line: 1, col: 1, start: 2 * n, end: 2 * n };
+        let diags: Vec<Diag> = (0..2000).map(|n| {
+            let mut d = Diag::new("E0701", at(n), String::new());
+            d.fixes.push(diag::Fix { class: Class::Mechanical, note: String::new(), edits: vec![diag::Edit::Replace(at(n), "await ".into())] });
+            d
+        }).collect();
+        let mut offers: Vec<Offer> = (0..diags.len()).map(|d| (d, 0)).collect();
+        assert_eq!((together(&diags, &mut offers).len(), offers.len()), (diags.len(), 0));
+    }
+}
