@@ -246,7 +246,24 @@ def main():
             web(port, roots, "/", (200, b"hello"))
             return []
 
+        def counted(port):
+            seen = []
+
+            def one(_):
+                peer = Peer(port, roots)
+                for _ in range(ROUNDS):
+                    peer.asks("/count")
+                    status, body = peer.answered()
+                    assert status == 200, (status, body)
+                    seen.append(int(body))
+                peer.close()
+
+            at_once(one)
+            assert sorted(seen) == list(range(1, CLIENTS * ROUNDS + 1)), sorted(seen)
+            return []
+
         for what, command, work in (
+            ("https that asks outside", [https, "counting", chain, key, "600000", "1000", str(CORES)], counted),
             ("https", [https, "server", chain, key, "600000", "1000", str(CORES)], only_https),
             ("ws", [sockets, "server", "1000", "600000", str(CORES)], plain),
             ("https and wss", [sockets, "secure", chain, key, "1000", "600000", str(CORES)], secure),
