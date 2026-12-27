@@ -49,6 +49,7 @@ Nothing here is proved; "held" means the programs that were written did not get 
 | order of traps in one expression | the same trap | held | f57f0462 |
 | restrict: the same place twice through mut and read parameters, big copy structs, boxes | E0312 | held | f57f0462 |
 | __builtin_assume (index_natural, wave_under, wave_behind): read naturals, under and behind in emit.rs | no write missed | no program found; read only, not attacked at random beyond tools/fuzz.py | f57f0462 |
+| loops over every width at both ends, numbers behind them, `while` with long steps | the same in all modes | FOUND: a loop over `u64` past 2^63 ran on for ever, a long step overflowed. Mended; the facts on `behind` and `under` are left out now (EVIDENCE.md) | a20fb8c2, 2026-12-27 |
 | conversions between floats and integers at their edges | trap or value | held | f57f0462 |
 | memcmp and padding, hashing | only plain numbers | read only | f57f0462 |
 | room made before a loop (room.rs) | no more than before | read only | f57f0462 |
@@ -62,6 +63,32 @@ Nothing here is proved; "held" means the programs that were written did not get 
   where `x` is lent as `mut`. Fields of a struct being built, items of a list, pieces of a text, sides of an operator
   and indexes were worth what they were already. `x[bump(mut x)]`, `x[0] += bump(mut x)` and `x[bump(mut x)] = x`
   still see the change: the place is resolved after the operands. 2026-12-27.
+
+- Rules that look at written types, against values whose type nobody wrote (list, `catch`, `ok`, `some`, match arms,
+  solved generics, closures, lending functions as values, `impl` against its interface, `dyn`): nothing found beyond the
+  list and `catch` above. A closure is only written as an argument, so no result type of one is ever unchecked.
+  2026-12-27.
+
+- One function or value lent once and used by several threads, under ThreadSanitizer, after the shared frame of items
+  was mended: items that call `f` through a helper, a closure, an alias, a choice, an interface method, an `iter fn`, an
+  `access fn` or a `defer` are all refused without `alloc` (`E0503`); with it the run is clean. One sender and one
+  receiver shared by items: clean. 2026-12-27. Not tried: a `dyn` or a struct that holds something of C in items.
+
+## What the C tells Clang
+
+Read and probed 2026-12-27, nothing found. Not attacked: the quick loops of `quick.rs` beyond what `fuzz.py` draws,
+and `__builtin_unreachable` in `tasks.h`. One pointer twice into an export is C's mistake, as SPEC.md says.
+
+| Said | Because | Tried against it |
+|---|---|---|
+| `restrict` on a `mut` parameter and `mut` slice | No two arguments reach one place (`E0312`) | One array twice, two items of a list, two ranges, beside a reference, under `with` and `lock`: refused |
+| `i >= 0` before an index (`naturals`) | Every write is natural and it is never lent as `mut` | `yield mut` of a local of an `access fn`: refused (`E0304`). Other writes read in the code |
+| `n < end` at the start of a turn (`behind`) | `n` begins at or below the loop and grows by one, at most once a turn | Loops and closures around the `+= 1`, read in the code |
+| `i < limit` in a `while` (`under`) | The condition calls nothing but `len` | Read in the code |
+| `len <= 2^62 / size` | No list is longer | Elements of size zero |
+
+- A mutex taken again while one is held: directly, in a `par for`, a function that does, a closure, a `defer`, an
+  `access fn`, an `iter fn`, a `show` and a function asked from an isolate are each refused. 2026-12-27.
 
 ## Every kind of expression, and where the roots of a view of that kind come from
 

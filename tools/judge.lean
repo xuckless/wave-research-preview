@@ -1,32 +1,8 @@
 import Signs
+import tree
 /-! Judges programs of the core of `proofs/Signs.lean`, one to a line, for `core.py`. The answer to each is a line with 0 or 1 for
 all rules, then the same for each rule switched off alone in the order of `off`, and what a run does. -/
 open Signs
-
-inductive Tree where
-  | leaf (s : String) | node (l : List Tree)
-deriving Inhabited
-
-/-- Reads `(a (b c))`, where a space stands around every word and parenthesis. -/
-def Tree.read : List String → List (List Tree) → Except String Tree
-  | [], [[t]] => .ok t
-  | "(" :: ws, stack => read ws ([] :: stack)
-  | ")" :: ws, a :: b :: stack => read ws ((.node a.reverse :: b) :: stack)
-  | w :: ws, a :: stack => read ws ((.leaf w :: a) :: stack)
-  | _, _ => .error "parentheses"
-
-abbrev Read := Except String
-def bad {α} (what : String) : Tree → Read α
-  | .leaf s => .error s!"{what}: {s}"
-  | .node (.leaf s :: l) => .error s!"{what}: ({s} … {l.length})"
-  | .node _ => .error what
-def nat : Tree → Read Nat
-  | .leaf s => match s.toNat? with | some n => .ok n | none => .error s!"number: {s}"
-  | t => bad "number" t
-def flag (t : Tree) : Read Bool := (· != 0) <$> nat t
-def list {α} (f : Tree → Read α) : Tree → Read (List α)
-  | .node l => l.mapM f
-  | t => bad "list" t
 
 def need : Tree → Read Need
   | .node [.leaf "atom", a] => .atom <$> nat a
@@ -107,14 +83,4 @@ def judge (P : Prog) : String :=
   let end_ := match r.out with | .ok _ => "ends" | .err _ => "fails" | .ret _ => "returns" | .stuck => "stuck" | .more => "goes on"
   " ".intercalate [bit (P.ok real), String.join (off.map fun r => bit (P.ok r)), if lies P r.tr then "lies" else end_]
 
-partial def loop (input output : IO.FS.Stream) : IO Unit := do
-  let line ← input.getLine
-  if line.isEmpty then return
-  let words := (line.trimAscii.toString.splitOn " ").filter (!·.isEmpty)
-  let judged := Tree.read words [[]] >>= prog >>= (pure ∘ judge)
-  output.putStrLn <| match judged with
-    | .ok s => s
-    | .error e => s!"error {e}"
-  output.flush
-  loop input output
-def main : IO Unit := do loop (← IO.getStdin) (← IO.getStdout)
+def main : IO Unit := serve (prog · >>= (pure ∘ judge))

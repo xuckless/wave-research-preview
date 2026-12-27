@@ -42,11 +42,13 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tools/patterns.py` | Programs for `holes.py` that change what was matched in the arm, and check what the names of the pattern say, interpreted and compiled |
 | `tools/views.py` | Programs for `holes.py` that put views into lists, caught values and written types, then change what was viewed |
 | `tools/frames.py` | Programs for `fuzz.py` that give functions that wait to each other. A checked build stops when a frame comes from the heap and no signature says `alloc` |
+| `tools/loops.py` | Loops for `fuzz.py` at both ends of each width of number, and `while` loops with steps as large as fit |
 | `tools/choices.py` | Hides a function that does what it may not in choices inside of choices, beside a harmless twin that must be accepted |
 | `tools/cores.py` | Programs with `par for` and atomics for `fuzz.py` and `tests/par.py`, and a model that knows what they print |
 | `tools/fuzz.py` | Runs random programs interpreted and compiled, and compares |
 | `tools/strangers.py` | Gives broken bytes to every module that reads what a stranger sends. Nothing may trap |
 | `tools/signs.py` | Programs for `holes.py` that hand functions on in many ways, and some try to hide an effect, a failure or a pause. What each run does is compared with the signatures |
+| `tools/roots.py`, `tools/roots.lean` | Random programs that lend, build views of views and change what they hold, judged by `proofs/Roots.lean` and by the checker. What the rules refuse the checker must refuse. `mistakes` puts mistakes into `src/flow.rs` that it must find. Needs Lean |
 | `tools/core.py`, `tools/judge.lean` | Random programs that are nearly right, judged by the rules proved in `proofs/Signs.lean` and by the checker. A difference that no row in it explains is a finding. Needs Lean, so `cargo test` does not run it |
 | `tools/mangle.py` | Damages our programs and gives them to every command. None may crash. Every second one is changed so that it may still run, and then does the same interpreted and compiled |
 | `tools/cache.py`, `.cargo/config.toml` | Keep what is built here out of the user's cache. A script that runs `wave build` imports the first |
@@ -84,6 +86,7 @@ python3 tests/c/tells.py              # libraries that crash or trap below C, Py
 python3 tests/http/attacks.py        # attacks examples/server.wave over real sockets, under the sanitizers
 python3 tests/http/core.py           # the module `http` beside Go's net/http, and how much memory a stranger can take
 python3 tools/core.py 10             # the proved rules against the checker; needs Lean, as `lean` or in LEAN, and says if it is not there
+python3 tools/roots.py 60            # the same for roots, after `cargo build`; `mistakes 30` plants errors in the checker
 python3 tools/fuzz.py 10             # random programs, after `cargo build`
 python3 tools/holes.py 10            # so do `choices` and `mangle`, each for SECONDS and from SEED
 ```

@@ -273,7 +273,10 @@ impl<'a> Emit<'a> {
         let mut takes: Vec<(String, &str)> = q.kept.iter().map(|(_, name, ty)| (format!("{ty} {}{name}", written(name)), &**name)).collect();
         takes.extend([i, "stop"].into_iter().chain(by.then_some("by")).map(|n| (format!("int64_t {n}"), n)));
         let (takes, gives): (Vec<_>, Vec<_>) = takes.into_iter().unzip();
-        let text = format!("({}) {{\n{code}}}\n", takes.join(", "));
+        // Lists that are apart have different first elements, as far as this can be looked at.
+        let lists: Vec<&str> = q.kept.iter().filter(|k| k.2.ends_with('*')).map(|k| &*k.1).collect();
+        let apart: String = lists.iter().filter(|a| !written(a).is_empty()).flat_map(|a| lists.iter().filter(move |b| *b != a).map(move |b| format!("wave_apart({a}, 1, {b}, 1);\n"))).collect();
+        let text = format!("({}) {{\n{apart}{code}}}\n", takes.join(", "));
         let name = known("apart", &text);
         if self.instances.insert(text.clone(), name.clone()).is_none() {
             self.item(Part::Methods, &name, format!("static INLINE inline void {name}{text}"));

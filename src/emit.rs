@@ -345,8 +345,6 @@ pub struct Emit<'a> {
     naturals: HashSet<usize>,
     /// How long a part of a list is that a `let` names as `v[at..at + 8]`.
     lengths: HashMap<usize, i128>,
-    /// By the number of a loop, those that stay behind it, and what each starts from.
-    behind: HashMap<usize, Vec<(usize, i128)>>,
     /// By where a `push` stands, the flag that says that its list has the room.
     sure: HashMap<usize, String>,
     /// The parameters' types, where a function type knows what it can really fail with.
@@ -569,7 +567,6 @@ fn written<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering,
         locals: &[],
         naturals: HashSet::new(),
         lengths: HashMap::new(),
-        behind: HashMap::new(),
         sure: HashMap::new(),
         param_types: vec![],
         olds: HashMap::new(),
@@ -660,8 +657,8 @@ fn fitted(text: &str, parts: &[&str]) -> String {
 /// The ranges of C's numbers were taken from this machine, and checks were left out by them.
 fn sizes() -> String {
     let rows = INTS.iter().filter(|i| varies(&Ty::named(i.0)));
-    // Where it lies, nothing else than numbers of 8 bytes is counted on.
-    let lanes = "typedef uint8_t wave_u8x16 __attribute__((vector_size(16), aligned(8)));\n";
+    // Nothing is counted on about where it lies.
+    let lanes = "typedef uint8_t wave_u8x16 __attribute__((vector_size(16), aligned(1)));\n";
     lanes.to_string() + &rows.map(|(name, lo, hi)| {
         let (c, sign) = (named(name).unwrap(), if *lo < 0 { "<" } else { ">" });
         format!("_Static_assert(sizeof({c}) * 8 == {} && ({c})-1 {sign} 0, \"this C is for another target\");\n", width((*lo, *hi)))
@@ -1117,7 +1114,6 @@ impl<'a> Emit<'a> {
         self.locals = locals;
         self.naturals.clear();
         self.lengths.clear();
-        self.behind.clear();
         self.sure.clear();
         self.param_types = param_types;
         self.olds.clear();
@@ -1137,11 +1133,19 @@ impl<'a> Emit<'a> {
     fn receive(&mut self, params: &[(Mode, Ty)], locals: &[usize]) -> String {
         let (mut list, mut first) = (String::new(), String::new());
         let waits = self.bodies.last().unwrap().frame.is_some();
+        // What each parameter reaches: where, how many bytes, and whether that is said to be `restrict`.
+        let mut reached: Vec<(String, String, bool)> = vec![];
         for (n, ((mode, ty), i)) in params.iter().zip(locals).enumerate() {
             // Whoever starts a function that waits puts them into its frame.
             let var = if waits { format!("frame->p{n}") } else { format!("{}_{i}", self.locals[*i].name) };
             if !waits {
                 let types = self.param_types(*mode, ty);
+                let only = types[0].ends_with("*restrict");
+                if types.len() == 1 && (only || types[0].ends_with('*')) {
+                    reached.push((var.clone(), format!("sizeof *{var}"), only));
+                } else if ["slice", "str", "string", "vec"].iter().any(|n| matches!(ty, Ty::Named(name, _) if name == n)) {
+                    reached.push((format!("{var}.data"), format!("{var}.len * (int64_t)sizeof *{var}.data"), types.len() == 2));
+                }
                 if let [data, len] = &types[..] {
                     list.push_str(&format!(", {data} {var}_data, {len} {var}_len"));
                     first.push_str(&format!("{} {var} = {{{var}_data, {var}_len}};\n", self.c(ty)));
@@ -1156,6 +1160,13 @@ impl<'a> Emit<'a> {
             }
         }
         self.line(first);
+        for (a, (at, bytes, only)) in reached.iter().enumerate() {
+            for (b, (other, more, also)) in reached.iter().enumerate() {
+                if *only && a != b && (!also || a < b) {
+                    self.line(format!("wave_apart({at}, {bytes}, {other}, {more});"));
+                }
+            }
+        }
         list
     }
 
@@ -1170,7 +1181,6 @@ impl<'a> Emit<'a> {
         self.enter(map, &f.locals, sig.params.iter().map(|p| p.1.clone()).collect());
         self.cuts = false;
         self.naturals = naturals(f, self.bare);
-        self.behind = behind(&f.body, &self.naturals);
         let ret = self.out_type(&sig);
         let ret = self.c(&ret);
         let mut list = String::new();
@@ -1847,14 +1857,6 @@ impl<'a> Emit<'a> {
                         cx.line(format!("go = {c};"));
                     });
                     cx.line("if (!go) break;".into());
-                    for (i, limit) in under(cond, &cx.naturals) {
-                        let ((), said) = cx.nested(|cx| cx.scoped(Kind::Statement, |cx| {
-                            let most = cx.value(limit, &Ty::named("i64"), How::Lend(false));
-                            let (local, at) = (cx.local(i), cx.at(cond.at));
-                            cx.line(format!("wave_under({local}, {most}, {at});"));
-                        }));
-                        cx.line(said);
-                    }
                     cx.round(body, LOOP);
                 });
                 let quick = self.quick_while(cond, body);
@@ -1923,9 +1925,6 @@ impl<'a> Emit<'a> {
             }
             // Loops share the name `end`, unless it may have to go into a frame.
             let end = if self.machine { self.name("end") } else { "end".into() };
-            let behind = self.behind.get(&binds[0]).cloned().unwrap_or_default();
-            let at = self.at(seq.at);
-            let code = behind.into_iter().map(|(n, start)| format!("wave_behind({}, {}, {i}, {end}, {at});\n", self.local(n), expr::literal(start))).collect::<String>() + &code;
             self.declare(&c, &end);
             let declared = self.declare(&c, &i);
             return self.looped(self.marked(mark(seq.at)), &format!("for ({declared} = {a}, {end} = {b}; {i} < {end}; {i}++) "), code);
@@ -2042,49 +2041,6 @@ fn asks_natural(clause: &Ex, i: usize) -> bool {
     }
 }
 
-/// The locals that a true condition shows to be below what is on its right, and that. `2 * i + 1 < len(v)` shows it for `i`:
-/// of numbers that are not below zero, neither a sum nor a product with at least one is less than `i`, and one that does
-/// not fit has trapped. The condition calls nothing but `len`, so all is still as it was when the block begins.
-fn under<'a>(condition: &'a Ex, naturals: &HashSet<usize>) -> Vec<(usize, &'a Ex)> {
-    fn holds_up(e: &Ex, naturals: &HashSet<usize>, out: &mut Vec<usize>) {
-        match &e.kind {
-            ExKind::Local(i) if naturals.contains(i) => out.push(*i),
-            ExKind::Binary(BinOp::Add, a, b) if natural(a, naturals) && natural(b, naturals) => [a, b].into_iter().for_each(|e| holds_up(e, naturals, out)),
-            ExKind::Binary(BinOp::Mul, a, b) => match (&a.kind, &b.kind) {
-                (ExKind::Int(1..), _) => holds_up(b, naturals, out),
-                (_, ExKind::Int(1..)) => holds_up(a, naturals, out),
-                _ => {}
-            },
-            _ => {}
-        }
-    }
-    fn parts<'a>(e: &'a Ex, naturals: &HashSet<usize>, out: &mut Vec<(usize, &'a Ex)>) {
-        let (less, more) = match &e.kind {
-            ExKind::Binary(BinOp::And, a, b) => return [a, b].into_iter().for_each(|e| parts(e, naturals, out)),
-            ExKind::Binary(BinOp::Lt, a, b) => (a, b),
-            ExKind::Binary(BinOp::Gt, a, b) => (b, a),
-            _ => return,
-        };
-        let mut found = vec![];
-        holds_up(less, naturals, &mut found);
-        // Clang knows the comparison itself.
-        if !matches!(less.kind, ExKind::Local(_)) && less.ty.is("i64") && matches!(more.kind, ExKind::Local(_) | ExKind::Int(_) | ExKind::Call { .. }) {
-            out.extend(found.into_iter().map(|i| (i, &**more)));
-        }
-    }
-    let mut quiet = true;
-    condition.walk(&mut |e| quiet &= match &e.kind {
-        ExKind::Call { callee: Callee::Fn(module, name, _), .. } => name == "len" && library::row(module, name, None, false).is_some(),
-        ExKind::Int(_) | ExKind::Bool(_) | ExKind::Local(_) | ExKind::Field(..) | ExKind::Binary(..) | ExKind::Not(_) => true,
-        _ => false,
-    });
-    let mut out = vec![];
-    if quiet {
-        parts(condition, naturals, &mut out);
-    }
-    out
-}
-
 /// The locals of a function that are never below zero. An index that is one needs no check after `i < len(v)`.
 ///
 /// Why it holds: take the first moment at which one of them is below zero. Something wrote it just then. It was no `mut`
@@ -2142,57 +2098,6 @@ fn naturals(f: &Func, bare: bool) -> HashSet<usize> {
         all.remove(i);
     }
     all
-}
-
-/// The variables that are never past the number of a loop when one of its turns begins, by the local of that number.
-///
-/// Such a one starts from a number that is written there, and the loop from one that is no smaller. All that happens to it
-/// after that is one `+= 1` inside the loop, which is in no further loop and in no closure, so once in a turn at most. A
-/// loop or closure around this one has the start inside as well. So after some turns it has grown by no more than the
-/// number of the loop. It is no `mut` loan, since it is one of `naturals`.
-fn behind(body: &Block, naturals: &HashSet<usize>) -> HashMap<usize, Vec<(usize, i128)>> {
-    let all = body.statements();
-    let mut writes: HashMap<usize, Vec<&St>> = HashMap::new();
-    for s in &all {
-        if let StKind::Let(i, _) | StKind::Assign(_, Ex { kind: ExKind::Local(i), .. }, _) = &s.kind {
-            writes.entry(*i).or_default().push(s);
-        }
-    }
-    // What may run many times: the inside of each loop and of each closure.
-    let mut many: Vec<(*const Block, Vec<&St>)> = Vec::new();
-    for s in &all {
-        match &s.kind {
-            StKind::For { body, .. } => many.push((body, body.statements())),
-            StKind::While(until, body) => {
-                many.push((body, body.statements()));
-                until.walk(&mut |e| many.extend(e.blocks().into_iter().map(|b| (std::ptr::from_ref(b), b.statements()))));
-            }
-            _ => {}
-        }
-    }
-    for e in body.exprs() {
-        if let ExKind::Closure { body, .. } = &e.kind {
-            many.push((body, body.statements()));
-        }
-    }
-    let holds = |inside: &[&St], s: &St| inside.iter().any(|x| std::ptr::eq(*x, s));
-    let mut found: HashMap<usize, Vec<(usize, i128)>> = HashMap::new();
-    for s in &all {
-        let StKind::For { binds, seq: Ex { kind: ExKind::Range(from, _), .. }, body, turns: None } = &s.kind else { continue };
-        let ExKind::Int(first) = from.kind else { continue };
-        let inside = body.statements();
-        for (n, done) in &writes {
-            let [St { kind: StKind::Let(_, Ex { kind: ExKind::Int(start), .. }), .. }, grows] = done[..] else { continue };
-            let by_one = matches!(&grows.kind, StKind::Assign(Some(BinOp::Add), _, Ex { kind: ExKind::Int(1), .. }));
-            let once = many.iter().all(|(b, inner)| std::ptr::eq(*b, body) || !holds(inner, grows) || holds(inner, done[0]));
-            if by_one && once && holds(&inside, grows) && !holds(&inside, done[0]) && *start <= first && naturals.contains(n) {
-                found.entry(binds[0]).or_default().push((*n, *start));
-            }
-        }
-    }
-    // In one order, so that the same program gives the same C.
-    found.values_mut().for_each(|v| v.sort());
-    found
 }
 
 fn compares(op: BinOp) -> bool {

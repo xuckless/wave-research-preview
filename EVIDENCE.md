@@ -129,6 +129,39 @@ Sixteen small functions were written once in C. The same bugs were planted in al
 - **Two gaps were found in this language.** `withdraw` could change a field that its contract never mentioned, and a clause such as "the true sum, capped" overflowed. `changes` and 128-bit clause arithmetic close them. With an exact clause, the contract of `saturating_add` misses one bug instead of two, and an example catches that one.
 - **Cost of a call**, all under x86 emulation, so only the ratios mean much: a clamp takes 1.9 ns in plain C, 4.1 ns with the checks of a release build and 308 ns under E-ACSL. E-ACSL runs every clause, including those that loop.
 
+## What the C tells Clang
+
+Every promise the emitted C and the runtime made to Clang, each left out in turn (December 2026, Linux x86-64, Clang with `-march=x86-64-v3`). Counted: instructions in user mode (`perf stat`) of 19 kernels of `experiments/backend`, without what the same program takes for no rounds, of five queries of `examples/jq.wave` on 8 MB, and of `examples/server.wave` for 20,000 requests. Two runs of the same program differed by at most 0.009%. A cell is the least and the most that leaving it out added; "same code" is the same machine code.
+
+| Promise | True since | Kernels | jq | Server | Now |
+|---|---|---|---|---|---|
+| `index_natural`: an index is not below zero | `naturals` in `src/emit.rs` | -0.00 to +4.64% | 0.00% | +0.03% | stays |
+| `wave_len`: a list is at most 2^62 bytes | every block is got by its size; lengths that C gives are looked at | -0.00 to +0.71% | +1.24 to +1.77% | +0.05% | stays |
+| `wave_text_len`: a text is not shorter than nothing | every text is made with a length counted up from zero; the same for C | -0.07 to +4.64% | +2.15 to +2.98% | -0.01% | stays |
+| `restrict` on what may be changed | `E0312` (`src/flow.rs`), `split`, `pair` | -0.71 to +3.88% | +0.05 to +1.24% | +0.11% | stays |
+| signed numbers never overflow (no `-fwrapv`) | the checks of the C | -2.00 to +0.83% | +0.14 to +0.19% | +0.01% | left out |
+| a number stays behind a loop | an analysis, false over `u64` | same code | 0.00 to +0.03% | same code | left out |
+| a number is below what a condition compares it with | an analysis | same code | same code | same code | left out |
+| `noreturn` | the functions end the program or jump | same code | -0.00 to +0.04% | 0.00% | left out: Clang sees it |
+| `__builtin_unreachable` after a switch over every case | the cases | same code | same code | +0.01% | left out: it traps there |
+| `malloc` on a list got ahead | the allocator | same code | same code | same code | left out |
+| lanes of 16 bytes lie at a multiple of 8 | nothing but numbers of 8 bytes was counted on | same code | same code | same code | left out |
+
+None of these were there: `pure`, `const`, `nonnull`, `returns_nonnull`, `noalias`, `alloc_size`, pragmas for loops. `may_alias` is not needed with `-fno-strict-aliasing`. `__builtin_expect`, `__builtin_unpredictable`, `cold` and `always_inline` are hints and cannot be false.
+
+Time, where the counts differ, 15 runs in turns, median of processor time with the least and the most, ms. The computer was shared, and only the last of these is beyond the spread:
+
+| Left out | Program | With | Without |
+|---|---|---|---|
+| `restrict` | matrix | 61.9 (59.9-64.1) | 63.6 (61.6-65.1) |
+| `restrict` | store | 127.9 (118.2-182.7) | 123.7 (114.4-217.3) |
+| `restrict` | jq `.` | 161.4 (71.5-181.7) | 159.0 (72.2-182.2) |
+| `wave_len` | jq `length` | 158.4 (145.1-171.2) | 155.2 (139.2-169.3) |
+| `wave_text_len` | jq `length` | 92.7 (82.3-139.0) | 96.5 (81.7-120.7) |
+| `index_natural` | calc | 330.2 (242.4-371.8) | 371.7 (253.8-402.3) |
+
+Each that stays is looked at under `--sanitize`, and a mistake planted in what makes it true was caught there: `naturals` accepting every local, `pop` taking two, a range that is not looked at, `E0312` switched off.
+
 ## Still open
 
 - Whether the joined proof of references and tasks can be extended to locks.
