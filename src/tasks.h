@@ -1262,13 +1262,13 @@ typedef struct { step (*run)(task *, void *); size_t size; } wave_code;
 struct wave_box {
   const wave_code *code;
   wave_box *up;
-  /// Whoever makes a closure lends room for one call of it. HEAP: that one was taken.
-  enum { HEAP, FREE, TAKEN } place;
 #ifdef WAVE_ACROSS
   /// The thread whose task made the closure. Only its tasks take the room: the items of an `await par for` may call one
   /// closure on several threads at once.
   wave_tasks *owner;
 #endif
+  /// Whoever makes a closure lends room for one call of it. HEAP: that one was taken.
+  enum { HEAP, FREE, TAKEN } place;
   /// Whether a signature told whoever made this call that its frame may come from the heap.
   bool told;
 } __attribute__((aligned(16)));
