@@ -873,7 +873,7 @@ def as_shipped(folder):
     yield "wave run", lambda name: [WAVE, "run", program(name)], False
     for lowering, flags in LOWERINGS.items():
         own = tempfile.mkdtemp(dir=folder)
-        for name in ["serve", *NAMED]:
+        for name in ["serve", *NAMED, *(["store"] if HAS_SQLITE else [])]:
             subprocess.run([WAVE, "build", program(name), *flags, "-o", os.path.join(own, name)], check=True, timeout=60)
         random = compiled(folder, "address,undefined", flags, names=["random", *IN_MEMORY, *TESTED])
         yield lowering, lambda name: random(name) if name in ("random", *IN_MEMORY, *TESTED) else [os.path.join(own, name)], True
