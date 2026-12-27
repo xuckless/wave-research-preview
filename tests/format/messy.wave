@@ -58,3 +58,7 @@ fn g(a: i64,
 }
 interface i { }
 // very last
+
+fn   keeps(f: fn()  needs {}) -> fnptr() needs {} needs { f } { f() }
+fn drops() -> fnptr() needs {}
+    needs {} { g }

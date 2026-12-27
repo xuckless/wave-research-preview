@@ -19,6 +19,27 @@ pub fn why(c: char) -> Option<&'static str> {
     if c.is_ascii() { None } else { RANGES.iter().find(|r| (r.0..=r.1).contains(&c)).map(|r| r.2) }
 }
 
+/// The first and the last of each group beyond ASCII that would not be seen as what it is in a line: `text.is_unseen` of
+/// the library has the same.
+const IN_A_LINE: &[u32] = &[
+    0x80, 0xa0, 0xad, 0xad, 0x34f, 0x34f, 0x61c, 0x61c, 0x115f, 0x1160, 0x1680, 0x1680, 0x17b4, 0x17b5, 0x180b, 0x180f,
+    0x2000, 0x200f, 0x2028, 0x202f, 0x205f, 0x206f, 0x2800, 0x2800, 0x3000, 0x3000, 0x3164, 0x3164, 0xfeff, 0xfeff,
+    0xffa0, 0xffa0, 0xfff0, 0xfffb, 0x1bca0, 0x1bca3, 0x1d173, 0x1d17a, 0xe0000, 0xe0fff,
+];
+
+/// A text in quotes, as a part of a value is shown. Nothing in it can end the text or the line, or change a terminal.
+pub fn quoted(text: &str) -> String {
+    let parts = text.chars().map(|c| match c {
+        '\n' => "\\n".into(),
+        '\r' => "\\r".into(),
+        '\t' => "\\t".into(),
+        '"' | '\\' => format!("\\{c}"),
+        c if c.is_control() || IN_A_LINE.chunks(2).any(|r| (r[0]..=r[1]).contains(&u32::from(c))) => format!("\\u{{{:02x}}}", u32::from(c)),
+        c => c.to_string(),
+    });
+    format!("\"{}\"", parts.collect::<String>())
+}
+
 pub fn number(c: char) -> String {
     format!("\\u{{{:X}}}", u32::from(c))
 }

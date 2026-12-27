@@ -8,7 +8,7 @@ type point = struct { x: i64, y: i64 } derives eq, order, show
 
 const limit: i64 = 100
 
-fn parse(s: str) -> i64 fails parse_err needs {} {
+fn parse(s: str) -> i64 fails parse_err {
     if len(s) == 0 { fail empty }
     match parse_i64(s) {
         some(n) => n,
@@ -16,7 +16,7 @@ fn parse(s: str) -> i64 fails parse_err needs {} {
     }
 }
 
-fn bounded(s: str) -> i64 fails parse_err | range_err needs {} {
+fn bounded(s: str) -> i64 fails parse_err | range_err {
     let n = try parse(s)
     if n < 0 { fail low } else if n > limit { fail high }
     n
@@ -37,7 +37,7 @@ fn apply[t](v: mut vec[t], f: fn(t) -> t) fails f needs { f } {
     for i in 0..len(v) { v[i] = try f(v[i]) }
 }
 
-fn total(v: slice[i64]) -> i64 needs {} {
+fn total(v: slice[i64]) -> i64 {
     var sum = 0
     each(v, fn[mut sum](x: i64) { sum += x })
     sum
@@ -47,22 +47,22 @@ fn each[t](v: slice[t], f: mut fn(t)) needs { f } {
     for x in v { f(x) }
 }
 
-fn sorted(points: move vec[point]) -> vec[point] needs {} {
+fn sorted(points: move vec[point]) -> vec[point] {
     var out = move points
     sort_by(mut out, fn(a: point, b: point) { a.x < b.x })
     out
 }
 
-fn first_word(s: str) -> str from s needs {} {
+fn first_word(s: str) -> str from s {
     for w in words(s) { return w }
     s
 }
 
-fn bigger(a: u8) -> u64 needs {} {
+fn bigger(a: u8) -> u64 {
     u64(a) << 3 | 0xff
 }
 
-fn find_color(m: map[string, color], key: str) -> color? from m needs {} {
+fn find_color(m: map[string, color], key: str) -> color? from m {
     with c = lookup(m, key) { return some(c) } else { }
     none
 }

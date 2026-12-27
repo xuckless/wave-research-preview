@@ -2,4 +2,4 @@
 type nowhere = extern struct { a: f64, b: f64 }
 extern "c" fn fills_any(p: mut nowhere, n: c_ulong) needs { ffi }
 extern "c" fn alters(p: mut nowhere) needs { ffi }
-fn main() needs {} { }
+fn main() { }

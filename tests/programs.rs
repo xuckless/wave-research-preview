@@ -70,20 +70,20 @@ fn errors_show_the_line_and_its_repair() {
         ("for_await_missing", &["    >     for await x in rx { n += len(x) }"]),
         ("for_await_turned", &["    >     for await x in rx { n += len(x) }"]),
         ("name_hides_library", &["    fix: this `entry` hides the function `entry` of the library; rename yours to call that one"]),
-        ("variant_hidden_by_function", &["    > fn f() -> i64 fails net_err needs {} { fail net_err.refused }"]),
-        ("variant_hidden_by_constant", &["    > fn f(e: net_err) -> bool needs {} { e == net_err.denied }"]),
+        ("variant_hidden_by_function", &["    > fn f() -> i64 fails net_err { fail net_err.refused }"]),
+        ("variant_hidden_by_constant", &["    > fn f(e: net_err) -> bool { e == net_err.denied }"]),
         ("variant_hidden_by_struct", &["    fix: the `denied` of this file goes first; write `net_err.denied` for the variant"]),
         ("name_not_imported_written", &["    fix: add `import heap`"]),
         ("list_made_as_array", &["    >     var v: vec[i64] = [a, b]"]),
-        ("text_as_bytes", &["    > fn sent(reply: string) -> i64 needs {} { size(bytes(reply)) }"]),
+        ("text_as_bytes", &["    > fn sent(reply: string) -> i64 { size(bytes(reply)) }"]),
         ("option_of_view", &["    fix: `string?` with a `from` is a result that lends one or nothing, and `option[string]` gives one away"]),
-        ("option_else", &["    fix: what an `option` holds is taken out by `match f() { some(x) => x, none => return none }`, or whatever leaves instead; `try f()` passes on a failure"]),
-        ("while_let", &["    fix: a value is taken apart by `match x { some(y) => …, none => … }`, and in a `while true` an arm may `break`"]),
+        ("option_else", &["    fix: what an `option` holds is taken out by `match f() { some(x) => x, none => return none }`, or whatever leaves instead, and `f() else { … }` says the same in braces; `try f()` passes on a failure"]),
+        ("while_let", &["    fix: a value is taken apart by `if x is some(y) { … }` or by `match x { some(y) => …, none => … }`, and in a `while true` an arm may `break`"]),
         ("capture_part_moved", &["    fix: a closure takes whole variables; take `ch` apart first, by its type: `let channel(tx, rx) = move ch` for a channel"]),
         ("main_passes_failure", &["    fix: `main` cannot fail: handle it with `catch e { … }`, once for all if they are in a function that `fails`"]),
         ("send_unmarked", &["    >         spawn(n, fn[move tx] { try await send(tx, 1) })"]),
-        ("field_unnamed", &["    > fn f() -> p needs {} { p(x: 1) }"]),
-        ("syntax_missing_needs", &["    > fn f() needs {} { }"]),
+        ("field_unnamed", &["    > fn f() -> p { p(x: 1) }"]),
+        ("needs_none_said", &["    > fn f() needs { io.term } { term.print(\"x\") }"]),
         ("linear_early_return", &["    fix: hand it to `await fs.close(move …)`, or `defer` that call where it is made"]),
         ("with_needs_else", &["    fix: say what happens then: `else { }` if that is nothing"]),
         ("loop_takes_array", &["    fix: leave `move` out, or take them out one by one with `drain(move c, fn(x: move t) { … })`"]),
@@ -94,14 +94,14 @@ fn errors_show_the_line_and_its_repair() {
         ("name_of_module_type", &["name_of_module_type.wave:2:6: E0102 `items` is a type of the library's module `items`"]),
         ("type_of_builtin_module", &["    > fn f(tx: channel.sender[i64]) -> i64 needs { par } { if offer(tx, 1) { 1 } else { 0 } }"]),
         ("struct_without_module", &["    >     let p = atomic.padded(value: 3)"]),
-        ("type_as_value", &["type_as_value.wave:2:62: E0101 `channel.closed` is an enum, and not one of its values; it has `closed` (in `give`)"]),
+        ("type_as_value", &["type_as_value.wave:2:53: E0101 `channel.closed` is an enum, and not one of its values; it has `closed` (in `give`)"]),
         ("match_fresh_linear", &["match_fresh_linear.wave:7:20: E0402 `f` must be used up on every path, and this one drops it (in `size`)"]),
         ("match_move_fresh", &["    fix: leave the `move` out", "    >     match make(1) { some(x) => x, none => \"\" }"]),
         ("move_fresh", &["    > fn f() needs { alloc } { eat(make()) }"]),
         ("move_fresh_in_parentheses", &["    > fn f() needs { alloc } { eat((make())) }"]),
         ("arm_statement", &["    fix: this is a statement; where a value stands, put it in braces: `{ … }`"]),
         ("arm_assignment", &["    fix: this is a statement; where a value stands, put it in braces: `{ … }`"]),
-        ("semicolon", &["    > fn f(a: i64) -> i64 needs {} { let b = a"]),
+        ("semicolon", &["    > fn f(a: i64) -> i64 { let b = a"]),
         ("move_one_path", &["    fix: use it up on both paths, or on neither"]),
         ("move_in_and", &["    fix: move a `copy`, or move it in an arm of an `if` or a `match`, whose other arms then drop it"]),
         ("given_then_used", &["3:5: a path that does not move it drops it here"]),
@@ -109,7 +109,7 @@ fn errors_show_the_line_and_its_repair() {
         ("from_missing_owned", &["    > fn first(n: i64) -> option[string] needs { alloc } { if n > 0 { some(\"a\") } else { none } }"]),
         ("root_returned_optional", &["    fix: `string?` only lends; return `option[string]` to give a value away"]),
         ("try_and_catch", &["    >     g(n) catch e { return }"]),
-        ("closure_parameter", &["closure_parameter.wave:8:14: E0110 expected `mut fn(i64, mut string) fails string`, found `mut fn(u8, mut string) needs {}` (in `f`)"]),
+        ("closure_parameter", &["closure_parameter.wave:8:14: E0110 expected `mut fn(i64, mut string) fails string`, found `mut fn(u8, mut string)` (in `f`)"]),
         ("closure_signature", &["    fix: what a closure gives, how it fails and what it needs follow from where it is passed, so it is `fn(x: i64) { … }`"]),
         ("hold_two_closures", &["    fix: a closure holds what it uses for the whole call; do both in one closure, or give each a variable of its own"]),
         ("access_option_opened", &["    fix: write `match x { some(y) => …, none => … }`"]),
@@ -117,33 +117,31 @@ fn errors_show_the_line_and_its_repair() {
         ("alternatives_next_line", &["    fix: to go on in the next line, end this one with `|`"]),
         ("catch_without_value", &["    fix: this gives no value: end it with a `i64`, or leave with `return` or `fail`"]),
         ("type_alias", &["    fix: a type has no second name; write it out where it is used, or put it into a `struct`"]),
-        ("syntax_brace_json", &["    > fn f() -> string needs {} { r#\"{\"a\": {\"b\": \"\\n\"}}\"# }"]),
+        ("syntax_brace_json", &["    > fn f() -> string { r#\"{\"a\": {\"b\": \"\\n\"}}\"# }"]),
         ("syntax_brace_empty", &["    fix: or write the whole text raw, where nothing is special: `r#\"…\"#`"]),
         ("syntax_brace_object", &["    fix: or write the whole text raw, where nothing is special: `r#\"…\"#`"]),
-        ("raw_without_marks", &["    > fn f() -> string needs {} { r#\"C:\\new\"# }"]),
-        ("raw_never_closed", &["raw_never_closed.wave:2:29: E0002 this raw text is never closed; it ends at the first `\"##`"]),
+        ("raw_without_marks", &["    > fn f() -> string { r#\"C:\\new\"# }"]),
+        ("raw_never_closed", &["raw_never_closed.wave:2:20: E0002 this raw text is never closed; it ends at the first `\"##`"]),
         ("raw_never_closed_in_value", &["raw_never_closed_in_value.wave:2:47: E0002 this raw text is never closed; it ends at the first `\"#`"]),
         ("raw_text_before", &["raw_text_before.wave:7:7: E0101 there is no `gone` here (in `f`)", "    | é\"#} {gone}\"", "    |       ^"]),
         ("unused_result", &["    fix: discard it with `_ = …`", "    >     _ = g()"]),
         ("const_breaks_contract", &["const_breaks_contract.wave:5:19: E0615 `each` cannot be computed: this `requires` of `share` is false: the sides are 0 and 0 (in `each`)", "const_breaks_contract.wave:3:14: it stops here, in `share`"]),
         ("variant_namesake", &["    fix: this `refused` is the one of `net_err`, and that of `bad` is written `bad.refused`"]),
-        ("variant_of_union", &["    > fn go() fails disk | line needs {} { fail disk.denied }", "    > fn go() fails disk | line needs {} { fail line.denied }"]),
+        ("variant_of_union", &["    > fn go() fails disk | line { fail disk.denied }", "    > fn go() fails disk | line { fail line.denied }"]),
         ("variant_of_uncovered", &["variant_of_uncovered.wave:6:28: E0111 this match does not cover `line.denied` (in `told`)"]),
-        ("name_of_two_interfaces", &["name_of_two_interfaces.wave:7:35: E0107 `left` and `right` each have a `get` for this argument, and the call does not say which (in `go`)"]),
+        ("name_of_two_interfaces", &["name_of_two_interfaces.wave:7:26: E0107 `left` and `right` each have a `get` for this argument, and the call does not say which (in `go`)"]),
         ("match_struct_error", &["match_struct_error.wave:9:23: E0111 this match does not cover `at` (in `told`)", "    fix: no pattern names the error `at`, which has no variants, so only an arm `_` covers it"]),
         ("match_open_error", &["    fix: `e` may stand for any error, so only an arm `_` covers it"]),
         ("effect_method_unknown", &["effect_method_unknown.wave:4:31: E0101 no bound of `s` has a method `drow`", "    > fn go[s: shape](x: s) needs { s.draw } { draw(x) }"]),
-        ("fails_method_unknown", &["    > fn go[s: job](x: s) fails s.run needs { } { run(x) catch _ { } }"]),
-        ("fn_type_open_stored", &["    fix: say what it may do at most, which is `needs {}` for nothing", "    > type job = struct { name: string, run: fnptr(i64) needs {} }"]),
-        ("fn_type_open_named", &["    >     let f: fn(i64) needs {} = fn(_x: i64) { }"]),
-        ("range_open", &["    fix: a range has both its ends: `v[0..b]`, `v[a..len(v)]`"]),
-        ("error_in_module", &["error_in_module/geo/units.wave:1:33: E0110 expected `i64`, found `string` (in `mile`)", "    | pub fn mile() -> i64 needs {} { \"far\" }"]),
+        ("fails_method_unknown", &["    > fn go[s: job](x: s) fails s.run { run(x) catch _ { } }"]),
+        ("range_open", &["    fix: a range has both its ends, and only between the brackets of a slice may one be left out: `v[a..]`, `v[..b]`"]),
+        ("error_in_module", &["error_in_module/geo/units.wave:1:24: E0110 expected `i64`, found `string` (in `mile`)", "    | pub fn mile() -> i64 { \"far\" }"]),
         ("module_circle", &["module_circle/geo/units.wave:1:8: E0901 these modules import each other in a circle: `land` imports `geo.units` imports `land`"]),
         ("module_circle_first", &["these modules import each other in a circle: `module_circle_first` imports `land` imports `module_circle_first`"]),
         ("module_missing", &["tests/reject/module_missing/geo/shapes.wave`"]),
         ("module_twice", &["module_twice.wave:3:8: E0902 `units` is imported twice", "module_twice.wave:2:8: the first one"]),
-        ("module_type_bare", &["    > fn f(l: units.length) -> i64 needs {} { l.n }"]),
-        ("module_type_like_module", &["    > fn f(t: tree) -> i64 needs {} { t.n }"]),
+        ("module_type_bare", &["    > fn f(l: units.length) -> i64 { l.n }"]),
+        ("module_type_like_module", &["    > fn f(t: tree) -> i64 { t.n }"]),
         ("modules_same_type_name", &["the two sides differ: `land.mile` and `sea.mile` (in `f`)"]),
         ("private_field_read", &["E0127 the field `n` of `units.length` is private to the module `units` (in `f`)", "    fix: write `pub` in front of it there, or let a public function of `units` do this"]),
         ("impl_of_neither", &["    fix: move this to `shapes` or `units`"]),
@@ -175,7 +173,7 @@ fn errors_show_the_line_and_its_repair() {
 /// What follows from a mistake that was reported is not reported again.
 #[test]
 fn one_mistake_gives_one_error() {
-    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "match_uncaught", "match_after_try", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "fn_type_open_stored", "fn_type_open_boxed", "fn_type_open_named", "fn_type_open_given", "fn_type_open_closure", "private_field_built", "private_field_taken_apart", "module_circle", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported"];
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "match_uncaught", "match_after_try", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "private_field_built", "private_field_taken_apart", "module_circle", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported"];
     let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
         let text = check(&p).1;
         (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)
@@ -257,7 +255,7 @@ fn remarks_are_made_where_due() {
 #[test]
 fn mechanical_fixes_cure_what_they_are_for() {
     let mut cured = 0;
-    let wrong = programs("tests/reject").into_iter().filter_map(|p| {
+    let wrong = ["tests/reject", "tests/remark"].into_iter().flat_map(programs).filter_map(|p| {
         let records = |p: &Path| output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["check", "--json"]).arg(p)).1;
         let before = records(&p);
         let safe = |l: &&str| l.contains(r#""class": "mechanical""#);
@@ -603,15 +601,15 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("raw", &["context", "raw.sample"], &[r##""source": "const sample: str = r#\"{\n  \"a\": [1, {}]\n}\"#"##, r#""callers": [{"def": "raw.third", "text": "let n = len(sample)"}"#]),
     // Signatures and clauses without bodies, whole types, the nearest tests that pass, and the line of each call.
     ("shop", &["context", "shop.sell"], &[r#""base": "h:"#, r#""checked": true"#, r#"{"def": "shop.item", "text": "type item = struct { name: string, count: i64 }\n    invariant count >= 0"}"#, r#""examples": [{"def": "shop.test \"a sale\"""#, r#"{"def": "shop.test \"all sales\"""#, r#""callers": [{"def": "shop.sell_all", "text": "for mut i in s.items { try sell(mut i) }"}], "omitted": []"#]),
-    ("shop", &["context", "shop.average"], &[r#""uses": [{"def": "shop.total", "text": "fn total(v: slice[i64]) -> i64 needs {}"}, {"def": "slice.len", "text": "fn len[t: any](v: slice[t]) -> i64 needs {}"}]"#]),
-    ("shop", &["context", "shop.halves"], &[r#"{"def": "shop.share", "text": "fn share(n: i64, of: i64) -> i64 needs {}\n    requires of > 0 and of < limit\n    example share(7, 2) == 3\n    traps share(7, 0)"}"#]),
+    ("shop", &["context", "shop.average"], &[r#""uses": [{"def": "shop.total", "text": "fn total(v: slice[i64]) -> i64"}, {"def": "slice.len", "text": "fn len[t: any](v: slice[t]) -> i64"}]"#]),
+    ("shop", &["context", "shop.halves"], &[r#"{"def": "shop.share", "text": "fn share(n: i64, of: i64) -> i64\n    requires of > 0 and of < limit\n    example share(7, 2) == 3\n    traps share(7, 0)"}"#]),
     // Two examples of its own are enough. One that fails is no example.
     ("shop", &["context", "shop.share"], &[r#""examples": []"#, r#"{"def": "shop.limit", "text": "const limit: i64 = 100"}"#]),
     ("shop", &["context", "shop.steps"], &[r#""examples": [], "callers": [{"def": "shop.test \"wrong\"", "text": "assert steps(3) == 4"}]"#]),
     ("shop", &["context", "shop.load"], &[r#"{"def": "fs.file", "text": "type fs.file = linear struct { }"}"#, r#"{"def": "fs.open""#]),
     ("shop", &["context", "shop.pricing for flat.price"], &[r#"{"def": "shop.cost", "text": "price(by, count)"}"#, r#"{"def": "shop.quote", "text": "price(by, 1)"}"#]),
     // A method that is known where it is called, and a function that waits for its tasks.
-    ("bells", &["context", "bells.ring"], &[r#""checked": true"#, r#"{"def": "bells.part for bell.seen", "text": "fn seen(p: bell) -> bool needs {}"}"#]),
+    ("bells", &["context", "bells.ring"], &[r#""checked": true"#, r#"{"def": "bells.part for bell.seen", "text": "fn seen(p: bell) -> bool"}"#]),
     ("bells", &["facts", "bells.ring"], &[r#"{"trap": "deadlock", "path": ["bells.ring"]}, {"trap": "cleanup", "path": ["bells.ring"]}, {"trap": "memory", "path": ["bells.ring"]}]"#, r#""task": {"bytes": "#, r#""states": "#]),
     // The frame of a function that is given from a variable comes from the heap.
     ("bells", &["facts", "bells.kept"], &[r#"{"effect": "alloc", "path": ["bells.kept"]}"#, r#"{"trap": "memory", "path": ["bells.kept"]}"#]),
@@ -623,7 +621,7 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("cores", &["facts", "cores.waits"], &[r#"{"effect": "par", "path": ["cores.waits"]}"#, r#"{"effect": "alloc", "path": ["cores.waits"]}"#, r#""cores": true}"#, r#"{"trap": "deadlock", "path": ["cores.waits"]}"#]),
     ("cores", &["facts", "cores.whole"], &[r#"{"effect": "par", "path": ["cores.whole", "cores.scale"]}"#, r#"{"trap": "memory", "path": ["cores.whole", "vec.new"]}"#]),
     // What lies in another file is named by its import, whoever asks.
-    ("../run/modules/modules", &["context", "geo.shapes.total"], &[r#"{"def": "geo.shapes.shape.area", "text": "fn area(s: self) -> i64 needs {}"}"#, r#""callers": [{"def": "modules.main""#]),
+    ("../run/modules/modules", &["context", "geo.shapes.total"], &[r#"{"def": "geo.shapes.shape.area", "text": "fn area(s: self) -> i64"}"#, r#""callers": [{"def": "modules.main""#]),
     ("../run/modules/modules", &["context", "modules.read"], &[r#"{"def": "jobs.err", "text": "pub type err = enum { bad(string), worse }"}"#, r#"{"def": "modules.err", "text": "type err = enum { bad(i64), odd }"}"#]),
     ("../run/modules/modules", &["facts", "geo.shapes.show for square.show"], &[r#"{"trap": "overflow", "path": ["geo.shapes.show for square.show", "geo.shapes.shape for square.area"]}"#]),
     ("../run/modules/modules", &["facts", "total"], &[r#"its full name is `geo.shapes.total`"#]),
@@ -641,7 +639,7 @@ const ASKED: &[(&str, &[&str], &[&str])] = &[
     ("labels", &["facts", "labels.label"], &[r#"{"trap": "overflow", "path": ["labels.label", "labels.show for price.show"]}"#]),
     ("labels", &["facts", "labels.any_label"], &[r#"{"trap": "in how a `t` is shown", "path": ["labels.any_label"]}"#]),
     // A wrong body still has a context. Nothing ran, so there are no examples.
-    ("broken", &["context", "broken.half"], &[r#""checked": false"#, r#""uses": [{"def": "broken.one", "text": "fn one() -> i64 needs {}"}]"#, r#""examples": []"#, r#""callers": [{"def": "broken.test \"half\"""#]),
+    ("broken", &["context", "broken.half"], &[r#""checked": false"#, r#""uses": [{"def": "broken.one", "text": "fn one() -> i64"}]"#, r#""examples": []"#, r#""callers": [{"def": "broken.test \"half\"""#]),
 ];
 
 #[test]
@@ -921,8 +919,14 @@ fn every_module_is_explained() {
         let name = p.file_stem().unwrap().to_str().unwrap();
         let (_, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).args(["explain", name]));
         let own = std::fs::read_to_string(&p).unwrap();
-        let mut heads = own.lines().filter(|l| l.starts_with("pub ")).map(|l| l.split_once("} { ").map_or(l.trim_end_matches([' ', '{']), |(head, _)| &l[..head.len() + 1]));
-        heads.find(|l| !text.contains(l)).map(|l| format!("{name} lacks {l}: {text}"))
+        // A body on the same line begins behind the clause, or at the first brace where there is none.
+        let head = |l: &str| match l.split_once("} { ") {
+            Some((head, _)) => l[..head.len() + 1].to_string(),
+            None if l.contains("needs {") => l.trim_end_matches([' ', '{']).to_string(),
+            None => l.split(" { ").next().unwrap().trim_end_matches([' ', '{']).to_string(),
+        };
+        let mut heads = own.lines().filter(|l| l.starts_with("pub ")).map(head);
+        heads.find(|l| !text.contains(l.as_str())).map(|l| format!("{name} lacks {l}: {text}"))
     });
     report(wrong.collect());
 }
@@ -979,11 +983,11 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/mut_fn_in_a_variable", &[], "3\n2\n5\n6\n11\n", 0),
     ("tests/run/lifted", &[], "break 8 20134\nreturn 0 12034\nfail -1 12034\ncontinue 8 23014\nonce 7 12304\nall 8 23014\ntrue 0321\n2031 210\ntrue 0231\nfalse 2301\n", 0),
     ("tests/run/pushed_in_loops", &[], "8353760180455363601 1197 -4427348674755936910\nboth 206 79402681585151559 -100 2\n20: 21, a text that is long enough for the heap 20\n[250, 251, 252, 253, 254]\nfits: 200000\n", 0),
-    ("tests/run/place_in_loop", &[], "218 [0a, 1b]\n[0, 6, 14, 24]\n0: [0, 6, 14]\n1: [24]\n0 one\n2 three\n0 0 998001 332833500\nodd at 2\n[1.0, 3.5, 8.0]\n[0, 6, 214, 324]\n", 0),
-    ("tests/run/place_in_loop", &["x"], "218 [0a, 1b]\n[0, 6, 14, 24]\n0: [0, 6, 14]\n1: [24]\n0 one\n2 three\n0 0 998001 332833500\nodd at 2\n[1.0, 3.5, 8.0]\n[0, 6, 214, 324]\n", 101),
+    ("tests/run/place_in_loop", &[], "218 [\"0a\", \"1b\"]\n[0, 6, 14, 24]\n0: [0, 6, 14]\n1: [24]\n0 one\n2 three\n0 0 998001 332833500\nodd at 2\n[1.0, 3.5, 8.0]\n[0, 6, 214, 324]\n", 0),
+    ("tests/run/place_in_loop", &["x"], "218 [\"0a\", \"1b\"]\n[0, 6, 14, 24]\n0: [0, 6, 14]\n1: [24]\n0 one\n2 three\n0 0 998001 332833500\nodd at 2\n[1.0, 3.5, 8.0]\n[0, 6, 214, 324]\n", 101),
     ("tests/run/own_before_library", &[], "refused\nexhausted\nreached\nno name\ntrue\n", 0),
     ("tests/run/asked_by_flags", &["a"], "false false 4 lines\nnone a none []\n", 0),
-    ("tests/run/asked_by_flags", &["-ij7", "a", "b", "c", "--out=x", "d"], "true false 7 lines\nsome(x) a some(b) [c, d]\n", 0),
+    ("tests/run/asked_by_flags", &["-ij7", "a", "b", "c", "--out=x", "d"], "true false 7 lines\nsome(\"x\") a some(\"b\") [\"c\", \"d\"]\n", 0),
     ("tests/run/asked_by_flags", &["--version"], "find 1.2\n", 0),
     ("tests/run/asked_by_flags", &["--jbs", "3"], "", 2),
     ("tests/run/asked_by_flags", &["odd"], "", 2),
@@ -991,7 +995,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/asked_by_flags", &["misspelt"], "", 101),
     ("tests/run/asked_by_flags", &["other"], "", 101),
     ("tests/run/number_in_a_type", &[], "32 3 2 digest(bytes: [1, 2, 3])\n", 0),
-    ("tests/run/array_from_fn", &[], "0 a name that lies on the heap, 0\n1 a name that lies on the heap, 1\n4 a name that lies on the heap, 2\nasked for 0\nasked for 1\nasked for 2\nno 2\nasked for 0\nno 0\nasked for 0\nasked for 1\nasked for 2\nasked for 3\na name that lies on the heap, 3\n[2, 4, 8, 16, 32, 64] [0, 3, 6, 9] 0\n[none, some(1)]\n", 0),
+    ("tests/run/array_from_fn", &[], "0 a name that lies on the heap, 0\n1 a name that lies on the heap, 1\n4 a name that lies on the heap, 2\nasked for 0\nasked for 1\nasked for 2\nno 2\nasked for 0\nno 0\nasked for 0\nasked for 1\nasked for 2\nasked for 3\na name that lies on the heap, 3\n[2, 4, 8, 16, 32, 64] [0, 3, 6, 9] 0\n[none, some(\"1\")]\n", 0),
     ("tests/run/append_moved", &[], "true\n0 a 0\n1 b 1\n2 d 0\n2\n", 0),
     ("tests/run/joined", &[], "560 true true\n12671 true true\n6 true\n[] [1, 2, 3]\n", 0),
     ("tests/run/sorted", &[], "40003 texts, true\ntrue true\ntrue true\ntrue\n6999 first\n", 0),
@@ -1003,31 +1007,31 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/behind_the_loop", &["x"], "3 [1, 4, 7, 3, 9, 6] [0, 19, 15, 17] 9 6 12 5 12 4\n", 101),
     ("tests/run/around_the_end", &[], "2682 0 0\none one 0\n", 0),
     ("tests/run/sixteen", &[], "3 2 1 0 16 16 16 16 16 15 14 13 12 11 10 \n16\n", 0),
-    ("tests/run/queues", &[], "job(due: -6, name: rest)\nrest, 5 left\ncook, 4 left\nread, 3 left\nwash, 2 left\nsleep, 1 left\neat, 0 left\n[f9, f6] 9 b1!\nf3\nf0\nb1!\nb2\nb4\nb5\nb7\nb8\nb10\n0 1 2 -9-3-4-5-6-7-8\n", 0),
+    ("tests/run/queues", &[], "job(due: -6, name: \"rest\")\nrest, 5 left\ncook, 4 left\nread, 3 left\nwash, 2 left\nsleep, 1 left\neat, 0 left\n[\"f9\", \"f6\"] 9 b1!\nf3\nf0\nb1!\nb2\nb4\nb5\nb7\nb8\nb10\n0 1 2 -9-3-4-5-6-7-8\n", 0),
     ("tests/run/box_taken_apart", &[], "1 token 1\nl 0\n3 token 3\n5 token 4 of note\ntoken 0\ntoken 0\ntoken 1!\nno 2\n", 0),
     ("tests/run/limits_reached", &[], "5 1\n1e-45 3.4028235e38 5e-324 1.7976931348623157e308 0.0 0.0001 10 255 3\nnone\n", 0),
     ("tests/run/seen_characters", &[], "نمی\u{200c}خواهم 👩\u{200d}💻 ❤\u{fe0f}\nanother\n", 0),
     ("tests/run/par_errors", &[], "big 30\nsmall 40\nsmall 40\nbig(78)\n", 0),
     ("tests/run/par_for", &[], "0 256000\n10 17\n14984\nodd 201\n", 0),
-    ("tests/run/modules/modules", &[], "point(x: 3, tag: own)\nshapes.point(x: 4, y: 5)\nown bad 7\ntheir bad x\nbusy\nfine\n20 5 10\na point 3 their point 20\n20 8 true\na\nb\n2\n4 tree(value: 0, kids: [tree(value: 3, kids: []), tree(value: 1, kids: [])])\n6\nsq9\n", 0),
+    ("tests/run/modules/modules", &[], "point(x: 3, tag: \"own\")\nshapes.point(x: 4, y: 5)\nown bad 7\ntheir bad x\nbusy\nfine\n20 5 10\na point 3 their point 20\n20 8 true\na\nb\n2\n4 tree(value: 0, kids: [tree(value: 3, kids: []), tree(value: 1, kids: [])])\n6\nsq9\n", 0),
     ("tests/run/module_exports/module_exports", &[], "shrinks\n16.0 2.0 25.0\n", 0),
-    ("tests/run/module_fields/module_fields", &[], "5 3 15 mine purse(cents: 15, label: mine) 15\nsmall 5\n", 0),
+    ("tests/run/module_fields/module_fields", &[], "5 3 15 mine purse(cents: 15, label: \"mine\") 15\nsmall 5\n", 0),
     ("tests/run/module_names/module_names", &[], "point(x: 1) main.point(x: 2) printf.point(x: 3)\n2 40 600\n1 10 100\n2 11 101 1001\ntrue false true\n[main.point(x: 2)] [printf.point(x: 3)]\n2\n", 0),
     ("tests/run/module_methods/module_methods", &[], "5 8 16 100\n", 0),
     ("tests/run/module_opens/module_opens", &[], "1 one\n20 two\n23 21\n8 15\n6 4950\n4950\n700 801\n", 0),
     ("tests/tasks/par", &[], "1124750\n", 0),
-    ("tests/tasks/isolates_ask", &[], "[word 0, word 1, word 2] 3 word word 28 6; [] 0 nothing word 0 0; gone(word -1); [word 0, word 1, word 2, word 3, word 4] 5 word word 124 10; \n0 times: 0, and 0 in all\n1 times: 0, and 1 in all\n1000 times: 499500, and 1001 in all\n45\n3\nno 4, closure 4, no 4\nkept 0, nothing for 1, kept 2\ntrapped, after 7\n-1\n3002\n3\n-2\n1 two: 2 <some(a)>, 1  gone(1)\n2\n8000000\nthe work ends, with asked\ntimed_out\nthe function ends, with a asked\nthe work ends, with asked\ntimed_out\nthe function ends, with a asked\nthe work has an answer to a asked\nthe work ends, with asked\ntimed_out\nthe function ends, with a asked\nthe work has an answer to a asked\nthe work ends, with asked\nin time\n", 0),
+    ("tests/tasks/isolates_ask", &[], "[\"word 0\", \"word 1\", \"word 2\"] 3 word word 28 6; [] 0 nothing word 0 0; gone(\"word -1\"); [\"word 0\", \"word 1\", \"word 2\", \"word 3\", \"word 4\"] 5 word word 124 10; \n0 times: 0, and 0 in all\n1 times: 0, and 1 in all\n1000 times: 499500, and 1001 in all\n45\n3\nno 4, closure 4, no 4\nkept 0, nothing for 1, kept 2\ntrapped, after 7\n-1\n3002\n3\n-2\n1 two: 2 <some(\"a\")>, 1  gone(\"1\")\n2\n8000000\nthe work ends, with asked\ntimed_out\nthe function ends, with a asked\nthe work ends, with asked\ntimed_out\nthe function ends, with a asked\nthe work has an answer to a asked\nthe work ends, with asked\ntimed_out\nthe function ends, with a asked\nthe work has an answer to a asked\nthe work ends, with asked\nin time\n", 0),
     ("tests/tasks/polls", &[], "empty\ntrue false\nitem one\nitem two\nitem three\nempty\nitem last\nover\n[0, 1, 2]\n[3, 4, 5]\n[6]\n6\n", 0),
-    ("tests/tasks/for_await", &[], "a\nb\nsome(long) [d] []\n144\ngot 0\ngot 1\ngot 2\n10 -1\nin a box\n", 0),
-    ("tests/run/list_literals", &[], "[a3, b3, c] [even 2, even 4] [odd(5)]\n[[1, 2], [9], [3]] true leaf\n1\n2\n3 s 0\n", 0),
+    ("tests/tasks/for_await", &[], "a\nb\nsome(\"long\") [\"d\"] []\n144\ngot 0\ngot 1\ngot 2\n10 -1\nin a box\n", 0),
+    ("tests/run/list_literals", &[], "[\"a3\", \"b3\", \"c\"] [\"even 2\", \"even 4\"] [\"odd(5)\"]\n[[1, 2], [9], [3]] true leaf\n1\n2\n3 s 0\n", 0),
     ("tests/run/list_literals_open", &[], "", 0),
-    ("tests/run/bytes_as_text", &[], "0..0 [] 0\n0..1 [ ] 1\n0..2 [ h] 2\n0..4 [ hé] 4\n0..7 [ hé€] 7\n0..11 [ hé€😀] 11\n0..12 [ hé€😀 ] 12\n1..1 [] 0\n1..2 [h] 1\n1..4 [hé] 3\n1..7 [hé€] 6\n1..11 [hé€😀] 10\n1..12 [hé€😀 ] 11\n2..2 [] 0\n2..4 [é] 2\n2..7 [é€] 5\n2..11 [é€😀] 9\n2..12 [é€😀 ] 10\n3..3 [] 0\n4..4 [] 0\n4..7 [€] 3\n4..11 [€😀] 7\n4..12 [€😀 ] 8\n5..5 [] 0\n6..6 [] 0\n7..7 [] 0\n7..11 [😀] 4\n7..12 [😀 ] 5\n8..8 [] 0\n9..9 [] 0\n10..10 [] 0\n11..11 [] 0\n11..12 [ ] 1\nnone\nnone\nnone\nnone\nas it is none € [] 1\n[page, pAge, pABe]\na blob\n", 0),
+    ("tests/run/bytes_as_text", &[], "0..0 [] 0\n0..1 [ ] 1\n0..2 [ h] 2\n0..4 [ hé] 4\n0..7 [ hé€] 7\n0..11 [ hé€😀] 11\n0..12 [ hé€😀 ] 12\n1..1 [] 0\n1..2 [h] 1\n1..4 [hé] 3\n1..7 [hé€] 6\n1..11 [hé€😀] 10\n1..12 [hé€😀 ] 11\n2..2 [] 0\n2..4 [é] 2\n2..7 [é€] 5\n2..11 [é€😀] 9\n2..12 [é€😀 ] 10\n3..3 [] 0\n4..4 [] 0\n4..7 [€] 3\n4..11 [€😀] 7\n4..12 [€😀 ] 8\n5..5 [] 0\n6..6 [] 0\n7..7 [] 0\n7..11 [😀] 4\n7..12 [😀 ] 5\n8..8 [] 0\n9..9 [] 0\n10..10 [] 0\n11..11 [] 0\n11..12 [ ] 1\nnone\nnone\nnone\nnone\nas it is none € [] 1\n[\"page\", \"pAge\", \"pABe\"]\na blob\n", 0),
     ("tests/run/part_changed", &[], "17 72 7\n77 7 9\n[0, 7, 9, 3, 4, 5]\n", 0),
-    ("tests/run/room_handed_over", &[], "none 0 1 last last\nitem 0 1 1 last last\nitem 4 5 5 item 0 last\nitem 39 40 40 item 0 last\nitem 199 200 200 item 0 last\n[0, 1]\n3 [d]\n0 [n0, n1, n2] true\n0 [n0, n1, n2] true\n0 [n0, n1, n2] true\ntoken 1\ntoken 2\ntoken 3\n", 0),
-    ("tests/run/swap_places", &[], "[b, c] [a] [8, 7, 4, 1]\ntoken 2\ntoken 1\n[[4, 2], [3, 1]]\n", 0),
+    ("tests/run/room_handed_over", &[], "none 0 1 last last\nitem 0 1 1 last last\nitem 4 5 5 item 0 last\nitem 39 40 40 item 0 last\nitem 199 200 200 item 0 last\n[0, 1]\n3 [\"d\"]\n0 [\"n0\", \"n1\", \"n2\"] true\n0 [\"n0\", \"n1\", \"n2\"] true\n0 [\"n0\", \"n1\", \"n2\"] true\ntoken 1\ntoken 2\ntoken 3\n", 0),
+    ("tests/run/swap_places", &[], "[\"b\", \"c\"] [\"a\"] [8, 7, 4, 1]\ntoken 2\ntoken 1\n[[\"4\", \"2\"], [\"3\", \"1\"]]\n", 0),
     ("tests/run/errors_in_order/errors_in_order", &[], "0 0 false\n0 1 true\n0 2 true\n1 0 false\n1 1 false\n1 2 true\n2 0 false\n2 1 false\n2 2 false\n", 0),
-    ("tests/run/other_orders", &[], "[home, shop, mill]\npear\nfig\napple\n[score(points: ordered.down(value: 30), name: Ann), score(points: ordered.down(value: 20), name: Bo), score(points: ordered.down(value: 20), name: Cy)] 2 1\n0.5 2\n-0.0 1\n0.0 1\nNaN 2\ntrue true\n", 0),
-    ("tests/run/loops_that_take", &[], "[a, bc]\nok(long one) err(odd(!)) ok(none)\n8\n[a, b, c] [1, 2, 3, 4]\n499500\n[d, e, g!]\n", 0),
+    ("tests/run/other_orders", &[], "[\"home\", \"shop\", \"mill\"]\npear\nfig\napple\n[score(points: ordered.down(value: 30), name: \"Ann\"), score(points: ordered.down(value: 20), name: \"Bo\"), score(points: ordered.down(value: 20), name: \"Cy\")] 2 1\n0.5 2\n-0.0 1\n0.0 1\nNaN 2\ntrue true\n", 0),
+    ("tests/run/loops_that_take", &[], "[\"a\", \"bc\"]\nok(\"long one\") err(odd(\"!\")) ok(\"none\")\n8\n[\"a\", \"b\", \"c\"] [1, 2, 3, 4]\n499500\n[\"d\", \"e\", \"g!\"]\n", 0),
     ("tests/run/who_needs_whom", &[], "ast: parse lex ast check types emit main lint\ncheck: check emit main lint\nmain: main\nnobody:\nlint begins like another\n7 true false\n", 0),
     ("tests/run/given_on_one_path", &[], "if true: gone\nelse: gone\nelse: gone\nelse false: gone\nif false: gone\n  in the arm: 5\nelse: 7\nelse: gone\nelse true: gone\nmatch w: gone\nw\nafter: gone\nmatch 9: gone\n9\nafter: gone\nmatch 4: gone\n4\nafter: gone\nmatch 1: gone\n1\nafter: gone\nb\nafter: gone\na\nafter: gone\nmatch y: gone\ny\nafter: gone\nerrdefer 0: gone\nfailed 0: gone\nfailed 0: gone\nerrdefer 1: gone\nfailed 1: gone\nfailed 1: gone\nfailed 2: 9\nfailed 2: gone\nwith [12]: gone\nlookup 0: gone\nwith [1]: gone\nlookup 5: gone\n1\niter true: gone\n2\niter true: gone\naccess true: gone\n1\niter false: gone\n2\niter false: gone\naccess false: gone\ndeferred 0: still there\n0 s\ndeferred 1: still there\n1 spare\ndeferred 2: still there\n9 none\nnew 0: still there\nnew 2: 3\nnew 3: still there\n", 0),
     ("tests/tasks/given_on_one_path", &[], "older true: none\nnewer true: none\ngot 1\nover true\nfailed true\nover\na\nnewer false: none\nolder false: none\nover false\nfailed false\nover\nnone\n", 0),
@@ -1062,16 +1066,16 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("examples/merge", &["/does/not/exist", HELLO], "", 1),
     ("examples/merge", &["/does/not/exist", "/nor/this"], "", 1),
     ("tests/run/isolates", &[], "trapped\nat 1, 1000\nat 2, 500\n5 8\n[3, 3, 3, 0, 0, 3, 3, 3]\n", 0),
-    ("tests/run/routes", &[], "ok(/all: /all /none)\nerr(refused)\nno route\nok(home)\n", 0),
+    ("tests/run/routes", &[], "ok(\"/all: /all /none\")\nerr(refused)\nno route\nok(\"home\")\n", 0),
     ("tests/run/containers", &[], "a\nb\nd\ne\nf\ng\n", 0),
     ("tests/run/errdefer_again", &[], "once 0\n  errdefer: old\n  failed\nonce 1\n  given away: old\n  failed\nonce 2\n  given away: old\n  errdefer: new\n  failed\nonce 3\n  given away: old\n  end: new\n  failed\nonce 4\n  given away: old\n  end: new\nrounds\n  round 0: old\n  round 1: after 0\n  errdefer: after 1\n  failed\ntwo\n  second: old\n  failed\n", 0),
     ("tests/run/blocks", &["0"], "<\n(\ns\n0\n)\n,\n>\nd\n000a\n", 0),
-    ("tests/run/blocks", &["1"], "<\n(\ns\n0\n)\n,\n>\nr\n<\n(\ns\n1\n)\n,\n>\nr\nd\n[a, b] 2\n", 0),
-    ("tests/run/blocks", &["2"], "<\n(\ns\n0\n)\n(\ns\n0\n)\nk0\n,\n(\ns\n0\n)\n(\ns\n0\n)\nk1\n,\n>\nr\n<\n(\ns\n1\n)\n(\ns\n1\n)\nk0\n,\n(\ns\n1\n)\n(\ns\n1\n)\nk1\n,\n>\nr\nd\n[a, b] 8\n", 0),
+    ("tests/run/blocks", &["1"], "<\n(\ns\n0\n)\n,\n>\nr\n<\n(\ns\n1\n)\n,\n>\nr\nd\n[\"a\", \"b\"] 2\n", 0),
+    ("tests/run/blocks", &["2"], "<\n(\ns\n0\n)\n(\ns\n0\n)\nk0\n,\n(\ns\n0\n)\n(\ns\n0\n)\nk1\n,\n>\nr\n<\n(\ns\n1\n)\n(\ns\n1\n)\nk0\n,\n(\ns\n1\n)\n(\ns\n1\n)\nk1\n,\n>\nr\nd\n[\"a\", \"b\"] 8\n", 0),
     ("tests/run/blocks", &["3"], "<\n(\nf\ns\n0\n)\n,\n>\ne\nd\nbad\n", 0),
     ("tests/run/blocks", &["4"], "<\n(\nf\ns\n0\n)\n,\n>\ne\nd\nbad\n", 0),
     ("tests/run/blocks", &["5"], "<\n(\ns\n0\n)\n,\n>\nd\nouter\n", 0),
-    ("tests/run/blocks", &["6"], "<\n(\ns\n0\n)\nn\n(\ns\n0\n)\nn\nk0\n,\n(\ns\n0\n)\nn\n(\ns\n0\n)\nn\nk1\n,\n>\nr\n<\n(\ns\n1\n)\nn\n(\ns\n1\n)\nn\nk0\n,\n(\ns\n1\n)\nn\n(\ns\n1\n)\nn\nk1\n,\n>\nr\nd\n[aokokokok, bokokokok] 8\n", 0),
+    ("tests/run/blocks", &["6"], "<\n(\ns\n0\n)\nn\n(\ns\n0\n)\nn\nk0\n,\n(\ns\n0\n)\nn\n(\ns\n0\n)\nn\nk1\n,\n>\nr\n<\n(\ns\n1\n)\nn\n(\ns\n1\n)\nn\nk0\n,\n(\ns\n1\n)\nn\n(\ns\n1\n)\nn\nk1\n,\n>\nr\nd\n[\"aokokokok\", \"bokokokok\"] 8\n", 0),
     ("examples/jq", &["-c", ".[] | select(.born < 1900)", PEOPLE], "{\"name\":\"Ann\",\"born\":1815.0,\"tags\":[\"maths\",\"café\"]}\n", 0),
     ("examples/jq", &["{oldest: .[0].name, n: length}", PEOPLE], "{\n  \"oldest\": \"Ann\",\n  \"n\": 2\n}\n", 0),
     ("examples/jq", &[".[].name.x", PEOPLE], "", 5),
@@ -1080,7 +1084,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/bodies", &[], "1 -2 red\n", 0),
     ("tests/run/small_functions", &[], "513 1 72623859790382856 578437695752307201 18 3 4\n[4, 24, 32, 255, 7]\n3 7\n", 0),
     ("tests/run/sorting", &[], "1 0\n2 1\n3 2\n4 3\n5 4\n6 5\n7 6\n8 7\n9 8\n10 9\n11 10\n12 11\n13 12\n14 13\n15 14\n16 15\n17 16\n18 17\n19 18\n20 19\n21 20\n21 19\n21 20\n22 19\n23 22\n23 19\n20 18\n20 0\n22 18\n20 1\n22 17\n20 2\n22 16\n21 2\n22 15\n21 3\n23 15\n21 4\n23 14\n21 5\n23 13\n21 6\n23 12\n21 7\n19 12\n19 7\n19 8\n19 9\n", 0),
-    ("tests/run/text_in_place", &[], "e(s)d(s) err(odd(3))\nd(s) ok(1)\ne(s14223)d(s14223) err(odd(1))\nd(s18243425) ok(9)\n  said 00\n  said 10\n  said 21\n  said 00\nodd(1)1\n  said 00\n  said 10\n  said 21\n  said 00\ntp[p, second]2b02\n2\na73a7!\n3012012\nshort3\n", 0),
+    ("tests/run/text_in_place", &[], "e(s)d(s) err(odd(3))\nd(s) ok(1)\ne(s14223)d(s14223) err(odd(1))\nd(s18243425) ok(9)\n  said 00\n  said 10\n  said 21\n  said 00\nodd(1)1\n  said 00\n  said 10\n  said 21\n  said 00\ntp[\"p\", \"second\"]2b02\n2\na73a7!\n3012012\nshort3\n", 0),
     ("tests/run/audit_release", &[], "-1\n", 0),
     ("tests/run/writing", &[], "é one\ntwo.\n", 0),
     ("examples/search", &["hello", "tests/hello.txt", "tests/people.json"], "", 1),
@@ -1456,7 +1460,7 @@ fn programs_as_shipped_print_the_same() {
 
 /// What `tests/run/module_traps` says on the way out when it is given a word, each `@` followed by a place in `geo/steps.wave`.
 const PLACES: &[(&str, &str)] = &[
-    ("over", "@:7:5: 200\n@:4:33: trap: 200 + 100 does not fit in `u8`\n"),
+    ("over", "@:7:5: 200\n@:4:24: trap: 200 + 100 does not fit in `u8`\n"),
     ("down", "@:17:4: trap: the stack is full: 10000 calls deep, in `deeper`\n"),
     ("contract", "@:12:14: trap: this `requires` of `half` is false: the sides are 3 and 3\n"),
     ("here", "#:9:29: trap: 4 + 9223372036854775807 does not fit in `i64`\n"),

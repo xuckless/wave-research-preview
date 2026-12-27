@@ -1,2 +1,2 @@
 const limit: i64 = 3
-fn f(x: i64) -> bool needs {} { x == limit }
+fn f(x: i64) -> bool { x == limit }

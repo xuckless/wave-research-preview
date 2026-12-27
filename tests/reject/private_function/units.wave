@@ -1,3 +1,3 @@
-pub fn double(n: i64) -> i64 needs {} { scale(n) }
+pub fn double(n: i64) -> i64 { scale(n) }
 
-fn scale(n: i64) -> i64 needs {} { n * 2 }
+fn scale(n: i64) -> i64 { n * 2 }

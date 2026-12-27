@@ -1,2 +1,2 @@
 // E0103 vec takes a type
-fn f(v: vec[3]) needs {} { }
+fn f(v: vec[3]) { }

@@ -1,5 +1,5 @@
 // E0114 a return in a block of a deferred statement leaves the function a second time
-fn f(b: bool) -> i64 needs {} {
+fn f(b: bool) -> i64 {
     defer { if b { return 7 } }
     1
 }

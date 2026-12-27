@@ -4,7 +4,7 @@ import math
 
 // The number that `s` is in a base from 2 to 36, whose digits above 9 are letters of either size. Nothing if it has
 // anything else in it, such as a sign, or does not fit.
-pub fn parse_in(s: str, base: i64) -> option[u64] needs {}
+pub fn parse_in(s: str, base: i64) -> option[u64]
     requires 2 <= base and base <= 36
     example parse_in("ff", 16) == some(255)
     example parse_in("102", 2) == none
@@ -120,7 +120,7 @@ fn push_digits(out: mut vec[u8], x: u64, digits: i64) needs { alloc } {
 }
 
 // Moves the point behind so many digits, and gives what is in front of it then.
-fn times(parts: mut slice[u64], digits: i64) -> u64 needs {} {
+fn times(parts: mut slice[u64], digits: i64) -> u64 {
     var by: u64 = 1
     for _ in 0..digits { by *= 10 }
     var over: u64 = 0
@@ -134,7 +134,7 @@ fn times(parts: mut slice[u64], digits: i64) -> u64 needs {} {
 }
 
 // Whether what is left is more than half, or half and the last digit is odd.
-fn rounds_up(parts: slice[u64], odd: bool) -> bool needs {} {
+fn rounds_up(parts: slice[u64], odd: bool) -> bool {
     if len(parts) == 0 or parts[0] < 0x8000_0000 { return false }
     if parts[0] > 0x8000_0000 or odd { return true }
     for i in 1..len(parts) { if parts[i] != 0 { return true } }

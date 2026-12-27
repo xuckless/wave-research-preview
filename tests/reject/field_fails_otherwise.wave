@@ -1,5 +1,5 @@
 // E0110 a pointer in a variable holds nothing but which function it is, so it cannot begin to fail in a field
 type bad = enum { low }
-type route = struct { run: fnptr(i64) -> i64 fails bad needs {} }
+type route = struct { run: fnptr(i64) -> i64 fails bad }
 
-fn kept(run: fnptr(i64) -> i64 needs {}) -> route needs {} { route(run: run) }
+fn kept(run: fnptr(i64) -> i64) -> route { route(run: run) }

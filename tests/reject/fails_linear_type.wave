@@ -1,2 +1,2 @@
 // E0401 `e` may be linear, and an error may be dropped
-fn give[e: any](x: move e) fails e needs {} { fail x }
+fn give[e: any](x: move e) fails e { fail x }

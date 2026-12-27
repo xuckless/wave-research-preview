@@ -1,4 +1,4 @@
 import geo.land
 import geo.sea
 
-fn f() -> i64 needs {} { land.mile + sea.mile }
+fn f() -> i64 { land.mile + sea.mile }

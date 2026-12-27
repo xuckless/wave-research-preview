@@ -1,2 +1,2 @@
 // E0101 nothing has this name
-fn f() -> i64 needs {} { missing }
+fn f() -> i64 { missing }

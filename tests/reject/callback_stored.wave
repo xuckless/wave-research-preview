@@ -1,7 +1,7 @@
 // E0806 it may run only during the call that it is given to
-extern fn twice(n: i64) -> i64 needs {} { n * 2 }
+extern fn twice(n: i64) -> i64 { n * 2 }
 
-fn f() -> i64 needs {} {
+fn f() -> i64 {
     let g = twice
     g(2)
 }

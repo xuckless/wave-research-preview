@@ -46,28 +46,28 @@ type timed_out = enum { timed_out } derives eq, show
 type isolate.ended = enum { trapped, too_much, too_late, no_place } derives eq, show
 
 interface core {
-    fn min[t: number](a: t, b: t) -> t needs {}
-    fn max[t: number](a: t, b: t) -> t needs {}
-    fn abs[t: number](a: t) -> t needs {}
-    fn checked_add[t: number](a: t, b: t) -> option[t] needs {}
-    fn checked_sub[t: number](a: t, b: t) -> option[t] needs {}
-    fn checked_mul[t: number](a: t, b: t) -> option[t] needs {}
-    fn dbg[t: show](x: t) needs {}
-    fn replace[t: any](place: mut t, new: move t) -> t needs {}
+    fn min[t: number](a: t, b: t) -> t
+    fn max[t: number](a: t, b: t) -> t
+    fn abs[t: number](a: t) -> t
+    fn checked_add[t: number](a: t, b: t) -> option[t]
+    fn checked_sub[t: number](a: t, b: t) -> option[t]
+    fn checked_mul[t: number](a: t, b: t) -> option[t]
+    fn dbg[t: show](x: t)
+    fn replace[t: any](place: mut t, new: move t) -> t
     // For two of one container, `swap` and `pair` take their places.
-    fn swap_places[t: any](a: mut t, b: mut t) needs {}
-    fn ms(n: i64) -> clock.duration needs {}
-    fn sec(n: i64) -> clock.duration needs {}
+    fn swap_places[t: any](a: mut t, b: mut t)
+    fn ms(n: i64) -> clock.duration
+    fn sec(n: i64) -> clock.duration
     // So many MiB, in bytes.
-    fn mb(n: i64) -> i64 needs {}
+    fn mb(n: i64) -> i64
 }
 /// What `"{x}"` calls for a type that says itself how it looks. `out` is empty each time.
 interface show {
     fn show(x: self, out: mut string) needs { alloc }
 }
 interface option {
-    fn is_some[t: any](o: option[t]) -> bool needs {}
-    fn unwrap_or[t](o: move option[t], other: move t) -> t needs {}
+    fn is_some[t: any](o: option[t]) -> bool
+    fn unwrap_or[t](o: move option[t], other: move t) -> t
 }
 interface vec {
     fn new[t: any]() -> vec[t] needs { alloc }
@@ -78,36 +78,36 @@ interface vec {
     fn append[t](v: mut vec[t], more: slice[t]) needs { alloc }
     // Puts all of `more` behind what is there, and copies nothing that an element owns.
     fn append_moved[t: any](v: mut vec[t], more: move vec[t]) needs { alloc }
-    fn pop[t: any](v: mut vec[t]) -> t needs {}
+    fn pop[t: any](v: mut vec[t]) -> t
     fn insert_at[t: any](v: mut vec[t], i: i64, x: move t) needs { alloc }
-    fn remove_at[t: any](v: mut vec[t], i: i64) -> t needs {}
-    fn clear[t](v: mut vec[t]) needs {}
+    fn remove_at[t: any](v: mut vec[t], i: i64) -> t
+    fn clear[t](v: mut vec[t])
     // With whatever places the `buf` had left. Nothing is copied.
-    fn from_buf[t: any](b: move buf[t]) -> vec[t] needs {}
+    fn from_buf[t: any](b: move buf[t]) -> vec[t]
     fn drain[t: any](c: move vec[t], f: mut fn(move t)) needs { await f }
 }
 interface slice {
-    fn len[t: any](v: slice[t]) -> i64 needs {}
-    fn swap[t: any](v: mut slice[t], i: i64, j: i64) needs {}
+    fn len[t: any](v: slice[t]) -> i64
+    fn swap[t: any](v: mut slice[t], i: i64, j: i64)
     // Takes the element at `i` out for as long as the block of the `with` runs, and puts it back into the place that is free
     // then, however the block ends. To move one element past others, this copies each only once.
-    fn lift[t: order](v: mut slice[t], i: i64) -> mut slice.gap[t] from v needs {}
+    fn lift[t: order](v: mut slice[t], i: i64) -> mut slice.gap[t] from v
     // The element that was taken out.
-    fn lifted[t: order](g: slice.gap[t]) -> t from g needs {}
+    fn lifted[t: order](g: slice.gap[t]) -> t from g
     // Moves the element at `k` into the free place, and `k` is the free one then. What `g[k]` shows there stays as it was.
-    fn pull[t: order](g: mut slice.gap[t], k: i64) needs {}
-    fn sort[t: order](v: mut slice[t]) needs {}
+    fn pull[t: order](g: mut slice.gap[t], k: i64)
+    fn sort[t: order](v: mut slice[t])
     fn sort_by[t](v: mut slice[t], less: fn(t, t) -> bool) needs { less }
-    fn count[t: eq](v: slice[t], x: t) -> i64 needs {}
-    fn sum[t: number](v: slice[t]) -> t needs {}
-    fn dot[t: number](a: slice[t], b: slice[t]) -> t needs {}
-    fn pair[t: any](v: mut slice[t], i: i64, j: i64) -> mut slice.two[t] from v needs {}
-    fn split[t: any](v: mut slice[t], k: i64) -> mut slice.two[slice[t]] from v needs {}
-    fn chunks[t: any](v: mut slice[t], k: i64) -> mut items[slice[t]] from v needs {}
+    fn count[t: eq](v: slice[t], x: t) -> i64
+    fn sum[t: number](v: slice[t]) -> t
+    fn dot[t: number](a: slice[t], b: slice[t]) -> t
+    fn pair[t: any](v: mut slice[t], i: i64, j: i64) -> mut slice.two[t] from v
+    fn split[t: any](v: mut slice[t], k: i64) -> mut slice.two[slice[t]] from v
+    fn chunks[t: any](v: mut slice[t], k: i64) -> mut items[slice[t]] from v
     // Compares secrets: once compiled, its time depends on the lengths alone, and not on where the bytes differ.
-    fn same_bytes(a: slice[u8], b: slice[u8]) -> bool needs {}
+    fn same_bytes(a: slice[u8], b: slice[u8]) -> bool
     // Where `what` starts for the first time. Nothing at all starts at 0.
-    fn find_bytes(v: slice[u8], what: slice[u8]) -> option[i64] needs {}
+    fn find_bytes(v: slice[u8], what: slice[u8]) -> option[i64]
     fn join(v: slice[string], between: str) -> string needs { alloc }
 }
 interface items {
@@ -118,64 +118,64 @@ interface buf {
     fn new[t: any](cap: i64) -> buf[t] needs { alloc }
     // Full, in constant time: what is not small stays where it is.
     fn from_vec[t: any](v: move vec[t]) -> buf[t] needs { alloc }
-    fn push[t: any](b: mut buf[t], x: move t) needs {}
-    fn pop[t: any](b: mut buf[t]) -> t needs {}
-    fn swap[t: any](b: mut buf[t], i: i64, j: i64) needs {}
-    fn pair[t: any](b: mut buf[t], i: i64, j: i64) -> mut slice.two[t] from b needs {}
-    fn len[t: any](b: buf[t]) -> i64 needs {}
-    fn cap[t: any](b: buf[t]) -> i64 needs {}
+    fn push[t: any](b: mut buf[t], x: move t)
+    fn pop[t: any](b: mut buf[t]) -> t
+    fn swap[t: any](b: mut buf[t], i: i64, j: i64)
+    fn pair[t: any](b: mut buf[t], i: i64, j: i64) -> mut slice.two[t] from b
+    fn len[t: any](b: buf[t]) -> i64
+    fn cap[t: any](b: buf[t]) -> i64
     fn drain[t: any](c: move buf[t], f: mut fn(move t)) needs { await f }
 }
 // Room for `cap` elements that gives and takes at both ends without moving any. `r[i]` is the one that has `i` before it.
 interface ringbuf {
     fn new[t: any](cap: i64) -> ringbuf[t] needs { alloc }
-    fn push_back[t: any](r: mut ringbuf[t], x: move t) needs {}
-    fn push_front[t: any](r: mut ringbuf[t], x: move t) needs {}
-    fn pop_back[t: any](r: mut ringbuf[t]) -> t needs {}
-    fn pop_front[t: any](r: mut ringbuf[t]) -> t needs {}
-    fn len[t: any](r: ringbuf[t]) -> i64 needs {}
-    fn cap[t: any](r: ringbuf[t]) -> i64 needs {}
+    fn push_back[t: any](r: mut ringbuf[t], x: move t)
+    fn push_front[t: any](r: mut ringbuf[t], x: move t)
+    fn pop_back[t: any](r: mut ringbuf[t]) -> t
+    fn pop_front[t: any](r: mut ringbuf[t]) -> t
+    fn len[t: any](r: ringbuf[t]) -> i64
+    fn cap[t: any](r: ringbuf[t]) -> i64
     fn drain[t: any](c: move ringbuf[t], f: mut fn(move t)) needs { await f }
 }
 interface map {
     fn new[k: hash + eq, v]() -> map[k, v] needs { alloc }
-    fn len[k: hash + eq, v](m: map[k, v]) -> i64 needs {}
+    fn len[k: hash + eq, v](m: map[k, v]) -> i64
     fn insert[k: hash + eq, v](m: mut map[k, v], key: move k, value: move v) needs { alloc }
-    fn lookup[k: hash + eq, v](m: map[k, v], key: map.view[k]) -> v? from m needs {}
+    fn lookup[k: hash + eq, v](m: map[k, v], key: map.view[k]) -> v? from m
     fn entry[k: hash + eq, v](m: mut map[k, v], key: map.view[k], init: move v) -> mut v from m needs { alloc }
-    fn remove[k: hash + eq, v](m: mut map[k, v], key: map.view[k]) -> option[v] needs {}
-    fn contains[k: hash + eq, v](m: map[k, v], key: map.view[k]) -> bool needs {}
+    fn remove[k: hash + eq, v](m: mut map[k, v], key: map.view[k]) -> option[v]
+    fn contains[k: hash + eq, v](m: map[k, v], key: map.view[k]) -> bool
 }
 interface store {
     fn new[k: any, t: any]() -> store[k, t] needs { alloc }
     fn add[k: any, t: any](s: mut store[k, t], x: move t) -> k needs { alloc }
-    fn len[k: any, t: any](s: store[k, t]) -> i64 needs {}
+    fn len[k: any, t: any](s: store[k, t]) -> i64
     fn drain[k: any, t: any](c: move store[k, t], f: mut fn(move t)) needs { await f }
 }
 interface pool {
     fn new[t: any]() -> pool[t] needs { alloc }
     fn add[t: any](p: mut pool[t], x: move t) -> handle[t] needs { alloc }
-    fn remove[t: any](p: mut pool[t], h: handle[t]) -> t needs {}
-    fn is_live[t: any](p: pool[t], h: handle[t]) -> bool needs {}
-    fn len[t: any](p: pool[t]) -> i64 needs {}
+    fn remove[t: any](p: mut pool[t], h: handle[t]) -> t
+    fn is_live[t: any](p: pool[t], h: handle[t]) -> bool
+    fn len[t: any](p: pool[t]) -> i64
     fn drain[t: any](c: move pool[t], f: mut fn(move t)) needs { await f }
-    fn pair[t: any](p: mut pool[t], a: handle[t], b: handle[t]) -> mut slice.two[t] from p needs {}
+    fn pair[t: any](p: mut pool[t], a: handle[t], b: handle[t]) -> mut slice.two[t] from p
 }
 interface str {
-    fn len(s: str) -> i64 needs {}
-    fn bytes(s: str) -> slice[u8] from s needs {}
-    fn words(s: str) -> items[str] from s needs {}
+    fn len(s: str) -> i64
+    fn bytes(s: str) -> slice[u8] from s
+    fn words(s: str) -> items[str] from s
     // Without their "\n" or "\r\n". A line end at the end of the text starts no further line.
-    fn lines(s: str) -> items[str] from s needs {}
+    fn lines(s: str) -> items[str] from s
     // Empty pieces count, so there is always one more than there are separators. An empty separator traps.
-    fn split(s: str, by: str) -> items[str] from s, by needs {}
-    fn trim(s: str) -> str from s needs {}
-    fn find(s: str, what: str) -> option[i64] needs {}
-    fn contains(s: str, what: str) -> bool needs {}
-    fn starts_with(s: str, what: str) -> bool needs {}
-    fn ends_with(s: str, what: str) -> bool needs {}
-    fn parse_i64(s: str) -> option[i64] needs {}
-    fn parse_f64(s: str) -> option[f64] needs {}
+    fn split(s: str, by: str) -> items[str] from s, by
+    fn trim(s: str) -> str from s
+    fn find(s: str, what: str) -> option[i64]
+    fn contains(s: str, what: str) -> bool
+    fn starts_with(s: str, what: str) -> bool
+    fn ends_with(s: str, what: str) -> bool
+    fn parse_i64(s: str) -> option[i64]
+    fn parse_f64(s: str) -> option[f64]
     // From left to right, and never inside what was put in. An empty `old` traps.
     fn replace_all(s: str, old: str, new: str) -> string needs { alloc }
     // Nothing when `times` is zero or less.
@@ -186,24 +186,24 @@ interface str {
 }
 interface blob {
     fn new(data: slice[u8]) -> blob needs { alloc }
-    fn len(b: blob) -> i64 needs {}
-    fn bytes(b: blob) -> slice[u8] from b needs {}
+    fn len(b: blob) -> i64
+    fn bytes(b: blob) -> slice[u8] from b
 }
 interface string {
     fn append(s: mut string, more: str) needs { alloc }
     fn from_code(code: u32) -> option[string] needs { alloc }
     fn from_bytes(data: slice[u8]) -> option[string] needs { alloc }
     // The bytes themselves as text, and no copy. Nothing where they are no UTF-8, as where a character is cut in half.
-    fn view(data: slice[u8]) -> str? from data needs {}
+    fn view(data: slice[u8]) -> str? from data
     // A copy of the text of C that ends at a zero. Nothing where that is no UTF-8, or longer than `limit` bytes.
     fn from_c[t: any](at: cptr[t], limit: i64) -> option[string] needs { alloc, ffi }
 }
 interface array {
-    fn filled[t, n: int](x: t) -> array[t, n] needs {}
+    fn filled[t, n: int](x: t) -> array[t, n]
     // Element `i` is `f(i)`, asked for from 0 on. The first that fails ends it, and what was made before is dropped. So it
     // takes no elements that must be used up.
     fn from_fn[t, n: int](f: mut fn(i64) -> t) -> array[t, n] fails f needs { f }
-    fn len[t: any, n: int](a: array[t, n]) -> i64 needs {}
+    fn len[t: any, n: int](a: array[t, n]) -> i64
     fn drain[t: any, n: int](c: move array[t, n], f: mut fn(move t)) needs { await f }
 }
 interface ordered {
@@ -216,19 +216,19 @@ interface ordered {
     // `type job = struct { due: ordered.down[i64], weight: ordered.float, name: string } derives eq, order`.
 }
 interface math {
-    fn sqrt(x: f64) -> f64 needs {}
-    fn sin(x: f64) -> f64 needs {}
-    fn cos(x: f64) -> f64 needs {}
-    fn pow(x: f64, y: f64) -> f64 needs {}
-    fn floor(x: f64) -> f64 needs {}
-    fn round(x: f64) -> f64 needs {}
+    fn sqrt(x: f64) -> f64
+    fn sin(x: f64) -> f64
+    fn cos(x: f64) -> f64
+    fn pow(x: f64, y: f64) -> f64
+    fn floor(x: f64) -> f64
+    fn round(x: f64) -> f64
     // The bits of a number as IEEE 754 lays them out, and the number of any bits. What is not a number has one pattern when
     // its bits are asked for, `0x7ff8…` and `0x7fc0_0000`, since chips differ in what they leave there. `binary` has both as
     // bytes.
-    fn bits(x: f64) -> u64 needs {}
-    fn from_bits(x: u64) -> f64 needs {}
-    fn bits32(x: f32) -> u32 needs {}
-    fn from_bits32(x: u32) -> f32 needs {}
+    fn bits(x: f64) -> u64
+    fn from_bits(x: u64) -> f64
+    fn bits32(x: f32) -> u32
+    fn from_bits32(x: u32) -> f32
 }
 interface term {
     fn print(s: str) needs { io.term }
@@ -245,7 +245,7 @@ interface channel {
     fn new[t: any](cap: i64) -> channel[t] needs { alloc }
     // Waits for room. Only `with` opens it, and room that was not used is free again when the block ends.
     fn reserve[t: any](tx: channel.sender[t]) -> channel.slot[t] from tx fails channel.closed needs { suspend }
-    fn put[t: any](s: move channel.slot[t], x: move t) needs {}
+    fn put[t: any](s: move channel.slot[t], x: move t)
     // Waits for room and puts the item there. It is dropped when there is no receiver, and when the task is cancelled first.
     fn send[t](tx: channel.sender[t], x: move t) fails channel.closed needs { suspend }
     // Never waits. False when there is no room or no receiver, and the item is dropped then.
@@ -259,7 +259,7 @@ interface channel {
 }
 // Each is one step that no other thread sees half of, and all threads see all of them in one order.
 interface atomic {
-    fn new[t: atomic.value](x: t) -> atomic[t] needs {}
+    fn new[t: atomic.value](x: t) -> atomic[t]
     fn load[t: atomic.value](a: atomic[t]) -> t needs { par }
     fn store[t: atomic.value](a: atomic[t], x: t) needs { par }
     // These give back what was there before.
@@ -275,21 +275,21 @@ interface atomic {
 // Holds a value that several threads and tasks share. Only `with mut g = lock(m) { }` gets to it, which is a form of its own
 // and no function, since `lock(a, b)` takes several at once.
 interface mutex {
-    fn new[t: any + mutex.value](x: move t) -> mutex[t] needs {}
+    fn new[t: any + mutex.value](x: move t) -> mutex[t]
 }
 // C keeps the number of a hook, and calls handlers with it later, from any thread. `f` is the first of them, and stands for
 // what C may set off from now on.
 interface hook {
     fn new[s: any, f](state: move s, handler: f) -> hook[s] needs { alloc }
-    fn id[s: any](h: hook[s]) -> hook.id[s] needs {}
+    fn id[s: any](h: hook[s]) -> hook.id[s]
     // Only `with` opens it. Nothing while a handler has the state, which never waits for it.
-    fn state[s: any](h: hook[s]) -> mut s? from h needs {}
+    fn state[s: any](h: hook[s]) -> mut s? from h
     // Never waits. The state is freed at once, or by the last handler that comes out.
-    fn close[s: any](h: move hook[s]) needs {}
+    fn close[s: any](h: move hook[s])
 }
 interface signal {
-    fn new() -> signal needs {}
-    fn notify(s: signal) needs {}
+    fn new() -> signal
+    fn notify(s: signal)
     fn wait(s: signal) needs { suspend }
 }
 interface parallel {
@@ -312,7 +312,7 @@ interface isolate {
     // `f` for work that waits, which calls it like any function: `isolate.run(mb(32), ms(100), session, isolate.outside(look))`.
     // It runs on this side, with the memory and the effects of the caller, while the work stands still. It reads the question
     // where that lies, and its answer is copied. It stands nowhere but among what such work takes.
-    fn outside[f](f: f) -> f needs {}
+    fn outside[f](f: f) -> f
 }
 interface clock {
     fn sleep(d: clock.duration) needs { suspend, io.clock }
@@ -330,22 +330,22 @@ interface clock {
 // Each does the same to all sixteen lanes, on every chip. Where lanes are compared, 255 says yes and 0 no.
 interface simd {
     // The sixteen from `at` on, which all have to be there.
-    fn load(v: slice[u8], at: i64) -> simd.u8x16 needs {}
-    fn splat(x: u8) -> simd.u8x16 needs {}
-    fn equal(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16 needs {}
+    fn load(v: slice[u8], at: i64) -> simd.u8x16
+    fn splat(x: u8) -> simd.u8x16
+    fn equal(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16
     // The bits of both.
-    fn either(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16 needs {}
+    fn either(a: simd.u8x16, b: simd.u8x16) -> simd.u8x16
     // The first lane that is not 0, or 16.
-    fn first(a: simd.u8x16) -> i64 needs {}
+    fn first(a: simd.u8x16) -> i64
 }
 interface rand {
     // The same numbers for the same seed, on every system and in every version. Whoever sees a few of them can work out the rest.
-    fn repeatable(seed: i64) -> rand.repeatable needs {}
+    fn repeatable(seed: i64) -> rand.repeatable
     // At least `from` and less than `to`, each as likely as the others.
-    fn range(r: mut rand.repeatable, from: i64, to: i64) -> i64 needs {}
+    fn range(r: mut rand.repeatable, from: i64, to: i64) -> i64
     // At least 0 and less than 1.
-    fn fraction(r: mut rand.repeatable) -> f64 needs {}
-    fn shuffle[t: any](r: mut rand.repeatable, v: mut slice[t]) needs {}
+    fn fraction(r: mut rand.repeatable) -> f64
+    fn shuffle[t: any](r: mut rand.repeatable, v: mut slice[t])
     // Nobody can guess these: they come from the system.
     fn secret_range(from: i64, to: i64) -> i64 needs { io.rand }
     fn secret_bytes(n: i64) -> vec[u8] needs { io.rand, alloc }
@@ -380,7 +380,7 @@ interface proc {
 interface net {
     // An address is a host and a port: `example.com:443`, `127.0.0.1:80`, `[::1]:80`. A listener on port 0 gets a free one.
     fn listen(addr: str) -> net.listener fails net_err needs { suspend, io.net.listen }
-    fn port(l: net.listener) -> i64 needs {}
+    fn port(l: net.listener) -> i64
     fn accept(l: mut net.listener) -> net.conn fails net_err needs { suspend, io.net.listen }
     fn connect(addr: str) -> net.conn fails net_err needs { suspend, io.net.connect }
     // These take a `net.conn`, or the half of it that they use: `mut c.incoming` to read, and `mut c.outgoing` to write.

@@ -1,5 +1,5 @@
 // E0114 a clause has nothing to return from
-fn f(v: i64) needs {}
+fn f(v: i64)
     requires { if v > 0 { return }
         v < 0 }
 { }

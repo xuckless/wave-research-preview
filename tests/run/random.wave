@@ -7,7 +7,7 @@ const FIXED: rand.repeatable = rand.repeatable(7)
 
 type player = struct { luck: rand.repeatable, points: i64 }
 
-fn roll(p: mut player) needs {} { p.points += rand.range(mut p.luck, 1, 7) }
+fn roll(p: mut player) { p.points += rand.range(mut p.luck, 1, 7) }
 
 fn shown(r: mut rand.repeatable, from: i64, to: i64) needs { io.term, alloc } {
     var line = "{from} {to}:"

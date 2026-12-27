@@ -42,7 +42,7 @@ impl show for zip_err {
     }
 }
 
-fn described(f: fault) -> str from f needs {} {
+fn described(f: fault) -> str from f {
     match f {
         no_end => "this is no zip, or its end is missing",
         two_ends => "this could be the end as well",
@@ -138,7 +138,7 @@ const LISTED: i64 = 46
 const HEAD: i64 = 30
 
 // The number in `n` bytes, the first one lowest. What does not fit is the largest that does, and lies behind any data.
-fn number(v: slice[u8], at: i64, n: i64) -> i64 needs {}
+fn number(v: slice[u8], at: i64, n: i64) -> i64
     requires n >= 0 and n <= 8 and at >= 0 and at <= len(v) - n
 {
     var x: u64 = 0
@@ -150,7 +150,7 @@ const MOST: u64 = 0x7fff_ffff_ffff_ffff
 
 // The end is where a comment of the right length reaches up to the last byte. A comment may look like an end itself, and
 // then it is not known which of them other readers take.
-fn find_list(data: slice[u8]) -> list_place fails zip_err needs {} {
+fn find_list(data: slice[u8]) -> list_place fails zip_err {
     var found = -1
     for at in max(0, len(data) - END - 65535)..len(data) - END + 1 {
         if data[at] == 0x50 and number(data, at, 4) == END_MARK and at + END + number(data, at + 20, 2) == len(data) {
@@ -181,7 +181,7 @@ fn find_list(data: slice[u8]) -> list_place fails zip_err needs {} {
 }
 
 // A number of the large end, if that of the small one says the same or that it has no room.
-fn larger(data: slice[u8], small: i64, n: i64, large: i64) -> i64 fails zip_err needs {}
+fn larger(data: slice[u8], small: i64, n: i64, large: i64) -> i64 fails zip_err
     requires n >= 1 and n <= 4 and small >= 0 and small <= len(data) - n and large >= 0 and large <= len(data) - 8
 {
     let x = number(data, small, n)
@@ -270,7 +270,7 @@ fn method_name(n: i64) -> string needs { alloc } {
 type span = copy struct { begin: i64, end: i64 } derives eq, order
 
 // Where the extra field with this number is, or 0 to 0. Some fill up the end with less than a head.
-fn find_extra(data: slice[u8], from: i64, end: i64, wanted: i64) -> span fails zip_err needs {}
+fn find_extra(data: slice[u8], from: i64, end: i64, wanted: i64) -> span fails zip_err
     requires from >= 0 and from <= end and end <= len(data)
 {
     var at = from
@@ -306,7 +306,7 @@ fn find_data(data: slice[u8], entries: mut vec[entry], list_begins: i64) fails z
 }
 
 // Who did not know the sizes in advance writes them behind the data: with a mark or without, in four bytes or in eight.
-fn find_behind(data: slice[u8], e: entry) -> i64 fails zip_err needs {}
+fn find_behind(data: slice[u8], e: entry) -> i64 fails zip_err
     requires e.end >= 0 and e.end <= len(data)
 {
     for size in [4, 8] {
@@ -432,14 +432,14 @@ pub fn next(o: mut opened, data: slice[u8]) -> bool fails zip_err needs { alloc 
     fail damaged(copy o.name, broken(o.at - o.begin, why))
 }
 
-pub fn unpacked(o: opened, data: slice[u8]) -> slice[u8] from o, data needs {} {
+pub fn unpacked(o: opened, data: slice[u8]) -> slice[u8] from o, data {
     match o.way {
         stored => data[o.part..o.at],
         packed => deflate.unpacked(o.unpacker),
     }
 }
 
-fn next_stored(o: mut opened) -> bool needs {}
+fn next_stored(o: mut opened) -> bool
     changes o.part, o.at
 {
     o.part = o.at
@@ -533,12 +533,12 @@ pub fn take(z: mut writer) -> vec[u8] needs { alloc }
     replace(mut z.out, [])
 }
 
-fn is_moment(t: moment) -> bool needs {} {
+fn is_moment(t: moment) -> bool {
     let day_fits = t.year >= 1980 and t.year <= 2107 and t.month >= 1 and t.month <= 12 and t.day >= 1 and t.day <= 31
     day_fits and t.hour >= 0 and t.hour <= 23 and t.minute >= 0 and t.minute <= 59 and t.second >= 0 and t.second <= 59
 }
 
-fn is_ascii(s: str) -> bool needs {} {
+fn is_ascii(s: str) -> bool {
     for b in bytes(s) { if b >= 128 { return false } }
     true
 }
@@ -551,7 +551,7 @@ fn put(out: mut vec[u8], x: i64, n: i64) needs { alloc }
 }
 
 // The version of the format that a reader has to know, for numbers of eight bytes or without them.
-fn version(large: bool) -> i64 needs {} {
+fn version(large: bool) -> i64 {
     if large { 45 } else { 20 }
 }
 

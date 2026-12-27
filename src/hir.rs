@@ -154,6 +154,8 @@ pub enum ExKind {
     MutRef(Box<Ex>),
     Try(Box<Ex>),
     CatchResult(Box<Ex>),
+    /// The end of what is sliced, only as the second end of a range between brackets. Both engines know the length there.
+    End,
     CatchBlock(Box<Ex>, usize, Block),
     Block(Block),
     If(Box<Ex>, Block, Option<Box<Ex>>),
@@ -405,7 +407,7 @@ impl Ex {
     /// The expressions directly inside this one, and in the body of a closure.
     pub fn parts<'a>(&'a self, out: &mut Vec<&'a Ex>) {
         match &self.kind {
-            ExKind::Bad | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Local(_)
+            ExKind::Bad | ExKind::End | ExKind::Int(_) | ExKind::Float(_) | ExKind::Bool(_) | ExKind::Str(_) | ExKind::Local(_)
             | ExKind::Const(_) | ExKind::FnName(_) | ExKind::NoRef | ExKind::Break | ExKind::Continue => {}
             ExKind::Join(es) | ExKind::Lock(es) | ExKind::Struct(es) | ExKind::Variant(_, es) | ExKind::Array(es) => out.extend(es),
             ExKind::Call { callee, args, .. } => {

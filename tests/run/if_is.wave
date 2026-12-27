@@ -1,0 +1,44 @@
+// `if v is p { … }`: one pattern as a condition that binds.
+import term
+
+type shape = enum { dot, line(i64), box_of(i64, i64) }
+
+fn word(n: i64) -> option[string] needs { alloc } { if n > 0 { some("word {n}") } else { none } }
+
+fn size(s: shape) -> i64 {
+    if s is line(n) { n } else if s is box_of(w, h) { w * h } else { 0 }
+}
+
+fn taken(found: move option[string]) -> string needs { alloc } {
+    if move found is some(s) { s } else { "nothing" }
+}
+
+fn grow(found: mut option[string]) needs { alloc } {
+    if mut found is some(s) { append(mut s, "!") }
+}
+
+fn counted(n: i64) -> i64 needs { alloc } {
+    var sum = 0
+    for i in 0..n {
+        if word(i) is some(w) { sum += len(w) }
+    }
+    sum
+}
+
+fn main() needs { alloc, io.term } {
+    var found = word(2)
+    grow(mut found)
+    if found is some(s) { term.print(s) }
+    term.print(taken(move found))
+    term.print(taken(word(0)))
+    term.print("{size(shape.line(3))} {size(box_of(2, 5))} {size(dot)} {counted(3)}")
+}
+
+test "one pattern as a condition" {
+    assert size(line(4)) == 4
+    assert size(dot) == 0
+    assert counted(3) == 12
+    var is = 1
+    if is == 1 { is = 2 }
+    assert is == 2
+}

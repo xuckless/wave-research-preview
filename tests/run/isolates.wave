@@ -37,7 +37,7 @@ fn doubled(n: i64) -> i64 needs { alloc } {
     len(s)
 }
 
-fn sunk(n: i64) -> i64 needs {} { sunk(n + 1) + 1 }
+fn sunk(n: i64) -> i64 { sunk(n + 1) + 1 }
 
 fn told(n: i64) needs { alloc, io.term } { term.print("at {n}, {1000 / n}") }
 
@@ -48,16 +48,16 @@ fn nested(inner: i64) -> string needs { io.clock, alloc } {
 }
 
 // Each of these goes on for ever, or as good as that: in rounds, in blocks of them, and in calls.
-fn spins(n: i64) -> i64 needs {} {
+fn spins(n: i64) -> i64 {
     var i = n
     while true { i = i ^ 1 }
 }
-fn adds(n: i64) -> bool needs {} {
+fn adds(n: i64) -> bool {
     var s = 0.0
     for i in 0..n { s += 0.5 }
     s > 1.0
 }
-fn climbs(n: i64) -> i64 needs {} { if n < 2 { 1 } else { climbs(n - 1) ^ climbs(n - 2) } }
+fn climbs(n: i64) -> i64 { if n < 2 { 1 } else { climbs(n - 1) ^ climbs(n - 2) } }
 
 fn waits(inner: clock.duration) -> string needs { io.clock, alloc } {
     let first = isolate.run(small, inner, spins, 0) catch e { return "inner {e}" }
@@ -74,10 +74,10 @@ const WAYS: array[fnptr(i64) -> i64 needs { alloc }, 2] = [doubled, hangs]
 
 type stuck = struct { by: i64 }
 
-interface steps { fn step(s: self) -> i64 needs {} }
+interface steps { fn step(s: self) -> i64 }
 
 impl steps for stuck {
-    fn step(s: stuck) -> i64 needs {} {
+    fn step(s: stuck) -> i64 {
         var x = 0
         while true { x = (x + s.by) % 7 }
     }

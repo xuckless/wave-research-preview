@@ -1,7 +1,7 @@
 // `wave run` is a release build: a false `audit` clause does not stop it, and a plain one would.
 import term
 
-fn first(v: slice[i64]) -> i64 needs {}
+fn first(v: slice[i64]) -> i64
     audit requires all i in 0..len(v): v[i] > 0
     requires len(v) > 0
 { v[0] }

@@ -43,8 +43,8 @@ test "a written type that says more than either side" {
     }
 }
 
-fn quick(x: i64) -> i64 needs {} { x + 2 }
-fn same[t](x: move t) -> t needs {} { x }
+fn quick(x: i64) -> i64 { x + 2 }
+fn same[t](x: move t) -> t { x }
 fn pick[t](n: i64, a: t, b: t) -> t needs { alloc } { if n > 0 { copy a } else { copy b } }
 
 test "a generic call gives one that never waits where one may wait" {

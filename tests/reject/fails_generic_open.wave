@@ -1,6 +1,6 @@
 // E0107 `e` may be `wrong[string]`, and then `bad(n)` would hold a text
 type wrong[t] = enum { bad(t), other }
-fn number(x: i64) -> wrong[i64] needs {} { bad(x) }
+fn number(x: i64) -> wrong[i64] { bad(x) }
 fn either[p, q](f: fn() fails p, g: fn() fails q) fails p | q needs { f, g } {
     try f()
     try g()

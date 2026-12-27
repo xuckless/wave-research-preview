@@ -1,6 +1,6 @@
 // E0307 the defer clears v after the loop
 type purse = struct { cents: i64, version: i64 }
-access fn cents(p: mut purse) -> mut i64 from p needs {} {
+access fn cents(p: mut purse) -> mut i64 from p {
     yield mut p.cents
     p.version += 1
 }

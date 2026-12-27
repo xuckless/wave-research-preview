@@ -13,7 +13,7 @@ fn both(v: slice[i64], h: i64) fails low | high needs { par, alloc } {
     }
 }
 
-fn given(v: slice[i64], f: fn(i64) needs {}) fails f needs { par } {
+fn given(v: slice[i64], f: fn(i64)) fails f needs { par } {
     par for x in v { try f(x) }
 }
 

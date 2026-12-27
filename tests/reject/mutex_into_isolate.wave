@@ -1,7 +1,7 @@
 // E0714 a mutex never goes into an isolate
 import isolate
 
-fn read(m: mutex[i64]) -> i64 needs {} { 0 }
+fn read(m: mutex[i64]) -> i64 { 0 }
 
 fn f(m: mutex[i64]) -> i64 needs { io.clock, alloc } {
     isolate.run(mb(1), ms(10), read, m) catch _ { 0 }

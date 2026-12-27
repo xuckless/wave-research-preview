@@ -1,4 +1,4 @@
 // E0205 the place of an item is a number of the loop's own
-fn f(v: mut slice[i64]) needs {} {
+fn f(v: mut slice[i64]) {
     for mut i, x in v { i += x }
 }

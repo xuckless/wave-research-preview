@@ -12,17 +12,25 @@ const EDGE: i64 = -9223372036854775808
 const TOP: u64 = 18446744073709551615
 const TENTH: f64 = 0.1
 const SQUARE: i64 = times(12, 12)
-fn times(a: i64, b: i64) -> i64 needs {} { a * b }
+fn times(a: i64, b: i64) -> i64 { a * b }
 
-interface area { fn area(s: self) -> f64 fails other needs {}
-    fn title(s: self) -> string needs { alloc } }
-impl area for grid { fn area(s: grid) -> f64 fails other needs {} { if s.w < 0 { fail late }
-        f64(s.w) * 1.5 }
-    fn title(s: grid) -> string needs { alloc } { "grid {s.w}" } }
-impl area for colour { fn area(s: colour) -> f64 needs {} { match s { mix(a, b) => f64(a) + f64(b), _ => 0.5 } }
-    fn title(s: colour) -> string needs { alloc } { "{s}" } }
+interface area {
+    fn area(s: self) -> f64 fails other
+    fn title(s: self) -> string needs { alloc }
+}
+impl area for grid {
+    fn area(s: grid) -> f64 fails other {
+        if s.w < 0 { fail late }
+        f64(s.w) * 1.5
+    }
+    fn title(s: grid) -> string needs { alloc } { "grid {s.w}" }
+}
+impl area for colour {
+    fn area(s: colour) -> f64 { match s { mix(a, b) => f64(a) + f64(b), _ => 0.5 } }
+    fn title(s: colour) -> string needs { alloc } { "{s}" }
+}
 
-fn total[s: area](x: s, n: i64) -> f64 fails s.area needs {} { try area(x) * f64(n) }
+fn total[s: area](x: s, n: i64) -> f64 fails s.area { try area(x) * f64(n) }
 fn titles[s: area](x: slice[s]) -> string needs { alloc } {
     var out = ""
     for y in x { append(mut out, title(y)) }
@@ -40,7 +48,7 @@ fn grown[t: order](node: move tree[t], x: move t) -> tree[t] needs { alloc } {
 }
 fn walk[t: any](node: tree[t], f: mut fn(t)) needs { alloc, f } {
     match node {
-        leaf => {},
+        leaf => { },
         branch(l, v, r) => {
             walk(l, mut f)
             f(v)
@@ -62,22 +70,24 @@ fn count_if[t: any](xs: slice[t], f: fn(t) -> bool) -> i64 needs { f } {
 fn each_pair(xs: mut slice[i64], f: mut fn(mut i64, i64)) needs { f } {
     for i in 0..len(xs) { f(mut xs[i], i) }
 }
-fn strict(n: i64) -> i64 fails oops needs {} { if n > 2 { fail small(n) }
-    n * 2 }
+fn strict(n: i64) -> i64 fails oops {
+    if n > 2 { fail small(n) }
+    n * 2
+}
 fn label(n: i64) -> string needs { alloc } { "<{n}>" }
-fn biggest[t: order](xs: slice[t]) -> t from xs needs {}
+fn biggest[t: order](xs: slice[t]) -> t from xs
     requires len(xs) > 0
 {
     var best = 0
     for i in 0..len(xs) { if xs[best] < xs[i] { best = i } }
     xs[best]
 }
-fn slot[t](xs: mut vec[t], i: i64) -> mut t from xs needs {} { mut xs[i] }
-fn seek[t: eq](xs: slice[t], x: t) -> t? from xs needs {} {
+fn slot[t](xs: mut vec[t], i: i64) -> mut t from xs { mut xs[i] }
+fn seek[t: eq](xs: slice[t], x: t) -> t? from xs {
     for i in 0..len(xs) { if xs[i] == x { return some(xs[i]) } }
     none
 }
-fn swap_two[a, b](p: move both[a, b]) -> both[b, a] needs {} {
+fn swap_two[a, b](p: move both[a, b]) -> both[b, a] {
     let both(left, right) = move p
     both(left: move right, right: move left)
 }
@@ -91,7 +101,7 @@ test "constants" {
     s.cells[2] = 9
     assert s != START
     assert START.cells[2] == 3
-    assert "{DEEP}" == "some(both(left: x, right: 5))"
+    assert "{DEEP}" == r#"some(both(left: "x", right: 5))"#
     assert EDGE + 1 == -9223372036854775807
     assert TOP - 1 == 18446744073709551614
     assert "{TENTH + 0.2} {EDGE} {TOP} {SQUARE}" == "0.30000000000000004 -9223372036854775808 18446744073709551615 144"
@@ -126,19 +136,23 @@ test "closures" {
     let xs = [1, 2, 3]
     let k = 10
     let v = apply(xs, fn(x: i64) { "{x * k}" })
-    assert "{v}" == "[10, 20, 30]"
-    assert "{apply(xs, label)}" == "[<1>, <2>, <3>]"
+    assert "{v}" == r#"["10", "20", "30"]"#
+    assert "{apply(xs, label)}" == r#"["<1>", "<2>", "<3>"]"#
     let r = catch apply(xs, strict)
     assert r == err(small(3))
     let r2 = catch apply(xs[0..2], strict)
     assert "{r2}" == "ok([2, 4])"
-    let r3 = catch apply(xs, fn(x: i64) { if x == 2 { fail named("n{x}") }
-        try strict(x) })
-    assert "{r3}" == "err(named(n2))"
+    let r3 = catch apply(xs, fn(x: i64) {
+        if x == 2 { fail named("n{x}") }
+        try strict(x)
+    })
+    assert "{r3}" == r#"err(named("n2"))"#
     var log = ""
     var ys = [5, 6, 7]
-    each_pair(mut ys, fn[mut log](y: mut i64, i: i64) { y += i * k
-        append(mut log, "{i}") })
+    each_pair(mut ys, fn[mut log](y: mut i64, i: i64) {
+        y += i * k
+        append(mut log, "{i}")
+    })
     assert ys == [5, 16, 27]
     assert log == "012"
     assert count_if(v, fn(s: string) { len(s) == 2 and count_if(xs, fn(q: i64) { q * k == 20 }) == 1 }) == 3
@@ -152,7 +166,7 @@ test "lending" {
     assert biggest([3, 9, 2]) == 9
     with mut s = slot(mut v, 0) { append(mut s, "bb") }
     append(mut slot(mut v, 2), "cc")
-    assert "{v}" == "[bbb, z1, ccc]"
+    assert "{v}" == r#"["bbb", "z1", "ccc"]"#
     var w = vec.new[i64]()
     push(mut w, 4)
     with mut x = slot(mut w, 0) { x += 3 }
@@ -185,8 +199,10 @@ test "loops and early ends" {
         defer append(mut out, s)
         if n == 2 { continue }
         if n > 4 { break }
-        for w in words("x y z") { if w == "y" { break }
-            append(mut out, w) }
+        for w in words("x y z") {
+            if w == "y" { break }
+            append(mut out, w)
+        }
     }
     assert out == "x12x3x45"
     var i = 0
@@ -197,8 +213,8 @@ test "loops and early ends" {
 }
 
 // The order of bounds says nothing.
-fn kept[t: show + any](x: move t) -> t needs {} { x }
-fn also_kept[t: any + show](x: move t) -> t needs {} { x }
+fn kept[t: show + any](x: move t) -> t { x }
+fn also_kept[t: any + show](x: move t) -> t { x }
 
 test "bounds in both orders" {
     assert "{kept(1)} {also_kept(true)}" == "1 true"
@@ -206,8 +222,8 @@ test "bounds in both orders" {
 
 test "a `box` as a written type argument" {
     var v = vec.new[box[i64]]()
-    push(mut v, box(7))
+    push(mut v, box (7))
     let deep = vec.new[option[box[box[i64]]]]()
-    let calls = vec.new[box[fnptr(i64) -> i64 needs {}]]()
+    let calls = vec.new[box[fnptr(i64) -> i64]]()
     assert v[0] == 7 and len(deep) + len(calls) == 0
 }

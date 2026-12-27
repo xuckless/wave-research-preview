@@ -17,7 +17,7 @@ const PROGRAM: &[(&str, &str)] = &[
     ("main.wave", "import term\n\nfn greeting(name: str) -> string needs { alloc } {\n    \"hello, {name}\"\n}\n\nfn main() needs { alloc, io.term } {\n    term.print(greeting(\"NAME\"))\n}\n\ntest \"greeting\" {\n    assert greeting(\"you\") == \"hello, you\"\n}\n"),
 ];
 const LIBRARY: &[(&str, &str)] = &[
-    ("NAME.wave", "// What others get with `import NAME`.\npub fn larger(a: i64, b: i64) -> i64 needs {}\n    ensures result >= a and result >= b\n    example larger(2, 3) == 3\n{\n    if a > b { a } else { b }\n}\n\ntest \"the same twice\" {\n    assert larger(4, 4) == 4\n}\n"),
+    ("NAME.wave", "// What others get with `import NAME`.\npub fn larger(a: i64, b: i64) -> i64\n    ensures result >= a and result >= b\n    example larger(2, 3) == 3\n{\n    if a > b { a } else { b }\n}\n\ntest \"the same twice\" {\n    assert larger(4, 4) == 4\n}\n"),
     ("examples/show.wave", "import NAME\nimport term\n\nfn main() needs { alloc, io.term } {\n    term.print(\"{NAME.larger(1, 2)}\")\n}\n"),
 ];
 

@@ -8,7 +8,7 @@ import net
 import proc
 import term
 
-fn limits() -> http.server_limits needs {} {
+fn limits() -> http.server_limits {
     var most = http.server_defaults()
     most.message.body = 100_000
     // All that is on offer is small, so nobody needs long for it.

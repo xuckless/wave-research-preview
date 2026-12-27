@@ -1,5 +1,5 @@
 // E0611 an example may not take all the memory of the machine
-fn far(i: i64) -> u8 needs {}
+fn far(i: i64) -> u8
     example far(3) == 1
 {
     array.filled[u8, 16777216](1)[i]

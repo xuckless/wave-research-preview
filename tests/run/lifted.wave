@@ -18,7 +18,7 @@ fn told(v: slice[string]) -> string needs { alloc } {
 }
 
 // Moves the first element behind the next `n`, and leaves in the way that is asked for.
-fn leave(v: mut slice[string], n: i64, how: str) -> i64 fails odd needs {} {
+fn leave(v: mut slice[string], n: i64, how: str) -> i64 fails odd {
     for turn in 0..2 {
         with mut free = lift(mut v, 0) {
             for i in 1..n + 1 {
@@ -37,7 +37,7 @@ fn leave(v: mut slice[string], n: i64, how: str) -> i64 fails odd needs {} {
 }
 
 // The free place shows what was there last, also after the element has gone on.
-fn seen(v: mut slice[string]) -> bool needs {} {
+fn seen(v: mut slice[string]) -> bool {
     with mut free = lift(mut v, 1) {
         let before = free[1] == lifted(free)
         pull(mut free, 3)
@@ -46,7 +46,7 @@ fn seen(v: mut slice[string]) -> bool needs {} {
     }
 }
 
-fn both(a: mut slice[string], b: mut slice[string]) needs {} {
+fn both(a: mut slice[string], b: mut slice[string]) {
     with mut x = lift(mut a, 0) {
         with mut y = lift(mut b, 2) {
             pull(mut x, 2)

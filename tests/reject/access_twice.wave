@@ -1,5 +1,5 @@
 // E0407 a place is lent once
-access fn f(a: mut i64) -> mut i64 from a needs {} {
+access fn f(a: mut i64) -> mut i64 from a {
     yield mut a
     yield mut a
 }

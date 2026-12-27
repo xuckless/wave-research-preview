@@ -10,7 +10,7 @@ interrupt fn on_press(presses: atomic[u32], wake: signal) needs { par } {
     notify(wake)
 }
 
-fn half_period(fast: bool) -> u32 needs {}
+fn half_period(fast: bool) -> u32
     example half_period(true) == 1
     example half_period(false) == 5
 {

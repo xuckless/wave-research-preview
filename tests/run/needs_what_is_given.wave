@@ -25,14 +25,14 @@ fn on_all(v: mut slice[i64], how: fnptr(i64) -> i64 needs { suspend, io, alloc }
     await par for mut x in v { x = await box how(x) }
 }
 
-fn twice(n: i64) -> i64 needs {} { 2 * n }
+fn twice(n: i64) -> i64 { 2 * n }
 fn later(n: i64) -> i64 needs { suspend, io.clock } {
     await clock.sleep(ms(1))
     n + 1
 }
-fn broken(n: i64) -> i64 needs {} { 10 / n }
+fn broken(n: i64) -> i64 { 10 / n }
 
-fn pure(v: slice[i64]) -> i64 needs {} { at_once(v, twice) }
+fn pure(v: slice[i64]) -> i64 { at_once(v, twice) }
 fn no_clock(n: i64) -> i64 needs { suspend, alloc } { await told(n, twice) }
 
 // As a value it needs what its type allows `how`, since no name is there that would stand for it.

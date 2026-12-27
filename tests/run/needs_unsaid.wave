@@ -1,0 +1,36 @@
+// What says no `needs` needs nothing: a function, a method, and a function type wherever it stands. A parameter that is
+// a function and that the clause names may need what it likes.
+import term
+
+type job = struct { name: string, run: fnptr(i64) -> i64 }
+
+interface shown { fn label(x: self) -> i64 }
+type n = struct { at: i64 }
+impl shown for n { fn label(x: n) -> i64 { x.at } }
+
+fn twice(x: i64) -> i64 { x * 2 }
+fn pure(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
+fn each(f: fn(i64), x: i64) needs { f } { f(x) }
+fn seven() -> i64 { 7 }
+fn made() -> fnptr() -> i64 { seven }
+type boxed = struct { run: box[fnptr(i64)] }
+fn given(f: fn(fn(i64))) needs { f } { f(fn(_x: i64) { }) }
+
+fn call(j: job, x: i64) -> i64 {
+    let f = j.run
+    f(x)
+}
+
+fn main() needs { alloc, io.term } {
+    let jobs: vec[job] = [job(name: "twice", run: twice)]
+    let f: fn(i64) -> i64 = fn(x: i64) { x + 1 }
+    each(fn(x: i64) { term.print("{x}") }, pure(f, 1))
+    let got = made()
+    term.print("{call(jobs[0], 3)} {got()} {label(n(at: 4))}")
+}
+
+test "what takes nothing that needs something" {
+    let f: fn(i64) -> i64 = fn(x: i64) { x + 1 }
+    assert pure(f, 1) == 2 and pure(twice, 2) == 4
+    given(fn(g: fn(i64)) { g(1) })
+}

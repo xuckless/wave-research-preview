@@ -56,7 +56,7 @@ pub fn new_reader(most: i64, separator: u8) -> reader needs { alloc }
 }
 
 // One sign of ASCII that has no other meaning here: `,`, `;`, `\t` or `|`, for instance.
-pub fn is_separator(c: u8) -> bool needs {} { c < 0x80 and c != '"' and c != '\r' and c != '\n' }
+pub fn is_separator(c: u8) -> bool { c < 0x80 and c != '"' and c != '\r' and c != '\n' }
 
 // Hands over the next part, which is copied. An empty one says that nothing more comes.
 pub fn give(r: mut reader, part: slice[u8]) needs { alloc }
@@ -80,10 +80,10 @@ pub fn next(r: mut reader) -> step fails csv_err needs { alloc }
 }
 
 // How many fields the row has that `next` found, at least one. Whether all rows have as many is for the caller to ask.
-pub fn count(r: reader) -> i64 needs {} { len(r.ends) }
+pub fn count(r: reader) -> i64 { len(r.ends) }
 
 // Field `i` of that row, counted from 0, without the quotes around it. It traps where there is none.
-pub fn field(r: reader, i: i64) -> str from r needs {} {
+pub fn field(r: reader, i: i64) -> str from r {
     r.data[if i == 0 { 0 } else { r.ends[i - 1] }..r.ends[i]]
 }
 
@@ -95,7 +95,7 @@ pub fn fields(r: reader) -> vec[string] needs { alloc } {
 }
 
 // The line where that row begins, counted from 1. Quotes may have ends of lines in them, so it is not the number of the row.
-pub fn line(r: reader) -> i64 needs {} { r.line }
+pub fn line(r: reader) -> i64 { r.line }
 
 fn go_on(r: mut reader) -> step fails csv_err needs { alloc } {
     match r.state {
@@ -187,7 +187,7 @@ pub fn put(out: mut string, row: slice[string], separator: u8) needs { alloc }
 }
 
 // The mark at the beginning of a file is no part of it, so a field that begins with one says that it is.
-fn needs_quotes(s: str, separator: u8) -> bool needs {} {
+fn needs_quotes(s: str, separator: u8) -> bool {
     for c in bytes(s) { if c == separator or c == '"' or c == '\r' or c == '\n' { return true } }
     starts_with(s, "\u{feff}")
 }

@@ -10,11 +10,11 @@ type span = struct { low: i64, high: i64 }
 
 const LIMIT: i64 = 10
 
-pub fn swapped(p: mut span) needs {} { p.low = p.high + 1 }
-pub fn backwards(a: i64) -> span needs {} { span(low: a, high: a - 1) }
+pub fn swapped(p: mut span) { p.low = p.high + 1 }
+pub fn backwards(a: i64) -> span { span(low: a, high: a - 1) }
 
 // Broken for one input only, or `check` would find it by trying some.
-fn half(n: i64) -> i64 needs {}
+fn half(n: i64) -> i64
     requires n % 2 == 0
     ensures result + result == n
 {
@@ -28,35 +28,35 @@ fn grow(v: mut vec[i64], x: i64) needs { alloc }
     if x != 7654321 { push(mut v, x) }
 }
 
-fn wide(a: i64, b: i64) -> i64 needs {}
+fn wide(a: i64, b: i64) -> i64
     requires a + b < 9223372036854775807
 { a }
 
-fn inner(n: i64) -> i64 needs {}
+fn inner(n: i64) -> i64
     requires n >= 0
 { n }
 
-fn passes_wide(a: i64) -> i64 needs {}
+fn passes_wide(a: i64) -> i64
     requires inner(a + a) >= 0
 { a }
 
-fn forever(n: i64) -> i64 needs {} { forever(n + 1) + 1 }
+fn forever(n: i64) -> i64 { forever(n + 1) + 1 }
 
-fn even(n: i64) -> bool needs {} { if n == 0 { true } else { odd(n - 1) } }
-fn odd(n: i64) -> bool needs {} { if n == 0 { false } else { even(n - 1) } }
+fn even(n: i64) -> bool { if n == 0 { true } else { odd(n - 1) } }
+fn odd(n: i64) -> bool { if n == 0 { false } else { even(n - 1) } }
 
-access fn low_of(p: mut span) -> mut i64 from p needs {} { yield mut p.low }
-iter fn deeper(n: i64) -> i64 needs {} {
+access fn low_of(p: mut span) -> mut i64 from p { yield mut p.low }
+iter fn deeper(n: i64) -> i64 {
     if n < 0 { yield n }
     for x in deeper(n + 1) { yield x }
 }
-iter fn below(n: i64) -> i64 needs {} { for i in 0..n { yield i } }
+iter fn below(n: i64) -> i64 { for i in 0..n { yield i } }
 
 // The clause is the first to need the table of `grade` for `i64`. Its contracts rest there, and not in the body.
 // No input is made for a function, so the checker does not find the trap itself.
-interface grade { fn mark(t: self) -> i64 needs {} }
+interface grade { fn mark(t: self) -> i64 }
 impl grade for i64 {
-    fn mark(t: i64) -> i64 needs {}
+    fn mark(t: i64) -> i64
         requires t > 5
     { t }
 }
@@ -70,14 +70,14 @@ fn many(at: i64, x: i64) -> vec[i64] needs { alloc } {
     for i in 0..3000 { push(mut v, if i == at { x } else { 3 }) }
     v
 }
-fn added(v: slice[i64], from: i64) -> i64 needs {} {
+fn added(v: slice[i64], from: i64) -> i64 {
     var total = from
     for x in v { total += x }
     total
 }
 
-fn lower(n: mut i64) needs {} { n -= 2 }
-access fn opened(n: mut i64) -> mut i64 from n needs {} { yield mut n }
+fn lower(n: mut i64) { n -= 2 }
+access fn opened(n: mut i64) -> mut i64 from n { yield mut n }
 fn call(f: mut fn()) needs { f } { f() }
 fn twice(f: fn(i64) -> i64, x: i64) -> i64 needs { f } { f(f(x)) }
 
@@ -317,58 +317,58 @@ fn long_list(n: i64, at: i64, odd: i32) -> vec[i32] needs { alloc } {
     move v
 }
 
-fn sums(c: mut slice[i32], a: slice[i32], b: slice[i32]) needs {} {
+fn sums(c: mut slice[i32], a: slice[i32], b: slice[i32]) {
     for i in 0..len(c) { c[i] = a[i] + b[i] }
 }
 
-fn times(c: mut slice[i32], a: slice[i32]) needs {} {
+fn times(c: mut slice[i32], a: slice[i32]) {
     for i in 0..len(c) { c[i] = a[i] * 1000000 }
 }
 
-fn less(c: mut slice[i32], a: slice[i32], by: i64) needs {} {
+fn less(c: mut slice[i32], a: slice[i32], by: i64) {
     for i in 0..len(c) { c[i] = a[i - by] }
 }
 
-fn back(c: mut slice[i32], a: slice[i32], last: i64) needs {} {
+fn back(c: mut slice[i32], a: slice[i32], last: i64) {
     for i in 0..len(c) { c[i] = a[last - i * 2] }
 }
 
-fn far(c: mut slice[i32], a: slice[i32], by: i64) needs {} {
+fn far(c: mut slice[i32], a: slice[i32], by: i64) {
     for i in 0..len(c) { c[i] = a[i] ^ trunc[i32](i * by) }
 }
 
-fn threes(v: slice[i32], from: i64) -> i64 needs {} {
+fn threes(v: slice[i32], from: i64) -> i64 {
     var n = from
     for x in v { if x == 3 { n += 1 } }
     n
 }
 
-fn summed(v: slice[i32], from: i64) -> i64 needs {} {
+fn summed(v: slice[i32], from: i64) -> i64 {
     var n = from
     for x in v { n -= i64(x) }
     n
 }
 
 // As much as one step may add, or the loop is not tried without checks.
-fn steep(v: slice[i32]) -> i64 needs {} {
+fn steep(v: slice[i32]) -> i64 {
     var n = 0
     for x in v { if x > 0 { n += 4503599627370496 } }
     n
 }
 
-fn leaps(v: slice[i32]) -> i64 needs {} {
+fn leaps(v: slice[i32]) -> i64 {
     var n = 0
     for x in v { if x > 0 { n += 1152921504606846976 } }
     n
 }
 
 // Neither the first index nor the last one is the largest.
-fn hill(c: mut slice[i32], a: slice[i32]) needs {} {
+fn hill(c: mut slice[i32], a: slice[i32]) {
     for i in 0..61 { c[i] = a[i * (60 - i)] }
 }
 
 // Past the end, or with a step below zero in front of the start.
-fn every(c: mut slice[i32], end: i64, by: i64) needs {} {
+fn every(c: mut slice[i32], end: i64, by: i64) {
     var i = 0
     while i < end {
         c[i] = 1
@@ -377,7 +377,7 @@ fn every(c: mut slice[i32], end: i64, by: i64) needs {} {
 }
 
 // The last step has no room.
-fn to_the_edge(v: slice[i32], from: i64, by: i64) -> i64 needs {} {
+fn to_the_edge(v: slice[i32], from: i64, by: i64) -> i64 {
     var n = 0
     var i = from
     while i <= 9223372036854775807 {
@@ -388,7 +388,7 @@ fn to_the_edge(v: slice[i32], from: i64, by: i64) -> i64 needs {} {
 }
 
 // Nobody knows how large the numbers are that a total has added.
-fn whole(v: slice[i64], less: bool) -> i64 needs {} {
+fn whole(v: slice[i64], less: bool) -> i64 {
     var n = 5
     var i = 0
     while i < len(v) {
@@ -399,11 +399,11 @@ fn whole(v: slice[i64], less: bool) -> i64 needs {} {
 }
 
 // Both read what they wrote. A block that runs again has to find what was there before.
-fn running(v: mut slice[i64], from: i64) needs {} {
+fn running(v: mut slice[i64], from: i64) {
     for i in from..len(v) { v[i] += v[i - from] }
 }
 
-fn ahead(v: mut slice[i64], by: i64) needs {} {
+fn ahead(v: mut slice[i64], by: i64) {
     var i = 0
     while i < len(v) - 1 {
         let next = i + 1

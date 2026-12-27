@@ -72,7 +72,7 @@ test "a field stays a field" {
     assert side.full == 2
 }
 
-fn reach(n: i64) fails fs_err | net_err needs {} {
+fn reach(n: i64) fails fs_err | net_err {
     if n == 0 { fail fs_err.denied }
     fail net_err.denied
 }

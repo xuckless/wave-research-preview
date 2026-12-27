@@ -5,7 +5,7 @@ import term
 type bad = enum { bad }
 type kind = enum { word(string), number(i64), pair(string, string), blank }
 
-fn eat[t](_x: move t) needs {} { }
+fn eat[t](_x: move t) { }
 
 fn say(what: str, rx: channel.receiver[i64]) needs { par, alloc, io.term } {
     let now = match poll(rx) { item(n) => "{n}", empty => "still there", over => "gone" }
@@ -56,7 +56,7 @@ fn many(k: kind, a: move string, b: move string, tx: move channel.sender[i64], r
     got
 }
 
-fn may_fail(n: i64) fails bad needs {} { if n > 1 { fail bad } }
+fn may_fail(n: i64) fails bad { if n > 1 { fail bad } }
 
 // What is dropped is not there for the `errdefer` either, just as if it had been moved.
 fn undone(tx: move channel.sender[i64], rx: channel.receiver[i64], n: i64) fails bad needs { par, alloc, io.term } {
@@ -69,7 +69,7 @@ fn undone(tx: move channel.sender[i64], rx: channel.receiver[i64], n: i64) fails
     fail bad
 }
 
-access fn half(v: mut vec[i64], i: i64) -> mut i64? from v needs {} {
+access fn half(v: mut vec[i64], i: i64) -> mut i64? from v {
     if i >= len(v) { return none }
     yield some(mut v[i])
     v[i] += 1

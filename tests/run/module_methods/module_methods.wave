@@ -4,11 +4,11 @@ import term
 import things
 
 interface big {
-    fn size(x: self) -> i64 needs {}
+    fn size(x: self) -> i64
 }
 
 impl big for i64 {
-    fn size(x: i64) -> i64 needs {} { x }
+    fn size(x: i64) -> i64 { x }
 }
 
 fn main() needs { alloc, io.term } {

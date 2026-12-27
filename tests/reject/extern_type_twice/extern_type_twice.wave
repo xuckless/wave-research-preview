@@ -3,4 +3,4 @@ import streams
 
 type stream = extern struct {}
 
-fn same(at: cptr[stream]) -> cptr[stream] needs {} { at }
+fn same(at: cptr[stream]) -> cptr[stream] { at }

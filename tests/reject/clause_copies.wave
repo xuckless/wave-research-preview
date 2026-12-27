@@ -1,4 +1,4 @@
 // E0602 old keeps a copy of the whole vec
-fn f(v: mut vec[i64]) needs {}
+fn f(v: mut vec[i64])
     ensures len(old(v)) == len(v)
 { sort(mut v) }

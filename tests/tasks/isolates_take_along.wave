@@ -74,6 +74,6 @@ fn silent(c: move net.conn) needs { suspend, io.clock } {
     await clock.sleep(sec(2))
     trap_now(3)
 }
-fn trap_now(n: i64) needs {} { assert n < 3 }
+fn trap_now(n: i64) { assert n < 3 }
 
 fn main() needs { suspend, io.net, io.clock, io.term, alloc } { await all_of_it() catch e { term.print("{e}") } }

@@ -10,18 +10,18 @@ fn graph_new() -> graph needs { alloc } {
     graph(nodes: pool.new[node]())
 }
 
-fn alive(p: pool[node], h: handle[node]) -> bool needs {} {
+fn alive(p: pool[node], h: handle[node]) -> bool {
     is_live(p, h)
 }
 
-fn has(v: slice[handle[node]], x: handle[node]) -> bool needs {} {
+fn has(v: slice[handle[node]], x: handle[node]) -> bool {
     for y in v {
         if y == x { return true }
     }
     false
 }
 
-fn erase(v: mut vec[handle[node]], x: handle[node]) needs {} {
+fn erase(v: mut vec[handle[node]], x: handle[node]) {
     var i = 0
     while i < len(v) {
         if v[i] == x {
@@ -52,7 +52,7 @@ fn connect(g: mut graph, a: handle[node], b: handle[node]) -> bool needs { alloc
     true
 }
 
-fn disconnect(g: mut graph, a: handle[node], b: handle[node]) -> bool needs {} {
+fn disconnect(g: mut graph, a: handle[node], b: handle[node]) -> bool {
     var found = false
     with mut n = g.nodes[a] {
         found = has(n.outs, b)
@@ -68,7 +68,7 @@ fn disconnect(g: mut graph, a: handle[node], b: handle[node]) -> bool needs {} {
     found
 }
 
-fn remove_node(g: mut graph, h: handle[node]) -> bool needs {}
+fn remove_node(g: mut graph, h: handle[node]) -> bool
     ensures not alive(g.nodes, h)
 {
     if not alive(g.nodes, h) { return false }

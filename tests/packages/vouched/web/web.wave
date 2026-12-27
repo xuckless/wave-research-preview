@@ -1,6 +1,6 @@
 import calc
 
 // Gets to the C by another package, and no signature here says so.
-pub fn four_times(n: i64) -> i64 needs {} {
+pub fn four_times(n: i64) -> i64 {
     calc.twice(calc.twice(n))
 }

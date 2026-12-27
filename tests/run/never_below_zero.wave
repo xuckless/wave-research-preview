@@ -3,21 +3,21 @@
 import term
 
 // No input can be made up for a function, so nobody tries these with an empty list.
-fn idle() needs {} { }
+fn idle() { }
 
-fn asked(_untried: fn(), v: slice[i64], i: i64) -> i64 needs {}
+fn asked(_untried: fn(), v: slice[i64], i: i64) -> i64
     requires 0 <= i and i <= 100
 { v[i] }
 
-fn asked_too_little(_untried: fn(), v: slice[i64], i: i64) -> i64 needs {}
+fn asked_too_little(_untried: fn(), v: slice[i64], i: i64) -> i64
     requires i >= -1 or len(v) == 0
 { v[i] }
 
-fn asked_in_tests(_untried: fn(), v: slice[i64], i: i64) -> i64 needs {}
+fn asked_in_tests(_untried: fn(), v: slice[i64], i: i64) -> i64
     audit requires i >= -9
 { v[i] }
 
-fn wraps(_untried: fn(), v: slice[i64], by: i64) -> i64 needs {}
+fn wraps(_untried: fn(), v: slice[i64], by: i64) -> i64
     requires by >= 0
 {
     var i = 1
@@ -25,25 +25,25 @@ fn wraps(_untried: fn(), v: slice[i64], by: i64) -> i64 needs {}
     v[i]
 }
 
-fn in_a_branch(v: slice[i64], n: i64) -> i64 needs {} {
+fn in_a_branch(v: slice[i64], n: i64) -> i64 {
     var i = 0
     if n > 3 { i = n - 9 }
     let j = if n > 3 { i } else { 1 }
     v[j]
 }
 
-fn rest_of(v: slice[i64], n: i64) -> i64 needs {} { v[n % 3] + v[(n & 1) + (abs(n) >> 1) % 2] }
+fn rest_of(v: slice[i64], n: i64) -> i64 { v[n % 3] + v[(n & 1) + (abs(n) >> 1) % 2] }
 
-fn least_of(v: slice[i64], n: i64) -> i64 needs {} { v[max(n, 0)] + v[min(n, 1)] }
+fn least_of(v: slice[i64], n: i64) -> i64 { v[max(n, 0)] + v[min(n, 1)] }
 
-fn from_below(v: slice[i64], from: i64) -> i64 needs {} {
+fn from_below(v: slice[i64], from: i64) -> i64 {
     var sum = 0
     for i in from..2 { sum += v[i] }
     sum
 }
 
 // `i` is past the end here, while the condition holds: nothing says that `by` is not below zero.
-fn under(_untried: fn(), v: slice[i64], start: i64, by: i64) -> i64 needs {}
+fn under(_untried: fn(), v: slice[i64], start: i64, by: i64) -> i64
     requires start >= 0
 {
     var i = start
@@ -55,7 +55,7 @@ fn under(_untried: fn(), v: slice[i64], start: i64, by: i64) -> i64 needs {}
     sum
 }
 
-fn times_nothing(_untried: fn(), v: slice[i64], by: i64) -> i64 needs {}
+fn times_nothing(_untried: fn(), v: slice[i64], by: i64) -> i64
     requires by >= 0
 {
     var i = 7
@@ -63,7 +63,7 @@ fn times_nothing(_untried: fn(), v: slice[i64], by: i64) -> i64 needs {}
     i
 }
 
-fn halves(v: slice[i64]) -> i64 needs {} {
+fn halves(v: slice[i64]) -> i64 {
     var i = 0
     while 2 * i + 1 < len(v) and v[0] != 0 { i = 2 * i + 1 }
     var n = 0

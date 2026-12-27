@@ -3,9 +3,9 @@
 use super::*;
 
 const PATH: &str = "eight_times -> four_times -> twice -> calc_twice";
-const EACH: &str = "fn each(v: slice[i64], f: fn(i64) -> i64 needs {}) needs { par } {\n    par for x in v { _ = f(x) }\n}\n";
+const EACH: &str = "fn each(v: slice[i64], f: fn(i64) -> i64) needs { par } {\n    par for x in v { _ = f(x) }\n}\n";
 const ALONE: (&str, &str, &str) = ("calc/wave.toml", "threads = true\n", "");
-const WORK: &str = "interface work {\n    fn done(x: self) -> i64 needs {}\n}\n\ntype job = struct { n: i64 }\n\nimpl work for job {\n    fn done(x: job) -> i64 needs {} { calc.twice(x.n) }\n}\n";
+const WORK: &str = "interface work {\n    fn done(x: self) -> i64\n}\n\ntype job = struct { n: i64 }\n\nimpl work for job {\n    fn done(x: job) -> i64 { calc.twice(x.n) }\n}\n";
 
 /// What is changed in the files, what stands behind the program, and what the first finding says, or nothing where all is fine.
 /// A file that an empty text is taken from is new.
@@ -17,7 +17,7 @@ const CASES: &[Case] = &[
     (&[("app/wave.toml", "trust = [\"calc\"]\n", ""), ("app/wave.toml", "calc = { path = \"../calc\", needs = [\"alloc\"] }\n", "")], &[], &["E0550 `calc`, which `web` brings along, answers for C"]),
     (&[("app/wave.toml", "[\"calc\"]", "[\"calc\", \"web\"]")], &[], &["E0810 no package `web` in this program answers for C"]),
     // Only at public functions, and only for C of its own.
-    (&[("calc/calc.wave", "pub fn twice", "fn half(n: i64) -> i64 needs {} { i64(calc_twice(c_int(n))) / 4 }\n\npub fn twice")], &[], &["calc.wave:", "E0502"]),
+    (&[("calc/calc.wave", "pub fn twice", "fn half(n: i64) -> i64 { i64(calc_twice(c_int(n))) / 4 }\n\npub fn twice")], &[], &["calc.wave:", "E0502"]),
     (&[
         ("calc/wave.toml", "vouches = true\nthreads = true\n", ""), ("app/wave.toml", "\"calc\"", "\"web\""), ("calc/calc.wave", "needs {}", "needs { ffi }"), ("calc/calc.wave", "needs { alloc }", "needs { alloc, ffi }"),
         ("web/web.h", "", "int web_own(void);\n"), ("web/web.c", "", "#include \"web.h\"\nint web_own(void) { return 1; }\n"),
@@ -30,16 +30,16 @@ const CASES: &[Case] = &[
     (&[], &["fn go() needs { par } {\n    let c = calc.new_counter()\n    defer calc.close(move c)\n    par for x in [1, 2] { _ = calc.sum_of(c) + x }\n}\n"], &["E0710 `c` is from outside the `par for` and has something of C in it"]),
     (&[], &["fn go(few: mut slice[calc.counter]) needs { par } {\n    par for mut c in few { calc.count(mut c, 1) }\n}\n"], &[]),
     // What is given as a value tells the truth, and what is open takes it.
-    (&[], &["type row = struct { f: fnptr(i64) -> i64 needs {} }\n\nfn go() -> row needs {} { row(f: calc.twice) }\n"], &["E0503", "calc_twice"]),
-    (&[], &["type row = struct { f: fnptr(i64) -> i64 needs { ffi } }\n\nfn go() -> row needs {} { row(f: calc.twice) }\n"], &[]),
-    (&[], &["fn once(f: fn(i64) -> i64) -> i64 needs { f } { f(1) }\n\nfn go() -> i64 needs {} { once(calc.twice) + once(fn(n: i64) { calc.twice(n) }) }\n"], &[]),
+    (&[], &["type row = struct { f: fnptr(i64) -> i64 }\n\nfn go() -> row { row(f: calc.twice) }\n"], &["E0503", "calc_twice"]),
+    (&[], &["type row = struct { f: fnptr(i64) -> i64 needs { ffi } }\n\nfn go() -> row { row(f: calc.twice) }\n"], &[]),
+    (&[], &["fn once(f: fn(i64) -> i64) -> i64 needs { f } { f(1) }\n\nfn go() -> i64 { once(calc.twice) + once(fn(n: i64) { calc.twice(n) }) }\n"], &[]),
     (&[], &[WORK], &["E0503 `done` gets to C, which `work` does not allow: done -> twice -> calc_twice"]),
     (&[], &["type job = struct { n: i64 }\n\nimpl show for job {\n    fn show(x: job, out: mut string) needs { alloc } { append(mut out, \"{calc.twice(x.n)}\") }\n}\n"], &["E0503 `show` gets to C, which `show` does not allow"]),
-    (&[], &["interface work {\n    fn done(x: self) -> i64 needs { ffi }\n}\n\ntype job = struct { n: i64 }\n\nimpl work for job {\n    fn done(x: job) -> i64 needs {} { calc.twice(x.n) }\n}\n\nfn two[w: work](x: w) -> i64 needs { w.done } { done(x) * 2 }\n\nfn go() -> i64 needs {} { two(job(n: 1)) }\n"], &[]),
+    (&[], &["interface work {\n    fn done(x: self) -> i64 needs { ffi }\n}\n\ntype job = struct { n: i64 }\n\nimpl work for job {\n    fn done(x: job) -> i64 { calc.twice(x.n) }\n}\n\nfn two[w: work](x: w) -> i64 needs { w.done } { done(x) * 2 }\n\nfn go() -> i64 { two(job(n: 1)) }\n"], &[]),
     (&[("app/main.wave", "import web\n", "import web\nimport clock\nimport isolate\n")], &["fn go() -> i64 needs { alloc, io.clock } {\n    isolate.run(mb(1), ms(50), eight_times, 1) catch _ { 0 }\n}\n"], &["E0715 the work of an isolate needs C that a package answers for", PATH]),
     // What is computed while checking calls none.
     (&[], &["const EIGHT: i64 = eight_times(1)\n"], &["E0502 `eight_times` calls C, and what `check` computes calls none: eight_times -> four_times -> twice -> calc_twice"]),
-    (&[], &["fn go(n: i64) -> i64 needs {}\n    requires eight_times(n) > 0\n{\n    n\n}\n"], &["E0502 `eight_times` calls C", PATH]),
+    (&[], &["fn go(n: i64) -> i64\n    requires eight_times(n) > 0\n{\n    n\n}\n"], &["E0502 `eight_times` calls C", PATH]),
     (&[], &["fn once(f: fn(i64) -> i64) -> i64 needs { f } { f(1) }\n\nconst EIGHT: i64 = once(eight_times)\n"], &["E0502 `once` calls C", PATH]),
 ];
 

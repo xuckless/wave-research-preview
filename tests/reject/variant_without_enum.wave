@@ -3,5 +3,5 @@ import encodings
 import fs
 import json
 fn f() -> string needs { alloc } { encodings.to_base64([1], encodings.common) }
-fn g(e: fs_err) -> bool needs {} { e == fs.not_found or e == fs.io_failed(3) }
-fn h() -> json_err needs {} { json.too_deep(1) }
+fn g(e: fs_err) -> bool { e == fs.not_found or e == fs.io_failed(3) }
+fn h() -> json_err { json.too_deep(1) }

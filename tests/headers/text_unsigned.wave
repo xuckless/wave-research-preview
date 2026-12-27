@@ -1,4 +1,4 @@
 // E0811 `unsigned char` is no `char`
 type handle_of_c = extern struct {}
 extern "c" fn bytes_of(h: cptr[handle_of_c]) -> option[cptr[c_char]] needs { ffi }
-fn main() needs {} { }
+fn main() { }

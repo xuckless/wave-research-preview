@@ -192,7 +192,7 @@ class Parser:
             d.append(self.name())
             while self.opt(","): d.append(self.name())
         inv = []
-        while self.opt("invariant"): inv.append(self.expr())
+        while self.opt("invariant"): inv.append(self.clause_expr())
         return ("type", n, g, q, b, d, inv)
     def generics(self):
         if not self.opt("["): return []
@@ -218,7 +218,7 @@ class Parser:
                 ps = [self.path()]
                 while self.opt(","): ps.append(self.path())
                 cs.append((a, c, ps)); continue
-            cs.append((a, c, self.expr()))
+            cs.append((a, c, self.clause_expr()))
         if c_decl: return ("extern", h, cs)
         if self.at("else") and k != "extern": self.err("else only after extern fn")
         other = self.expr() if self.opt("else") else None
@@ -239,7 +239,9 @@ class Parser:
         f = [self.path()]
         while self.opt("|"): f.append(self.path())
         return f
-    def needs(self): self.eat("needs"); self.eat("{"); return self.sep("}", lambda: [self.adv()[1]] if self.at("par") else (self.opt("await"), self.path()))
+    def needs(self):
+        if not self.opt("needs"): return []
+        self.eat("{"); return self.sep("}", lambda: [self.adv()[1]] if self.at("par") else (self.opt("await"), self.path()))
     def type(self): return self.level(1, self.type_here)
     def type_here(self):
         m = self.opt("mut", "move")
@@ -297,6 +299,11 @@ class Parser:
     def expr(self):
         e = self.bin(0)
         if self.opt("catch"): e = ("catch", e, self.name(), self.block())
+        elif self.at("else") and self.t[self.i + 1][1] == "{": self.adv(); e = ("else", e, self.block())
+        return e
+    def clause_expr(self):
+        e = self.bin(0)
+        if self.at("catch"): self.err("brackets around a `catch` in a clause")
         return e
     LEVELS = [("or",), ("and",), "not", ("==", "!=", "<", "<=", ">", ">="), ("..",), ("+", "-", "+%", "-%", "|", "^"),
               ("*", "/", "%", "*%", "&", "<<", ">>")]
@@ -307,8 +314,10 @@ class Parser:
         return self.level(0, lambda: self.operators(l, ops))
     def operators(self, l, ops):
         e = self.bin(l + 1)
-        while self.at(*ops):
+        while self.at(*ops) and not (self.at("..") and self.t[self.i + 1][1] == "]"):
             o = self.adv()[1]; e = (o, e, self.bin(l + 1)); self.grown()
+            if l == 3 and any(o in w and self.at(*w) for w in (("<", "<="), (">", ">="))):
+                o = self.adv()[1]; e = ("between", e, o, self.bin(l + 1)); self.grown()
             if l in (3, 4):
                 if self.at(*ops): self.err("parentheses: comparisons and ranges do not chain")
                 break
@@ -326,7 +335,10 @@ class Parser:
             self.grown()
     def item_arg(self): 
         # a function type has a "(" of types after `fn`, a closure in brackets is never legal
-        return self.type() if self.at("fnptr", "fn", "mut", "move") or self.at("box") and self.t[self.i + 1][1] == "[" else self.expr()
+        if self.at("fnptr", "fn", "mut", "move") or self.at("box") and self.t[self.i + 1][1] == "[": return self.type()
+        if self.opt(".."): return ("..", ("num", "0"), self.bin(5))
+        e = self.expr()
+        return ("from", e) if self.opt("..") else e
     def arg(self):
         n = None
         if self.cur[0] == "name" and self.t[self.i + 1][1] == ":": n = self.name(); self.eat(":")
@@ -345,9 +357,13 @@ class Parser:
         if self.at("{"): return self.block()
         if self.opt("["): return ("array", self.sep("]", self.expr))
         if self.opt("if"):
-            c = self.expr(); t = self.block(); f = None
+            m = self.opt("mut")
+            c = self.expr(); p = None
+            if self.cur[:2] == ("name", "is"): self.adv(); p = self.pattern()
+            elif m: self.err("`is`")
+            t = self.block(); f = None
             if self.opt("else"): f = self.level(1, self.primary) if self.at("if") else self.block()
-            return ("if", c, t, f)
+            return ("if", c, t, f) if p is None else ("match", m, c, [([p], t), (["_"], f)])
         if self.opt("with"):
             # the second token decides binding versus bare expression
             nxt = self.t[min(self.i + 1, len(self.t) - 1)][1]

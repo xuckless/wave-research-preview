@@ -19,11 +19,11 @@ pub extern fn grow(s: mut square, by: i64) fails wrong needs { alloc }
     push(mut s.names, "one more")
 }
 
-pub extern fn size(s: square) -> i64 needs {} { s.side * s.side + len(s.names) }
+pub extern fn size(s: square) -> i64 { s.side * s.side + len(s.names) }
 
 /// Only a library that is made of this file gives it to C.
-pub extern fn perimeter(s: square) -> i64 needs {} { 4 * s.side }
+pub extern fn perimeter(s: square) -> i64 { 4 * s.side }
 
-pub fn half(n: i64) -> i64 needs {}
+pub fn half(n: i64) -> i64
     requires n % 2 == 0
 { n / 2 }

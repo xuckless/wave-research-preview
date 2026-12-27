@@ -71,7 +71,7 @@ fn kept(tx: move channel.sender[i64]) needs { suspend, io.clock } {
     _ = offer_one(tx)
 }
 
-fn offer_one(_tx: channel.sender[i64]) -> bool needs {} { true }
+fn offer_one(_tx: channel.sender[i64]) -> bool { true }
 
 // A sender ends with whatever has it: a function, a block, a struct, a vec, or an item nobody took.
 test "the last sender" {

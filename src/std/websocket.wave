@@ -28,7 +28,7 @@ import utf8
 // What a message or a close may have in bytes. A frame that would make a message longer is not read.
 pub type limits = copy struct { pub message: i64 }
 
-pub fn defaults() -> limits needs {} { limits(message: 1 << 20) }
+pub fn defaults() -> limits { limits(message: 1 << 20) }
 
 pub type message = enum { text(string), data(vec[u8]) } derives eq, show
 
@@ -49,7 +49,7 @@ pub type ws_err = copy enum {
 } derives eq, show
 
 // The close code of RFC 6455, 7.4, that says what was wrong.
-pub fn code_of(e: ws_err) -> i64 needs {} {
+pub fn code_of(e: ws_err) -> i64 {
     match e {
         not_utf8 => 1007,
         too_big => 1009,
@@ -147,7 +147,7 @@ fn says(h: http.head, name: str, word: str) -> bool needs { alloc } {
     false
 }
 
-fn only(h: http.head, name: str) -> str? from h needs {} {
+fn only(h: http.head, name: str) -> str? from h {
     var found = -1
     for i in 0..http.count(h) {
         if http.name_at(h, i) != name { continue }
@@ -180,7 +180,7 @@ fn upgrade_required() -> http.reply needs { alloc } {
 }
 
 // The request of a client, seen by a server from `open` on.
-pub fn request(s: socket) -> http.head from s needs {} { s.reader.head }
+pub fn request(s: socket) -> http.head from s { s.reader.head }
 
 // ---- Reading
 
@@ -366,7 +366,7 @@ fn frame(s: mut socket, draw: fn() -> vec[u8] needs { io.rand, alloc }) -> optio
 }
 
 // More bytes are wanted, unless none will come.
-fn wanting(s: socket) -> option[step] fails ws_err needs {} {
+fn wanting(s: socket) -> option[step] fails ws_err {
     if s.no_more { fail cut_short }
     some(more)
 }
@@ -393,19 +393,19 @@ fn control_frame(s: mut socket, op: u8, payload: move vec[u8], draw: fn() -> vec
 }
 
 // The codes that may be sent over the wire.
-fn is_code(code: i64) -> bool needs {} {
+fn is_code(code: i64) -> bool {
     code >= 1000 and code <= 1003 or code >= 1007 and code <= 1014 or code >= 3000 and code <= 4999
 }
 
 // What is checked of a text stays checked. The end of a fragment may be in the middle of a character.
-fn check_text(s: mut socket, fin: bool) fails ws_err needs {} {
+fn check_text(s: mut socket, fin: bool) fails ws_err {
     s.checked += utf8.valid_length(s.parts[s.checked..len(s.parts)])
     let tail = s.parts[s.checked..len(s.parts)]
     if len(tail) > 0 and (fin or not may_become_utf8(tail)) { fail not_utf8 }
 }
 
 // Whether more bytes could make a character of these, so that one which never can is refused at once.
-fn may_become_utf8(tail: slice[u8]) -> bool needs {}
+fn may_become_utf8(tail: slice[u8]) -> bool
     example may_become_utf8([0xe2, 0x98]) and may_become_utf8([0xf4])
     example not may_become_utf8([0xed, 0xa0]) and not may_become_utf8([0xc0]) and not may_become_utf8([0xe0, 0x80])
     example not may_become_utf8([0xf4, 0x90]) and not may_become_utf8([0xe2, 0x41])
@@ -430,20 +430,20 @@ pub fn take(s: mut socket) -> message needs { alloc }
 }
 
 // The code with which the other side closed, from `closed` on.
-pub fn close_code(s: socket) -> i64 needs {} { s.code }
+pub fn close_code(s: socket) -> i64 { s.code }
 
 // Whether nothing of a message is there, so that whoever is silent owes nothing.
-pub fn is_between(s: socket) -> bool needs {} { s.stage == talking and s.kind == 0 and len(s.src) == s.at }
+pub fn is_between(s: socket) -> bool { s.stage == talking and s.kind == 0 and len(s.src) == s.at }
 
 // Whether both have closed, or one has failed.
-pub fn is_over(s: socket) -> bool needs {} { match s.stage { ended | failed(_) => true, asking | answering | talking | closing => false } }
+pub fn is_over(s: socket) -> bool { match s.stage { ended | failed(_) => true, asking | answering | talking | closing => false } }
 
 // ---- Writing
 
 // The bytes that have to go to the other side.
-pub fn written(s: socket) -> slice[u8] from s needs {} { s.out }
+pub fn written(s: socket) -> slice[u8] from s { s.out }
 
-pub fn sent(s: mut socket) needs {}
+pub fn sent(s: mut socket)
     changes s
 {
     clear(mut s.out)
@@ -821,11 +821,11 @@ fn hi() -> vec[u8] needs { alloc } { framed(0x81, bytes("hi")) }
 test "messages, fragments and what comes between them" {
     let euro = bytes("\u{20ac}")
     let rows = [
-        row(sent: frames([hi(), framed(0x82, [0, 255]), framed(0x81, [])]), found: "text(hi) data([0, 255]) text() cut_short | 880203ea 1006"),
+        row(sent: frames([hi(), framed(0x82, [0, 255]), framed(0x81, [])]), found: "text(\"hi\") data([0, 255]) text(\"\") cut_short | 880203ea 1006"),
         // Fragments, with a ping and a pong in the middle, which are told at once. A character may lie across two.
         row(
             sent: frames([framed(0x01, euro[0..1]), framed(0x89, bytes("p")), framed(0x00, euro[1..2]), framed(0x8a, []), framed(0x80, euro[2..3])]),
-            found: "ping pong text(\u{20ac}) cut_short | 8a0170880203ea 1006",
+            found: "ping pong text(\"\u{20ac}\") cut_short | 8a0170880203ea 1006",
         ),
         row(sent: framed(0x88, [3, 232, 'b', 'y', 'e']), found: "| 880203e8 1000"),
         row(sent: framed(0x88, []), found: "| 8800 1005"),
@@ -907,7 +907,7 @@ fn both(c: mut socket, s: mut socket, size: i64, length: i64) needs { io.rand, a
     assert carry(mut s, mut c, size) == "open "
     send(mut c, message.text(copy long)) catch _ { }
     send_ping(mut c) catch _ { }
-    assert carry(mut c, mut s, size) == "text({long}) ping "
+    assert carry(mut c, mut s, size) == "text(\"{long}\") ping "
     send(mut s, message.data([1, 2])) catch _ { }
     assert carry(mut s, mut c, size) == "pong data([1, 2]) "
     close(mut s, 1001, "going")
@@ -1052,7 +1052,7 @@ test "a session in an isolate talks, and one that fails costs only itself" {
     // There is one place, so each has to give it back. The first is silent in the end: it is pinged, answers, is pinged again
     // only after as long, and stays. So it is the client that closes, once it has heard two.
     let got = await talks([["one", "two", "bye"], ["trap"], ["large"], ["three", "bye"]]) catch _ { [] }
-    assert got == ["text(one) text(two) text(see you) 1000", "1011", "1011", "text(three) text(see you) 1000", "refused(200)"]
+    assert got == ["text(\"one\") text(\"two\") text(\"see you\") 1000", "1011", "1011", "text(\"three\") text(\"see you\") 1000", "refused(200)"]
 }
 
 // A client that says so much of a message and no more, and listens.

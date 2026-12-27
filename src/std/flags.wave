@@ -211,7 +211,7 @@ fn find_answer(a: asked, name: str, by: reader) -> i64 needs { alloc } {
 
 // ---- The table
 
-fn typed_of(r: row) -> str from r needs {} {
+fn typed_of(r: row) -> str from r {
     match r {
         yes(s, _) => s,
         number(s, _, _, _, _) => s,
@@ -225,7 +225,7 @@ fn typed_of(r: row) -> str from r needs {} {
     }
 }
 
-fn blank(by: reader, least: i64, most: i64) -> part needs {} {
+fn blank(by: reader, least: i64, most: i64) -> part {
     part(typed: "", short: "", long: "", value: "", by: by, least: least, most: most, help: "")
 }
 
@@ -276,14 +276,14 @@ fn parts_of(p: program) -> vec[part] needs { alloc } {
 }
 
 // What an option or a place is asked for by.
-fn name_of(r: part) -> str from r needs {} { if r.long != "" { r.long[2..len(r.long)] } else if r.short != "" { r.short[1..len(r.short)] } else { r.value } }
+fn name_of(r: part) -> str from r { if r.long != "" { r.long[2..len(r.long)] } else if r.short != "" { r.short[1..len(r.short)] } else { r.value } }
 
-fn label(r: part) -> str from r needs {} { if r.long != "" { r.long } else if r.short != "" { r.short } else { r.value } }
+fn label(r: part) -> str from r { if r.long != "" { r.long } else if r.short != "" { r.short } else { r.value } }
 
-fn is_place(r: part) -> bool needs {} { r.short == "" and r.long == "" }
+fn is_place(r: part) -> bool { r.short == "" and r.long == "" }
 
 // A digit behind the `-` makes it a number.
-fn is_option(arg: str) -> bool needs {}
+fn is_option(arg: str) -> bool
     example is_option("-i") and is_option("--jobs") and not is_option("-") and not is_option("-5") and not is_option("a-b")
 {
     len(arg) > 1 and arg[0] == '-' and not (arg[1] >= '0' and arg[1] <= '9')
@@ -338,36 +338,36 @@ fn is_well_written(kind: row, r: part) -> bool needs { alloc } {
     fits and again == r.typed and is_letter(r.short) and is_long(r.long)
 }
 
-fn is_letter(s: str) -> bool needs {} {
+fn is_letter(s: str) -> bool {
     if s == "" { return true }
     len(s) == 2 and s[1] > ' ' and s[1] < 0x7f and s[1] != '-' and s[1] != '=' and is_option(s)
 }
 
-fn is_long(s: str) -> bool needs {} {
+fn is_long(s: str) -> bool {
     if s == "" { return true }
     for b in bytes(s) { if not (b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or b == '-') { return false } }
     len(s) > 3 and s[2] != '-'
 }
 
-fn is_in(v: slice[string], s: str) -> bool needs {} {
+fn is_in(v: slice[string], s: str) -> bool {
     for x in v { if x == s { return true } }
     false
 }
 
 // ---- What is typed
 
-fn find_long(parts: slice[part], typed: str) -> option[i64] needs {} {
+fn find_long(parts: slice[part], typed: str) -> option[i64] {
     for i in 0..len(parts) { if parts[i].long == typed { return some(i) } }
     none
 }
 
-fn find_short(parts: slice[part], letter: str) -> option[i64] needs {} {
+fn find_short(parts: slice[part], letter: str) -> option[i64] {
     for i in 0..len(parts) { if parts[i].short == letter { return some(i) } }
     none
 }
 
 // The first place that has room.
-fn next_place(parts: slice[part], answers: slice[answer]) -> option[i64] needs {} {
+fn next_place(parts: slice[part], answers: slice[answer]) -> option[i64] {
     for i in 0..len(parts) { if is_place(parts[i]) and len(answers[i].texts) < parts[i].most { return some(i) } }
     none
 }
@@ -498,13 +498,13 @@ fn came(p: program, line: str) -> string needs { alloc } {
 }
 
 test "the ways to write the same" {
-    let same = "ignore-case=0[] .=0[] jobs=4[4] show=0[lines] out=0[none.txt] TEXT=0[a] PATH=0[b, c] "
+    let same = r#"ignore-case=0[] .=0[] jobs=4["4"] show=0["lines"] out=0["none.txt"] TEXT=0["a"] PATH=0["b", "c"] "#
     for line in ["-j4 -onone.txt a b c", "-j 4 -o none.txt a b c", "a --jobs 4 b --out=none.txt c", "a b c --jobs=4 --out none.txt", "--out none.txt -j4 -- a b c"] {
         assert came(finder(), line) == same
     }
-    assert came(finder(), "-.ij2 --show=names -- -i -- -j") == "ignore-case=0[] .=0[] jobs=2[2] show=0[names] out=0[] TEXT=0[-i] PATH=0[--, -j] "
+    assert came(finder(), "-.ij2 --show=names -- -i -- -j") == r#"ignore-case=0[""] .=0[""] jobs=2["2"] show=0["names"] out=0[] TEXT=0["-i"] PATH=0["--", "-j"] "#
     // What stands behind an option that takes a value is that value, whatever it looks like.
-    assert came(finder(), "-o -i - -5") == "ignore-case=0[] .=0[] jobs=4[] show=0[lines] out=0[-i] TEXT=0[-] PATH=0[-5] "
+    assert came(finder(), "-o -i - -5") == r#"ignore-case=0[] .=0[] jobs=4[] show=0["lines"] out=0["-i"] TEXT=0["-"] PATH=0["-5"] "#
 }
 
 test "mistakes" {

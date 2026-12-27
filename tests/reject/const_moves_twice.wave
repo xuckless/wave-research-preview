@@ -1,5 +1,5 @@
 // E0214 the rules for moves hold in a constant too.
-fn same(s: move string) -> string needs {} { s }
+fn same(s: move string) -> string { s }
 
 const twice: bool = {
     let s = "a"

@@ -3,5 +3,5 @@ import shapes
 type tile = struct { side: i64 }
 
 impl shapes.shape for tile {
-    fn area(t: tile) -> i64 needs {} { t.side }
+    fn area(t: tile) -> i64 { t.side }
 }

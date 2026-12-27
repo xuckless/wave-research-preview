@@ -8,9 +8,9 @@ type point = struct { x: i64 } derives eq, show
 
 const limit: i64 = 1
 
-fn malloc(n: i64) -> i64 needs {} { n + limit }
+fn malloc(n: i64) -> i64 { n + limit }
 
-fn twice(p: point) -> i64 needs {} { p.x * 2 }
+fn twice(p: point) -> i64 { p.x * 2 }
 
 fn main() needs { alloc, io.term } {
     let a = point(x: 1)

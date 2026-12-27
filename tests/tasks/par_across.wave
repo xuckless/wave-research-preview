@@ -43,7 +43,7 @@ fn rest(rx: channel.receiver[i64], sum: atomic[i64]) needs { par, suspend } {
         }
     }
 }
-fn eat(_tx: move channel.sender[i64]) needs {} { }
+fn eat(_tx: move channel.sender[i64]) { }
 
 type ends = struct { tx: channel.sender[i64], rx: channel.receiver[string] }
 

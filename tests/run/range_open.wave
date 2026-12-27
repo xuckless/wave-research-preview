@@ -1,0 +1,37 @@
+// `v[a..]` and `v[..b]`: a slice with an end left out.
+import term
+
+fn tail(s: str, a: i64) -> str from s { s[a..] }
+fn head(s: str, b: i64) -> str from s { s[..b] }
+fn added(v: slice[i64]) -> i64 {
+    var total = 0
+    for x in v { total += x }
+    total
+}
+fn zero(v: mut slice[i64]) { for mut x in v { x = 0 } }
+
+fn made(seen: mut vec[i64]) -> vec[i64] needs { alloc } {
+    push(mut seen, 1)
+    [1, 2, 3]
+}
+
+fn main() needs { alloc, io.term } {
+    let v: vec[i64] = [1, 2, 3, 4]
+    term.print("{added(v[1..])} {added(v[..3])} {added(v[4..])} {added(v[..0])}")
+    term.print("{tail("hello", 1)} {head("hello", 4)}")
+    var seen: vec[i64] = []
+    term.print("{added(made(mut seen)[1..])} {len(seen)}")
+}
+
+test "from there to the end, and from the start to there" {
+    var v: vec[i64] = [1, 2, 3, 4]
+    let a = 1
+    assert added(v[a..]) == 9 and added(v[a + 1..]) == 7 and added(v[..len(v) - 1]) == 6
+    assert added(v[1..][1..]) == 7 and added(v[..3][..2]) == 3
+    zero(mut v[2..])
+    assert v == [1, 2, 0, 0]
+    let b = bytes("abcd")
+    assert len(b[2..]) == 2 and b[3..][0] == 'd'
+    var seen: vec[i64] = []
+    assert added(made(mut seen)[2..]) == 3 and len(seen) == 1
+}

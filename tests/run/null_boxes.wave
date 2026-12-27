@@ -15,10 +15,10 @@ const nothing: chain = end
 
 fn chained(n: i64) -> chain needs { alloc } {
     var c: chain = end
-    for i in 0..n { c = link("{i}", box(move c), i) }
+    for i in 0..n { c = link("{i}", box (move c), i) }
     move c
 }
-fn length(c: chain) -> i64 needs {} {
+fn length(c: chain) -> i64 {
     match c {
         end => 0,
         link(_, rest, _) => 1 + length(rest),
@@ -31,11 +31,11 @@ fn unchained(c: move chain) -> string needs { alloc } {
     }
 }
 fn maybe_box(n: i64) -> option[box[i64]] needs { alloc } {
-    if n > 0 { some(box(n)) } else { none }
+    if n > 0 { some(box (n)) } else { none }
 }
 fn tried(n: i64) -> i64 fails failure | other_failure needs { alloc } {
     if n == 0 { fail quiet }
-    if n == 1 { fail told(box("why")) }
+    if n == 1 { fail told(box ("why")) }
     if n == 2 { fail broken(2) }
     n
 }
@@ -51,10 +51,10 @@ fn why(n: i64) -> string needs { alloc } {
 test "the box tells which variant it is" {
     let two = chained(2)
     assert length(two) == 2 and length(nothing) == 0
-    assert "{two}" == "link(1, link(0, end, 0), 1)" and "{nothing}" == "end"
+    assert "{two}" == r#"link("1", link("0", end, 0), 1)"# and "{nothing}" == "end"
     assert two == chained(2) and two != chained(3) and chained(0) == nothing
     // The first variant is less, here the one with the box.
-    assert two < nothing and not (nothing < two) and leaf < branch(box(leaf), box(leaf))
+    assert two < nothing and not (nothing < two) and leaf < branch(box (leaf), box (leaf))
     let other = copy two
     assert unchained(move other) == "1100"
     var seen = map.new[chain, i64]()
@@ -66,10 +66,10 @@ test "the box tells which variant it is" {
 test "an option of a box has no tag" {
     let one = maybe_box(1)
     assert is_some(one) and not is_some(maybe_box(0)) and "{one} {maybe_box(0)}" == "some(1) none"
-    assert unwrap_or(move one, box(7)) == box(1) and unwrap_or(maybe_box(0), box(7)) == box(7)
+    assert unwrap_or(move one, box (7)) == box (1) and unwrap_or(maybe_box(0), box (7)) == box (7)
     var boxes: map[i64, box[string]] = map.new()
-    insert(mut boxes, 1, box("one"))
-    assert "{remove(mut boxes, 2)} {remove(mut boxes, 1)} {remove(mut boxes, 1)}" == "none some(one) none"
+    insert(mut boxes, 1, box ("one"))
+    assert "{remove(mut boxes, 2)} {remove(mut boxes, 1)} {remove(mut boxes, 1)}" == r#"none some("one") none"#
     var held = maybe_box(3)
     match mut held {
         some(x) => { x = 4 },
@@ -81,8 +81,8 @@ test "an option of a box has no tag" {
 }
 
 test "others keep their tag" {
-    let all_three = [none_yet, one(box("x")), other]
-    assert "{all_three}" == "[none_yet, one(x), other]" and left(box(1)) != right(box(1))
+    let all_three = [none_yet, one(box ("x")), other]
+    assert "{all_three}" == r#"[none_yet, one("x"), other]"# and left(box (1)) != right(box (1))
 }
 
 test "a failure may be one" {
@@ -92,11 +92,11 @@ test "a failure may be one" {
 test "a channel of boxes ends" {
     let made: channel[box[i64]] = channel.new(2)
     let channel(tx, rx) = move made
-    assert offer(tx, box(1)) and offer(tx, box(2))
+    assert offer(tx, box (1)) and offer(tx, box (2))
     drop_it(move tx)
     assert (await recv(rx)) == maybe_box(1) and (await recv(rx)) == maybe_box(2) and (await recv(rx)) == maybe_box(0)
 }
-fn drop_it(tx: move channel.sender[box[i64]]) needs {} { }
+fn drop_it(tx: move channel.sender[box[i64]]) { }
 
 fn main() needs { alloc, io.term } {
     term.print("{chained(3)} {maybe_box(0)} {maybe_box(2)} {why(0)} {why(1)} {length(chained(1000))}")

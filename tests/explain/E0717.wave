@@ -1,4 +1,4 @@
 // What a mutex holds is a value of its own, which any thread can have. A generic function says so of its type.
-fn guard[t: mutex.value](x: move t) -> mutex[t] needs {} { mutex.new(move x) }
+fn guard[t: mutex.value](x: move t) -> mutex[t] { mutex.new(move x) }
 
 fn names() -> mutex[vec[string]] needs { alloc } { guard(vec.new[string]()) }

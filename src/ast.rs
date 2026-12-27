@@ -231,6 +231,7 @@ pub struct Head {
     pub fails: Vec<Path>,
     pub needs: Vec<Effect>,
     /// From the word `needs` to its closing brace.
+    /// The `needs` clause, or where the signature ends if it says none.
     pub needs_at: Span,
 }
 
@@ -346,7 +347,11 @@ pub enum ExprKind {
     Call(Box<Expr>, Vec<Arg>),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// `a <= x < b`, with `x` worked out once.
+    Between(Box<Expr>, BinOp, Box<Expr>, BinOp, Box<Expr>),
     Catch(Box<Expr>, Name, Block),
+    /// `f() else { … }`: what the call gives, or the block where it fails or gives `none`.
+    Else(Box<Expr>, Block),
     Block(Block),
     If(Box<Expr>, Block, Option<Box<Expr>>),
     With { binds: Vec<Bind>, value: Box<Expr>, body: Block, other: Option<Block> },
@@ -363,6 +368,8 @@ pub enum ExprKind {
 pub enum Bracket {
     Expr(Expr),
     Type(Type),
+    /// `v[a..]`: from there to the end of what is sliced.
+    From(Expr),
 }
 
 #[derive(Clone, Debug)]

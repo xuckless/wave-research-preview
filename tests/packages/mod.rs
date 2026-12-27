@@ -151,10 +151,10 @@ fn only_the_package_itself_is_changed() {
     let _ = std::fs::remove_dir_all(&place);
     copy_all(&here("cases/error_in_dependency"), &place);
     std::fs::write(place.join("app/main.wave"), "import say\nimport fs\nfn main() needs {  } { _ = say.two() }\n").unwrap();
-    std::fs::write(place.join("say/say.wave"), "import fs\npub fn two( ) -> i64 needs {} { 2 }\n").unwrap();
+    std::fs::write(place.join("say/say.wave"), "import fs\npub fn two( ) -> i64 { 2 }\n").unwrap();
     assert!(wave_in(&place.join("app"), &["check", "--fix"]) == (true, String::new()));
-    assert_eq!(std::fs::read_to_string(place.join("app/main.wave")).unwrap(), "import say\nfn main() needs {} { _ = say.two() }\n");
-    assert_eq!(std::fs::read_to_string(place.join("say/say.wave")).unwrap(), "import fs\npub fn two( ) -> i64 needs {} { 2 }\n");
+    assert_eq!(std::fs::read_to_string(place.join("app/main.wave")).unwrap(), "import say\nfn main() { _ = say.two() }\n");
+    assert_eq!(std::fs::read_to_string(place.join("say/say.wave")).unwrap(), "import fs\npub fn two( ) -> i64 { 2 }\n");
     let main = place.join("app/main.wave");
     let context = Json::read(&output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("context").arg(&main).arg("say@1.two")).1).unwrap();
     let request = map([("base", context.get("base").unwrap().clone()), ("ops", list([map([("op", text("replace_body")), ("def", text("say@1.two")), ("expect", context.get("hash").unwrap().clone()), ("text", text("3"))])]))]);

@@ -3,7 +3,7 @@ type state = struct { ready: atomic[bool], last: atomic[job], hits: atomic.padde
 
 type job = id
 
-fn state_new(first: job) -> state needs {} {
+fn state_new(first: job) -> state {
     state(ready: atomic.new(false), last: atomic.new(first), hits: atomic.padded(value: atomic.new(0)), misses: atomic.padded(value: atomic.new(0)))
 }
 

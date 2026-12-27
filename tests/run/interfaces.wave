@@ -9,7 +9,7 @@ type square = struct { side: f64 }
 type circle = struct { radius: f64 }
 
 impl shape for square {
-    fn area(s: square) -> f64 needs {} { s.side * s.side }
+    fn area(s: square) -> f64 { s.side * s.side }
 }
 
 impl shape for circle {
@@ -25,11 +25,11 @@ fn total[s: shape](v: slice[s]) -> f64 needs { s.area } {
     sum
 }
 
-fn quiet(v: vec[square]) -> f64 needs {} { total(v) }
+fn quiet(v: vec[square]) -> f64 { total(v) }
 
-interface big { fn big(x: self) -> bool needs {} }
-impl[t: order] big for vec[t] { fn big(v: vec[t]) -> bool needs {} { len(v) > 1 } }
-fn is_big[t: big](x: t) -> bool needs {} { big(x) }
+interface big { fn big(x: self) -> bool }
+impl[t: order] big for vec[t] { fn big(v: vec[t]) -> bool { len(v) > 1 } }
+fn is_big[t: big](x: t) -> bool { big(x) }
 
 test "a list finds the methods of its type" {
     var v = vec.new[i64]()
@@ -40,9 +40,9 @@ test "a list finds the methods of its type" {
 }
 
 // An interface of one's own next to one of the library, under a name of its own.
-interface alike { fn alike(x: self, y: self) -> bool needs {} }
+interface alike { fn alike(x: self, y: self) -> bool }
 type name = struct { text: string } derives eq
-impl alike for name { fn alike(x: name, y: name) -> bool needs {} { x == y or len(x.text) == len(y.text) } }
+impl alike for name { fn alike(x: name, y: name) -> bool { x == y or len(x.text) == len(y.text) } }
 fn paired[t: eq + alike](x: t, y: t) -> bool needs { t.alike } { x == y or alike(x, y) }
 
 test "a type has an interface by an impl, and one of the library by derives" {
@@ -51,8 +51,8 @@ test "a type has an interface by an impl, and one of the library by derives" {
 }
 
 // The order of definitions says nothing: here the `impl` and a function with a bound stand above the interface.
-impl below for name { fn length(x: name) -> i64 needs {} { len(x.text) } }
+impl below for name { fn length(x: name) -> i64 { len(x.text) } }
 fn length_of[t: below](x: t) -> i64 needs { t.length } { length(x) }
-interface below { fn length(x: self) -> i64 needs {} }
+interface below { fn length(x: self) -> i64 }
 
 test "an interface may be declared below its use" { assert length_of(name(text: "abc")) == 3 }

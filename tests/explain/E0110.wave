@@ -1,1 +1,1 @@
-fn f() -> string needs {} { "x" }
+fn f() -> string { "x" }

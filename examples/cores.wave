@@ -5,7 +5,7 @@ import flags
 import net
 import term
 
-fn hash(line: slice[u8]) -> i64 needs {} {
+fn hash(line: slice[u8]) -> i64 {
     var h = 7
     for _ in 0..2000 {
         for b in line { h = (h *% 31) ^ i64(b) }

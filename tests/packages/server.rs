@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 const STEPS: [&str; 6] = ["lock", "layout", "check", "compiled", "build", "promise"];
 
-const APP: &str = "import low\n\nextern \"c\" fn three() -> c_int needs { ffi }\n\nextern \"c\" fn four() -> c_int needs { ffi }\n\npub fn twice(n: i64) -> i64 needs {} {\n    return n * 2\n}\n\npub fn of_c() -> i64 needs { ffi } { i64(four()) + low.which() }\n\npub extern fn shown() -> i64 needs {} { 1 }\n\ntest \"twice\" { assert twice(2) == 4 }\n\ntest \"of C\" { assert three() == 3 }\n\ntest \"last\" { assert twice(3) == 6 }\n";
+const APP: &str = "import low\n\nextern \"c\" fn three() -> c_int needs { ffi }\n\nextern \"c\" fn four() -> c_int needs { ffi }\n\npub fn twice(n: i64) -> i64 {\n    return n * 2\n}\n\npub fn of_c() -> i64 needs { ffi } { i64(four()) + low.which() }\n\npub extern fn shown() -> i64 { 1 }\n\ntest \"twice\" { assert twice(2) == 4 }\n\ntest \"of C\" { assert three() == 3 }\n\ntest \"last\" { assert twice(3) == 6 }\n";
 const MAIN: &str = "import app\nimport term\n\nfn main() needs { alloc, io.term, ffi } { term.print(\"{app.of_c()}\") }\n";
 const C: &str = "#include <stdio.h>\n#include <stdlib.h>\n#include <signal.h>\n#include <unistd.h>\n#include \"own.h\"\nint three(void) { return 3; }\nint four(void) { return 4; }\n";
 
@@ -60,7 +60,7 @@ const WRONG: &[(&str, &str, &str, &str, &[&str])] = &[
     ("own.c", "return 3;", "kill(getppid(), 9); for (;;) sleep(1);", "compiled", &["app.wave:17: test of C was running when the program with the examples and tests ended with signal: 9", "not run, since", ": test last"]),
     // Only the program calls it.
     ("own.c", "int four(void) { return 4; }", "", "build", &["has the C function `four`"]),
-    ("app.wave", "needs {} {\n    return n * 2", "needs { alloc } {\n    return n * 2", "promise", &["weakened app.twice needs `alloc` is new", "wave accept"]),
+    ("app.wave", "i64 {\n    return n * 2", "i64 needs { alloc } {\n    return n * 2", "promise", &["weakened app.twice needs `alloc` is new", "wave accept"]),
 ];
 
 #[test]
@@ -90,7 +90,7 @@ fn each_step_of_ci_fails_for_its_reason_and_changes_nothing() {
     let copy = bytes(&world).into_keys().find(|p| p.ends_with("low.wave")).unwrap();
     // It is there to be read only.
     std::fs::remove_file(&copy).unwrap();
-    std::fs::write(copy, "pub fn which() -> i64 needs {} {\n    return 0\n}\n").unwrap();
+    std::fs::write(copy, "pub fn which() -> i64 {\n    return 0\n}\n").unwrap();
     holds(&world.wave("app", &["ci"]), false, &["is not what `wave.lock` names", "lock      failed: 1 finding"]);
 }
 
@@ -98,10 +98,10 @@ fn each_step_of_ci_fails_for_its_reason_and_changes_nothing() {
 fn ci_has_a_plain_answer_where_there_is_little() {
     let world = World::new("server_little");
     world.write("app/wave.toml", &world.settings("app", "1.0.0", "", &[]));
-    world.write("app/main.wave", "fn main() needs {} { }\n");
+    world.write("app/main.wave", "fn main() { }\n");
     holds(&world.wave("app", &["ci"]), true, &["compiled  fine: there are no examples and no tests", "build     fine: the program\n", "there is no `spec.lock`"]);
     std::fs::rename(world.0.join("app/main.wave"), world.0.join("app/app.wave")).unwrap();
-    world.write("app/app.wave", "pub fn one() -> i64 needs {} { 1 }\n");
+    world.write("app/app.wave", "pub fn one() -> i64 { 1 }\n");
     holds(&world.wave("app", &["ci"]), true, &["build     fine: there is nothing to build"]);
     // Broken settings are a finding, and what needs none of them runs.
     world.write("app/wave.toml", "[package\n");

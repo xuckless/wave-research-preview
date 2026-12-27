@@ -1,11 +1,11 @@
 // Loops from one half of a list into the other. Clang has to be told that these do not overlap.
-fn moved(v: mut slice[u16], at: i64, n: i64, key: u16) needs {} {
+fn moved(v: mut slice[u16], at: i64, n: i64, key: u16) {
     with mut front, mut rest = split(mut v, at) {
         for i in 0..n { rest[i] = front[len(front) - 1 - i] ^ key }
     }
 }
 
-fn thinned(v: mut slice[f32], at: i64, by: i64) needs {} {
+fn thinned(v: mut slice[f32], at: i64, by: i64) {
     with mut front, mut rest = split(mut v, at) {
         var i = 0
         while i < len(rest) {
@@ -16,7 +16,7 @@ fn thinned(v: mut slice[f32], at: i64, by: i64) needs {} {
 }
 
 // Each half is read and written, and a third list is read as well.
-fn mixed(v: mut slice[i32], at: i64, more: slice[i32]) needs {} {
+fn mixed(v: mut slice[i32], at: i64, more: slice[i32]) {
     with mut front, mut rest = split(mut v, at) {
         for i, x in more {
             front[i] = rest[i] & x
@@ -26,26 +26,26 @@ fn mixed(v: mut slice[i32], at: i64, more: slice[i32]) needs {} {
 }
 
 // The nearest that two names of a loop come to one list: `a` and `b` overlap, and are only read.
-fn both(to: mut slice[i32], from: slice[i32]) needs {} {
+fn both(to: mut slice[i32], from: slice[i32]) {
     let a = from[0..20]
     let b = from[1..21]
     for i in 0..20 { to[i] = a[i] ^ b[i] }
 }
 
 type twins = struct { one: vec[i32], other: vec[i32] }
-fn fields(t: mut twins) needs {} {
+fn fields(t: mut twins) {
     with mut one = t.one {
         for i in 0..20 { one[i] = t.other[i] ^ 1 }
     }
 }
 
-fn rows(table: mut vec[vec[i32]], i: i64, j: i64) needs {} {
+fn rows(table: mut vec[vec[i32]], i: i64, j: i64) {
     with mut a, mut b = pair(mut table, i, j) {
         for k in 0..20 { a[k] = b[k] ^ 1 }
     }
 }
 
-fn thirds(v: mut slice[i32]) needs {} {
+fn thirds(v: mut slice[i32]) {
     with mut a, mut rest = split(mut v, 20) {
         with mut b, mut c = split(mut rest, 20) {
             for i in 0..20 { b[i] = a[i] ^ c[i] }
@@ -87,4 +87,4 @@ test "what is moved between halves" {
     for i in 0..50 { assert w[i] == i32((50 + i) & i) and w[50 + i] == i32((50 + i) & i | 1) }
 }
 
-fn main() needs {} { }
+fn main() { }

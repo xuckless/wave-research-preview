@@ -11,13 +11,13 @@ type mark[n: int] = copy struct { at: i64 }
 
 type marked[n: int] = copy struct { first: mark[n] }
 
-interface sized { fn size(d: self) -> i64 needs {} }
+interface sized { fn size(d: self) -> i64 }
 
-impl[n: int] sized for digest[n] { fn size(d: digest[n]) -> i64 needs {} { len(d.bytes) } }
+impl[n: int] sized for digest[n] { fn size(d: digest[n]) -> i64 { len(d.bytes) } }
 
-fn zero[n: int]() -> digest[n] needs {} { digest(bytes: array.filled(0)) }
+fn zero[n: int]() -> digest[n] { digest(bytes: array.filled(0)) }
 
-fn same[n: int](a: digest[n], b: digest[n]) -> bool needs {} { a == b }
+fn same[n: int](a: digest[n], b: digest[n]) -> bool { a == b }
 
 test "the number says how long it is" {
     let long: digest[32] = zero()

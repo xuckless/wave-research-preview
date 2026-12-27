@@ -1,4 +1,4 @@
 import land
 import units
 
-fn f() -> i64 needs {} { land.one() + units.mile }
+fn f() -> i64 { land.one() + units.mile }

@@ -7,7 +7,7 @@ import rand
 import set
 
 // Each as likely as the others.
-pub fn one[t: any](r: mut rand.repeatable, v: slice[t]) -> t from v needs {}
+pub fn one[t: any](r: mut rand.repeatable, v: slice[t]) -> t from v
     changes r
     requires len(v) > 0
 {

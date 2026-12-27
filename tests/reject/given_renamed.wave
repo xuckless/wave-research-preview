@@ -1,5 +1,7 @@
-// E0502 under its second name `f` still does what its caller passed in
-fn quiet(f: fn()) needs {} {
+// E0502 under its second name `f` still does what its type allows it
+import term
+
+fn quiet(f: fn() needs { io.term }) {
     let g = f
     g()
 }

@@ -33,9 +33,9 @@ fn read(path: str) -> vec[u8] fails fs_err needs { suspend, io.fs.read, alloc } 
     try await fs.read(mut f, 1 << 20)
 }
 
-fn number(text: str) -> i64 needs {} { unwrap_or(parse_i64(text), 0) }
+fn number(text: str) -> i64 { unwrap_or(parse_i64(text), 0) }
 
-fn limits(grace: str, idle: str) -> http.server_limits needs {} {
+fn limits(grace: str, idle: str) -> http.server_limits {
     var most = http.server_defaults()
     most.grace = ms(number(grace))
     most.idle = ms(number(idle))

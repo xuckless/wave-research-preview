@@ -1,4 +1,4 @@
 // E0503 what makes the constant cannot hide it
-const calm: fnptr(i64) -> i64 needs {} = chosen()
-fn chosen() -> fnptr(i64) -> i64 needs { alloc } needs {} { slow }
+const calm: fnptr(i64) -> i64 = chosen()
+fn chosen() -> fnptr(i64) -> i64 needs { alloc } { slow }
 fn slow(x: i64) -> i64 needs { alloc } { len("{x}") }

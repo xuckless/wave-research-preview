@@ -101,7 +101,7 @@ fn spot_in(name: str, whole: str, at: i64) -> spot needs { alloc }
     spot(name: copy name, line: text.count_of(before, "\n") + 1, column: utf8.count_chars(before[line_from..len(before)]) + 1)
 }
 
-fn floor(s: str, at: i64) -> i64 needs {}
+fn floor(s: str, at: i64) -> i64
     requires at >= 0 and at <= len(s)
 {
     var i = at
@@ -145,9 +145,9 @@ pub fn read(form: form, sources: slice[source]) -> template fails template_err n
 fn misread_in(p: page, at: i64, what: str) -> template_err needs { alloc } { misread(spot_in(p.name, p.text, max(at, 0)), copy what) }
 fn wrong(r: reader, at: i64, what: str) -> template_err needs { alloc } { misread(spot_in(r.name, r.text, max(at, 0)), copy what) }
 
-fn is_blank(b: u8) -> bool needs {} { b == ' ' or b == '\n' or b == '\t' or b == '\r' or b == 0x0c }
+fn is_blank(b: u8) -> bool { b == ' ' or b == '\n' or b == '\t' or b == '\r' or b == 0x0c }
 
-fn is_blank_text(s: str) -> bool needs {} {
+fn is_blank_text(s: str) -> bool {
     for b in bytes(s) { if not is_blank(b) { return false } }
     true
 }
@@ -215,11 +215,11 @@ fn read_nodes(r: mut reader) -> vec[node] fails template_err needs { alloc } {
     nodes
 }
 
-fn skip_blanks(r: mut reader) needs {} { while r.at < len(r.text) and is_blank(r.text[r.at]) { r.at += 1 } }
+fn skip_blanks(r: mut reader) { while r.at < len(r.text) and is_blank(r.text[r.at]) { r.at += 1 } }
 
-fn is_letter(b: u8) -> bool needs {} { b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' }
-fn is_digit(b: u8) -> bool needs {} { b >= '0' and b <= '9' }
-fn is_name(b: u8) -> bool needs {} { is_letter(b) or is_digit(b) or b == '_' or b == '-' or b >= 0x80 }
+fn is_letter(b: u8) -> bool { b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' }
+fn is_digit(b: u8) -> bool { b >= '0' and b <= '9' }
+fn is_name(b: u8) -> bool { is_letter(b) or is_digit(b) or b == '_' or b == '-' or b >= 0x80 }
 
 fn read_word(r: mut reader) -> string fails template_err needs { alloc } {
     skip_blanks(mut r)
@@ -230,7 +230,7 @@ fn read_word(r: mut reader) -> string fails template_err needs { alloc } {
 }
 
 // Whether this word is next, which is then read.
-fn takes(r: mut reader, word: str) -> bool needs {} {
+fn takes(r: mut reader, word: str) -> bool {
     skip_blanks(mut r)
     let to = r.at + len(word)
     if to > len(r.text) or bytes(r.text)[r.at..to] != bytes(word) or to < len(r.text) and is_name(r.text[to]) { return false }
@@ -386,7 +386,7 @@ fn laid_out(pages: slice[page], i: i64, depth: i64, left: mut i64) -> vec[node] 
     try copied(layout, pages, pages[i].fills, mut left)
 }
 
-fn has_hole(nodes: slice[node], name: str) -> bool needs {} {
+fn has_hole(nodes: slice[node], name: str) -> bool {
     for n in nodes {
         let found = match n.is {
             hole(s, inner) => s == name or has_hole(inner, name),
@@ -423,7 +423,7 @@ fn copied(nodes: slice[node], pages: slice[page], fills: slice[filling], left: m
     out
 }
 
-fn which(fills: slice[filling], name: str) -> option[i64] needs {} {
+fn which(fills: slice[filling], name: str) -> option[i64] {
     for i in 0..len(fills) { if fills[i].name == name { return some(i) } }
     none
 }
@@ -526,7 +526,7 @@ fn worth_of(element: i64, name: str, use: use) -> worth needs { alloc }
 }
 
 // How it is told in a message.
-fn where_of(s: state) -> string needs {} {
+fn where_of(s: state) -> string {
     match s.at {
         between => "between tags",
         in_tag | after_value => "in a tag",
@@ -598,7 +598,7 @@ fn judge_value(s: mut state) -> how fails flaw needs { alloc } {
 }
 
 // Where both ways through a branch lead to, or nothing if a place behind them could be in either.
-fn joined(a: state, b: state) -> option[state] needs {} {
+fn joined(a: state, b: state) -> option[state] {
     if a == b { return some(a) }
     var s = a
     var t = b
@@ -623,7 +623,7 @@ fn joined(a: state, b: state) -> option[state] needs {} {
     if s == t { some(s) } else { none }
 }
 
-fn is_code(s: script) -> bool needs {} {
+fn is_code(s: script) -> bool {
     match s {
         fresh | begins | wants | may_want | got | dotted | ended => true,
         in_text | in_template | in_line | in_block | in_regex | in_class | unsure => false,
@@ -698,7 +698,7 @@ fn settle_plain(nodes: mut vec[node], pages: slice[page]) fails template_err nee
 const CUT: string = "a tag, or its name, cannot be cut here"
 
 // Whether this is there, which is given in small letters.
-fn starts_at(v: str, i: i64, what: str) -> bool needs {}
+fn starts_at(v: str, i: i64, what: str) -> bool
     requires i >= 0 and i <= len(v)
 {
     if len(what) > len(v) - i { return false }
@@ -706,12 +706,12 @@ fn starts_at(v: str, i: i64, what: str) -> bool needs {}
     true
 }
 
-fn small(b: u8) -> u8 needs {} { if b >= 'A' and b <= 'Z' { b + 32 } else { b } }
+fn small(b: u8) -> u8 { if b >= 'A' and b <= 'Z' { b + 32 } else { b } }
 
 // Whether a text can be cut here.
-fn is_edge(v: str, at: i64) -> bool needs {} { at >= 0 and at <= len(v) and (at == len(v) or v[at] & 0xc0 != 0x80) }
+fn is_edge(v: str, at: i64) -> bool { at >= 0 and at <= len(v) and (at == len(v) or v[at] & 0xc0 != 0x80) }
 
-fn past_blanks(v: str, from: i64) -> i64 needs {}
+fn past_blanks(v: str, from: i64) -> i64
     requires from >= 0
 {
     var i = from
@@ -719,7 +719,7 @@ fn past_blanks(v: str, from: i64) -> i64 needs {}
     i
 }
 
-fn past_tag_name(v: str, from: i64) -> i64 needs {}
+fn past_tag_name(v: str, from: i64) -> i64
     requires from >= 0
 {
     var i = from
@@ -727,7 +727,7 @@ fn past_tag_name(v: str, from: i64) -> i64 needs {}
     i
 }
 
-fn find_from(v: str, from: i64, what: str) -> option[i64] needs {}
+fn find_from(v: str, from: i64, what: str) -> option[i64]
     requires is_edge(v, from)
 {
     match find(v[from..len(v)], what) { some(k) => some(from + k), none => none }
@@ -780,7 +780,7 @@ fn scan_between(v: str, from: i64, s: mut state) -> i64 fails flaw needs { alloc
     to
 }
 
-fn end_tag(s: mut state) needs {} {
+fn end_tag(s: mut state) {
     let element = s.element
     let language = s.language
     s = START
@@ -987,7 +987,7 @@ fn scan_script(v: str, from: i64, s: mut state) -> i64 fails flaw needs { alloc 
     len(v)
 }
 
-fn is_in_word(b: u8) -> bool needs {} { is_letter(b) or is_digit(b) or b == '_' or b == '$' }
+fn is_in_word(b: u8) -> bool { is_letter(b) or is_digit(b) or b == '_' or b == '$' }
 
 // Goes on over one sign or word of a script.
 fn scan_code(v: str, i: i64, s: mut state) -> i64 needs { alloc }
@@ -1087,7 +1087,7 @@ fn scan_code(v: str, i: i64, s: mut state) -> i64 needs { alloc }
     i + 1
 }
 
-fn after_word(word: str) -> script needs {} {
+fn after_word(word: str) -> script {
     match word {
         "return" | "typeof" | "case" | "in" | "void" | "throw" | "delete" | "instanceof" | "new" | "default" | "extends" => wants,
         "of" | "await" | "yield" => may_want,
@@ -1154,27 +1154,27 @@ fn put_nodes(t: template, nodes: slice[node], values: json, f: mut filler) fails
 }
 
 // Which binding a name means, or -1.
-fn bound(names: slice[binding], name: str) -> i64 needs {} {
+fn bound(names: slice[binding], name: str) -> i64 {
     var i = len(names) - 1
     while i >= 0 and names[i].name != name { i -= 1 }
     i
 }
 
-fn value_at(values: json, names: slice[binding], way: slice[string]) -> json? from values needs {}
+fn value_at(values: json, names: slice[binding], way: slice[string]) -> json? from values
     requires len(way) > 0
 {
     let i = bound(names, way[0])
     if i < 0 { member_at(values, way) } else { member_at(json_at(values, names[i].way), way[1..len(way)]) }
 }
 
-fn member_at(v: json, way: slice[string]) -> json? from v needs {} {
+fn member_at(v: json, way: slice[string]) -> json? from v {
     if len(way) == 0 { return some(v) }
     with x = json.member_called(v, way[0]) { return member_at(x, way[1..len(way)]) } else { }
     none
 }
 
 // What is there by its places in lists and objects, which `place_of` has found.
-fn json_at(v: json, way: slice[i64]) -> json from v needs {} {
+fn json_at(v: json, way: slice[i64]) -> json from v {
     if len(way) == 0 { return v }
     match v {
         list(items) => if way[0] >= 0 and way[0] < len(items) { json_at(items[way[0]], way[1..len(way)]) } else { v },
@@ -1193,7 +1193,7 @@ fn place_of(values: json, names: slice[binding], way: slice[string]) -> vec[i64]
     places
 }
 
-fn member_place(v: json, name: str) -> i64 needs {} {
+fn member_place(v: json, name: str) -> i64 {
     match v {
         object(members) => { for i in 0..len(members) { if members[i].name == name { return i } } },
         null | truth(_) | number(_) | text(_) | list(_) => { },
@@ -1201,7 +1201,7 @@ fn member_place(v: json, name: str) -> i64 needs {} {
     0
 }
 
-fn has_something(v: json) -> bool needs {} {
+fn has_something(v: json) -> bool {
     match v {
         null => false,
         text(s) => s != "",
@@ -1339,7 +1339,7 @@ fn put_data(s: str, is_script: bool, out: mut string) needs { alloc } {
 }
 
 // All that some reader takes for the end of a line.
-fn has_line_end(s: str) -> bool needs {}
+fn has_line_end(s: str) -> bool
     example has_line_end("a\nb") and has_line_end("a\u{2028}") and has_line_end("\u{85}") and not has_line_end("a\tü")
 {
     for c in utf8.chars(s) { if c >= 0x0a and c <= 0x0d or c == 0x85 or c == 0x2028 or c == 0x2029 { return true } }

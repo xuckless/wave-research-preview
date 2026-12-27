@@ -1,7 +1,7 @@
 // The characters of a text. A `str` is always whole UTF-8, so going through one never fails.
 
 // Each character as its number, from the first on.
-pub iter fn chars(s: str) -> u32 needs {} {
+pub iter fn chars(s: str) -> u32 {
     let b = bytes(s)
     var i = 0
     while i < len(b) {
@@ -25,7 +25,7 @@ pub iter fn chars(s: str) -> u32 needs {} {
 }
 
 // How many there are. What a person takes for one may be several, such as a letter and its accent.
-pub fn count_chars(s: str) -> i64 needs {}
+pub fn count_chars(s: str) -> i64
     ensures result <= len(s)
     example count_chars("a☺") == 2
 {
@@ -35,14 +35,14 @@ pub fn count_chars(s: str) -> i64 needs {}
 }
 
 // How many bytes the character with this number takes.
-pub fn length_of(code: u32) -> i64 needs {}
+pub fn length_of(code: u32) -> i64
     example length_of('a') == 1 and length_of('é') == 2 and length_of('☺') == 3
 {
     if code < 0x80 { 1 } else if code < 0x800 { 2 } else if code < 0x10000 { 3 } else { 4 }
 }
 
 // The number of the character that begins at `at`.
-pub fn code_at(s: str, at: i64) -> u32 needs {}
+pub fn code_at(s: str, at: i64) -> u32
     requires at >= 0 and at < len(s) and s[at] & 0xc0 != 0x80
     example code_at("a☺", 1) == 0x263a
 {
@@ -55,7 +55,7 @@ pub fn code_at(s: str, at: i64) -> u32 needs {}
 }
 
 // How many bytes from the start on are whole characters. It is `len(v)` if all of `v` is UTF-8.
-pub fn valid_length(v: slice[u8]) -> i64 needs {}
+pub fn valid_length(v: slice[u8]) -> i64
     ensures 0 <= result and result <= len(v)
     example valid_length([97, 0xe2, 0x98]) == 1
 {
@@ -69,7 +69,7 @@ pub fn valid_length(v: slice[u8]) -> i64 needs {}
 }
 
 // How many bytes the character at `i` has, or 0 if none is whole there.
-fn size_at(v: slice[u8], i: i64) -> i64 needs {} {
+fn size_at(v: slice[u8], i: i64) -> i64 {
     let first = v[i]
     if first < 0x80 { return 1 }
     let size = if first < 0xc2 { return 0 } else if first < 0xe0 { 2 } else if first < 0xf0 { 3 } else if first < 0xf5 { 4 } else { return 0 }

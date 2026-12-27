@@ -1,13 +1,13 @@
 // `let` of something inside another value names it in place, without a copy.
 type person = struct { name: string, tags: vec[string] } derives eq, show
 
-fn first_tag(p: person) -> str from p needs {} {
+fn first_tag(p: person) -> str from p {
     let tags = p.tags
     let tag: str = tags[0]
     trim(tag)
 }
 
-fn longest(names: vec[string]) -> i64 needs {} {
+fn longest(names: vec[string]) -> i64 {
     var most = 0
     for i in 0..len(names) {
         let name = names[i]

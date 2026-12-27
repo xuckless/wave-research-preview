@@ -24,7 +24,7 @@ const PREFIX: &[(&str, UnOp)] = &[
     ("copy", UnOp::Copy), ("move", UnOp::Move), ("catch", UnOp::Catch),
 ];
 
-const OPENED: &str = "what an `option` holds is taken out by `match f() { some(x) => x, none => return none }`, or whatever leaves instead; `try f()` passes on a failure";
+const OPENED: &str = "what an `option` holds is taken out by `match f() { some(x) => x, none => return none }`, or whatever leaves instead, and `f() else { … }` says the same in braces; `try f()` passes on a failure";
 const IN_BRACES: &str = "this is a statement; where a value stands, put it in braces: `{ … }`";
 const ASSIGN: &[(&str, Option<BinOp>)] = &[
     ("=", None), ("+=", Some(BinOp::Add)), ("-=", Some(BinOp::Sub)), ("*=", Some(BinOp::Mul)), ("/=", Some(BinOp::Div)),
@@ -32,6 +32,20 @@ const ASSIGN: &[(&str, Option<BinOp>)] = &[
     ("|=", Some(BinOp::BitOr)), ("&=", Some(BinOp::BitAnd)), ("^=", Some(BinOp::BitXor)), ("<<=", Some(BinOp::Shl)),
     (">>=", Some(BinOp::Shr)),
 ];
+
+/// `if v is p { a } else { b }`, which is `match v { p => { a }, _ => { b } }`.
+fn one_pattern(lent: bool, value: Expr, pattern: Pattern, then: Block, other: Option<Box<Expr>>) -> ExprKind {
+    let (mode, value) = match value.kind {
+        ExprKind::Unary(UnOp::Move, taken) => (Mode::Move, *taken),
+        kind => (if lent { Mode::Mut } else { Mode::Read }, Expr { kind, ..value }),
+    };
+    let end = then.end;
+    let arm = |pattern, body: Expr| Arm { patterns: vec![pattern], body: Stmt { at: body.at, kind: StmtKind::Expr(body) } };
+    let other = other.map_or_else(|| Expr { at: end, kind: ExprKind::Block(Block { at: end, end, stmts: vec![] }) }, |e| *e);
+    let rest = Pattern { at: pattern.at, kind: PatternKind::Any };
+    let then = Expr { at: then.at, kind: ExprKind::Block(then) };
+    ExprKind::Match { mode, value: Box::new(value), arms: vec![arm(pattern, then), arm(rest, other)] }
+}
 
 struct Parser<'a> {
     src: &'a str,
@@ -330,7 +344,7 @@ impl Parser<'_> {
         let derives = if self.opt("derives") { self.chain(",", |p| p.name())? } else { Vec::new() };
         let mut invariants = Vec::new();
         while self.opt("invariant") {
-            invariants.push(self.expr()?);
+            invariants.push(self.clause_expr()?);
         }
         Ok(TypeDef { name, generics, kind, shape, derives, invariants })
     }
@@ -374,11 +388,26 @@ impl Parser<'_> {
                     ("requires", ClauseKind::Requires as fn(Expr) -> ClauseKind), ("ensures", ClauseKind::Ensures),
                     ("example", ClauseKind::Example), ("traps", ClauseKind::Traps),
                 ]);
-                make.unwrap()(self.expr()?)
+                make.unwrap()(self.clause_expr()?)
             };
             out.push(Clause { at: self.since(at), audit, kind });
         }
         Ok(out)
+    }
+
+    /// What a clause says. A `catch` stands in brackets there, as an `else` does, which would read as that of `extern fn`.
+    fn clause_expr(&mut self) -> Res<Expr> {
+        let at = self.at();
+        let e = self.binary(0)?;
+        if !self.is("catch") {
+            return Ok(e);
+        }
+        self.i = self.toks[..self.i].iter().rposition(|t| t.at.start < at.start).map_or(0, |i| i + 1);
+        let whole = self.expr()?;
+        let mut d = Diag::new("E0002", whole.at, "in a clause a `catch` stands in brackets".into());
+        d.fix(Class::Mechanical, "put it in brackets", Edit::around(whole.at, "(", ")"));
+        self.slips.push(d);
+        Ok(whole)
     }
 
     fn head(&mut self) -> Res<Head> {
@@ -403,8 +432,13 @@ impl Parser<'_> {
         };
         let fails = self.fails()?;
         let at = self.at();
-        let needs = self.needs()?;
-        Ok(Head { name, generics, params, ret, fails, needs, needs_at: self.since(at) })
+        let (needs, needs_at) = if self.is("needs") {
+            (self.needs()?, self.since(at))
+        } else {
+            let last = self.toks[self.i - 1].at;
+            (Vec::new(), Span { start: last.end, ..last })
+        };
+        Ok(Head { name, generics, params, ret, fails, needs, needs_at })
     }
 
     fn param(&mut self) -> Res<Param> {
@@ -456,12 +490,6 @@ impl Parser<'_> {
     }
 
     fn needs(&mut self) -> Res<Vec<Effect>> {
-        if self.is("{") {
-            let mut d = self.fail::<()>("`needs`").unwrap_err();
-            d.fix(Class::Semantic, "a signature says what the function may do: `needs {}` for nothing, `needs { alloc }` to make a `string` or a `vec`", vec![Edit::before(self.at(), "needs {} ")]);
-            self.slips.push(d);
-            return Ok(Vec::new());
-        }
         self.eat("needs")?;
         self.eat("{")?;
         self.list("}", |p| {
@@ -645,6 +673,12 @@ impl Parser<'_> {
             let body = self.block()?;
             return Ok(self.node(at, ExprKind::Catch(Box::new(e), name, body)));
         }
+        // `extern fn … else 0` has an `else` of its own, which no block follows.
+        if self.is("else") && self.next_is("{") {
+            self.i += 1;
+            let body = self.block()?;
+            return Ok(self.node(at, ExprKind::Else(Box::new(e), body)));
+        }
         Ok(e)
     }
 
@@ -661,15 +695,32 @@ impl Parser<'_> {
     fn operators(&mut self, level: usize, chains: bool, ops: &[(&str, BinOp)]) -> Res<Expr> {
         let at = self.at();
         let mut left = self.binary(level + 1)?;
-        while let Some(op) = self.pick(ops) {
+        while !(self.is("..") && self.next_is("]")) && let Some(op) = self.pick(ops) {
             let right = self.binary(level + 1)?;
             self.grown()?;
-            left = self.node(at, ExprKind::Binary(op, Box::new(left), Box::new(right)));
+            let between = !chains && ops.iter().any(|(s, _)| self.is(s));
+            left = match self.second_bound(between, op, ops) {
+                Some(second) => {
+                    let last = self.binary(level + 1)?;
+                    self.grown()?;
+                    self.node(at, ExprKind::Between(Box::new(left), op, Box::new(right), second, Box::new(last)))
+                }
+                None => self.node(at, ExprKind::Binary(op, Box::new(left), Box::new(right))),
+            };
             if !chains && ops.iter().any(|(s, _)| self.is(s)) {
-                return self.fail("parentheses: comparisons and ranges do not chain");
+                return self.fail("parentheses: comparisons and ranges do not chain, but for `a <= x < b`");
             }
         }
         Ok(left)
+    }
+
+    /// The second comparison of `a <= x < b`, if it goes the way of the first one.
+    fn second_bound(&mut self, follows: bool, first: BinOp, ops: &[(&str, BinOp)]) -> Option<BinOp> {
+        const WAYS: [[BinOp; 2]; 2] = [[BinOp::Lt, BinOp::Le], [BinOp::Gt, BinOp::Ge]];
+        let way = WAYS.iter().find(|w| follows && w.contains(&first))?;
+        let second = ops.iter().find(|(s, op)| self.is(s) && way.contains(op))?.1;
+        self.i += 1;
+        Some(second)
     }
 
     fn unary(&mut self) -> Res<Expr> {
@@ -693,7 +744,18 @@ impl Parser<'_> {
                 let items = self.list("]", |p| {
                     // `box [i]` is no index and no key, so `box[` starts a type here.
                     let is_type = p.one_of(&["fn", "fnptr", "mut", "move"]) || p.is("box") && p.next_is("[");
-                    Ok(if is_type { Bracket::Type(p.ty()?) } else { Bracket::Expr(p.expr()?) })
+                    if is_type {
+                        return Ok(Bracket::Type(p.ty()?));
+                    }
+                    let start = p.at();
+                    if p.opt("..") {
+                        let first = p.node(start, ExprKind::Int(0));
+                        let end = p.binary(RANGE_LEVEL + 1)?;
+                        return Ok(Bracket::Expr(p.node(start, ExprKind::Binary(BinOp::Range, Box::new(first), Box::new(end)))));
+                    }
+                    let e = p.expr()?;
+                    // `operators` leaves this `..` where it is.
+                    Ok(if p.opt("..") { Bracket::From(e) } else { Bracket::Expr(e) })
                 })?;
                 ExprKind::Index(Box::new(e), items)
             } else if self.opt("(") {
@@ -747,7 +809,15 @@ impl Parser<'_> {
         } else if self.opt("[") {
             ExprKind::Array(self.list("]", |p| p.expr())?)
         } else if self.opt("if") {
+            let lent = self.opt("mut");
             let cond = Box::new(self.expr()?);
+            // `is` is an ordinary name everywhere else
+            let pattern = matches!(&self.toks[self.i].tok, Tok::Name(n) if n == "is");
+            self.i += usize::from(pattern);
+            let pattern = if pattern { Some(self.pattern()?) } else { None };
+            if lent && pattern.is_none() {
+                return self.fail("`is` and a pattern, which is what `mut` lends to");
+            }
             let then = self.block()?;
             let other = if !self.opt("else") {
                 None
@@ -758,7 +828,10 @@ impl Parser<'_> {
                 let block = self.block()?;
                 Some(Box::new(self.node(at, ExprKind::Block(block))))
             };
-            ExprKind::If(cond, then, other)
+            match pattern {
+                Some(pattern) => one_pattern(lent, *cond, pattern, then, other),
+                None => ExprKind::If(cond, then, other),
+            }
         } else if self.opt("with") {
             let binding = self.is("mut") || self.next_is("=") || self.next_is(",");
             let binds = if binding { self.binds()? } else { Vec::new() };
@@ -827,10 +900,10 @@ impl Parser<'_> {
             let statement = ["let", "var", "assert", "for", "while", "return", "fail", "break", "continue", "defer"].iter().any(|w| self.is(w));
             return self.fail("an expression").map_err(|mut d| {
                 if open_range {
-                    d.hint("a range has both its ends: `v[0..b]`, `v[a..len(v)]`");
+                    d.hint("a range has both its ends, and only between the brackets of a slice may one be left out: `v[a..]`, `v[..b]`");
                 }
                 if asked {
-                    d.hint("a value is taken apart by `match x { some(y) => …, none => … }`, and in a `while true` an arm may `break`");
+                    d.hint("a value is taken apart by `if x is some(y) { … }` or by `match x { some(y) => …, none => … }`, and in a `while true` an arm may `break`");
                 } else if statement {
                     d.hint(IN_BRACES);
                 }

@@ -65,7 +65,7 @@ test "a buf is as long as it was made" {
     let c = copy b
     assert pop(mut b) == "z" and b[0] == "yz" and len(c) == 2 and cap(c) == 3
     for mut s in b { append(mut s, "!") }
-    assert "{b[0..1]}" == "[yz!]"
+    assert "{b[0..1]}" == r#"["yz!"]"#
 }
 
 // A table with holes.

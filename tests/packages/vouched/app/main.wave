@@ -3,13 +3,13 @@ import term
 import web
 
 // What stands here reaches the C by a package in between, and says nothing of it.
-fn eight_times(n: i64) -> i64 needs {}
+fn eight_times(n: i64) -> i64
     example eight_times(1) == 8
 {
     web.four_times(n) * 2
 }
 
-fn total(n: i64) -> i64 needs {} {
+fn total(n: i64) -> i64 {
     var c = calc.new_counter()
     defer calc.close(move c)
     for i in 0..n { calc.count(mut c, i) }

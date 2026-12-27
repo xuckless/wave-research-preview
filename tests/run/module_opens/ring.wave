@@ -8,16 +8,16 @@ pub fn add[t: any](r: mut ring[t], x: move t) needs { alloc }
     push(mut r.items, move x)
 }
 
-pub access fn at[t: any](r: mut ring[t], i: i64) -> mut t from r needs {}
+pub access fn at[t: any](r: mut ring[t], i: i64) -> mut t from r
     requires i >= 0 and len(r.items) > 0
     changes r.items
 {
     yield mut r.items[i % len(r.items)]
 }
 
-pub iter fn rows[t: any](r: ring[t]) -> t from r needs {} { for x in r.items { yield x } }
+pub iter fn rows[t: any](r: ring[t]) -> t from r { for x in r.items { yield x } }
 
-pub iter fn mut_rows[t: any](r: mut ring[t]) -> mut t from r needs {}
+pub iter fn mut_rows[t: any](r: mut ring[t]) -> mut t from r
     changes r.items
 {
     for mut x in r.items { yield mut x }

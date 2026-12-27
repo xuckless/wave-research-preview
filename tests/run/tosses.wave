@@ -1,6 +1,6 @@
 // Choices between two elements, for which the compiled program does not jump. What they choose, and where they stop, stays.
 
-fn sift[t: number](v: mut slice[t], start: i64, end: i64) needs {} {
+fn sift[t: number](v: mut slice[t], start: i64, end: i64) {
     var at = start
     while true {
         var kid = 2 * at + 1
@@ -12,7 +12,7 @@ fn sift[t: number](v: mut slice[t], start: i64, end: i64) needs {} {
     }
 }
 
-fn heapsort[t: number](v: mut slice[t]) needs {} {
+fn heapsort[t: number](v: mut slice[t]) {
     let n = len(v)
     for i in 0..n / 2 { sift(mut v, n / 2 - 1 - i, n) }
     for i in 0..n {
@@ -41,7 +41,7 @@ test "a heap gives its elements in order" {
 }
 
 // A step that would leave the type is no step when the choice falls the other way.
-fn stepped(v: slice[i64], from: i64) -> i64 needs {} {
+fn stepped(v: slice[i64], from: i64) -> i64 {
     var n = from
     if v[0] < v[1] { n += 1 }
     if v[0] > v[1] { n -= 1 }

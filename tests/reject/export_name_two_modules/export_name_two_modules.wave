@@ -2,4 +2,4 @@
 import geo.shapes
 import boats
 
-pub extern fn both(s: shapes.size, b: boats.boat) -> f64 needs {} { s.a + b.a }
+pub extern fn both(s: shapes.size, b: boats.boat) -> f64 { s.a + b.a }

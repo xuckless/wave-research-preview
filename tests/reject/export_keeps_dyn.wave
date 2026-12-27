@@ -2,13 +2,13 @@
 import signal
 
 interface shape {
-    fn area(x: self) -> i64 needs {}
+    fn area(x: self) -> i64
 }
 
 type square = struct { side: i64 }
 
 impl shape for square {
-    fn area(x: square) -> i64 needs {} { x.side * x.side }
+    fn area(x: square) -> i64 { x.side * x.side }
 }
 
 type drawing = struct { first: dyn[shape] }

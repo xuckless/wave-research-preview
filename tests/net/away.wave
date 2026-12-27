@@ -6,7 +6,7 @@ import term
 
 type odd = enum { odd(i64) } derives eq, show
 
-fn turned(n: i64) -> i64 needs {} {
+fn turned(n: i64) -> i64 {
     var x = 1
     for i in 0..n { x = (x * 31 + i) % 1_000_003 }
     x
@@ -18,7 +18,7 @@ fn worked(words: vec[string], rounds: i64, how: str) -> string fails odd needs {
     if how == "traps" { return copy words[x + len(words)] }
     "{join(words, " ")} {x}"
 }
-fn endless(from: i64) -> i64 needs {} {
+fn endless(from: i64) -> i64 {
     var x = from
     while x != 0 { x = x * 3 % 1_000_003 }
     x

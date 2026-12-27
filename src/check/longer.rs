@@ -21,7 +21,7 @@ impl Cx<'_> {
             _ => false,
         };
         if ends && self.ends_test() {
-            self.longer(at, "try f()", vec![Edit::before(inner.at, "try "), Edit::Replace(Span { start: inner.at.end, ..at }, String::new())]);
+            self.longer(at, "try f()", vec![Edit::before(inner.at, "try "), Edit::Replace(Span { start: inner.at.end, end: body.end.end, ..at }, String::new())]);
         }
     }
 }

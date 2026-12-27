@@ -7,7 +7,7 @@ type pair = struct { left: i64, right: i64, seen: vec[i64] }
 type odd = copy enum { item }
 
 // Time in which another thread comes to the same mutex.
-fn busy(n: i64) -> i64 needs {} {
+fn busy(n: i64) -> i64 {
     var sum = 0
     for k in 0..n { sum += k % 3 }
     sum

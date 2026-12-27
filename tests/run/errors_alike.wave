@@ -18,7 +18,7 @@ fn structs(n: i64) -> i64 fails zed | abe | string | i64 | u8 needs { alloc } {
     n
 }
 
-fn ids(n: i64, a: ka, b: kb) -> i64 fails ka | kb needs {} {
+fn ids(n: i64, a: ka, b: kb) -> i64 fails ka | kb {
     if n == 0 { fail a }
     if n == 1 { fail b }
     n

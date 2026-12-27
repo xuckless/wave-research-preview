@@ -8,9 +8,9 @@ fn field(line: str, at: i64) -> string needs { alloc } {
     if at < len(fields) { copy fields[at] } else { "" }
 }
 
-fn cut(s: str, by: str) -> items[str] from s, by needs {} { split(s, by) }
+fn cut(s: str, by: str) -> items[str] from s, by { split(s, by) }
 
-fn last(s: str, by: str) -> str from s, by needs {} {
+fn last(s: str, by: str) -> str from s, by {
     var from = 0
     for piece in split(s, by) { from += len(piece) + len(by) }
     for piece in split(s, by) {
@@ -53,7 +53,7 @@ test "pieces that are kept are their own" {
     var line = "one two"
     let kept = collect(words(line))
     append(mut line, " three")
-    assert "{kept}" == "[one, two]" and len(collect(words("  "))) == 0
+    assert "{kept}" == r#"["one", "two"]"# and len(collect(words("  "))) == 0
 }
 
 test "lines" {

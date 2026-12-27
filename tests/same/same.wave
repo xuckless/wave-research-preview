@@ -58,7 +58,7 @@ fn in_rows(data: slice[u8], how: str) -> string needs { alloc } {
     }
 }
 
-fn in_pieces[n: int](empty: checksums.hasher[n], data: slice[u8], size: i64) -> checksums.hasher[n] needs {} {
+fn in_pieces[n: int](empty: checksums.hasher[n], data: slice[u8], size: i64) -> checksums.hasher[n] {
     var h = empty
     var at = 0
     while at < len(data) {
@@ -85,7 +85,7 @@ fn in_hashes(v: slice[u8], how: str) -> string needs { alloc } {
     join(out, " ")
 }
 
-fn number(s: str) -> i64 needs {} { unwrap_or(parse_i64(s), -1) }
+fn number(s: str) -> i64 { unwrap_or(parse_i64(s), -1) }
 
 // All numbers in the bytes, and the bytes again.
 fn in_numbers(v: slice[u8]) -> string needs { alloc } {

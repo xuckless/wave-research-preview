@@ -10,7 +10,7 @@ import binary
 import encodings
 
 // The CRC-32 of zip, gzip and png.
-pub fn crc_32(data: slice[u8]) -> u32 needs {}
+pub fn crc_32(data: slice[u8]) -> u32
     example crc_32(bytes("123456789")) == 0xcbf4_3926
     example crc_32([]) == 0
 {
@@ -18,7 +18,7 @@ pub fn crc_32(data: slice[u8]) -> u32 needs {}
 }
 
 // That of what came before, whose CRC-32 is `before`, with `data` behind it. It begins with 0.
-pub fn crc_32_on(before: u32, data: slice[u8]) -> u32 needs {} {
+pub fn crc_32_on(before: u32, data: slice[u8]) -> u32 {
     var c = ~before
     var at = 0
     // A chip looks up more at once than one number can use, as each step needs the one before. So there are five of them,
@@ -56,7 +56,7 @@ pub fn crc_32_on(before: u32, data: slice[u8]) -> u32 needs {} {
 }
 
 // What eight bytes do to the number `c`, by a table for each of them.
-fn after(t: array[u32, 2048], eight: u64, c: u32) -> u32 needs {} {
+fn after(t: array[u32, 2048], eight: u64, c: u32) -> u32 {
     let x = trunc[u32](eight) ^ c
     t[1792 + i64(x & 255)] ^ t[1536 + i64(x >> 8 & 255)] ^ t[1280 + i64(x >> 16 & 255)] ^ t[1024 + i64(x >> 24)] ^
         t[768 + i64(eight >> 32 & 255)] ^ t[512 + i64(eight >> 40 & 255)] ^ t[256 + i64(eight >> 48 & 255)] ^ t[i64(eight >> 56)]
@@ -67,7 +67,7 @@ const TABLE: array[u32, 2048] = table()
 // The same with 32 bytes more after it.
 const FAR: array[u32, 2048] = far()
 
-fn far() -> array[u32, 2048] needs {} {
+fn far() -> array[u32, 2048] {
     let near = TABLE
     var t = near
     for i in 0..2048 {
@@ -80,7 +80,7 @@ fn far() -> array[u32, 2048] needs {} {
     t
 }
 
-fn table() -> array[u32, 2048] needs {} {
+fn table() -> array[u32, 2048] {
     var t = array.filled[u32, 2048](0)
     for i in 0..256 {
         var c = u32(i)
@@ -92,7 +92,7 @@ fn table() -> array[u32, 2048] needs {} {
 }
 
 // The Adler-32 at the end of zlib data. It is weak for less than some hundred bytes.
-pub fn adler_32(data: slice[u8]) -> u32 needs {}
+pub fn adler_32(data: slice[u8]) -> u32
     example adler_32(bytes("Wikipedia")) == 0x11e6_0398
     example adler_32([]) == 1
 {
@@ -100,7 +100,7 @@ pub fn adler_32(data: slice[u8]) -> u32 needs {}
 }
 
 // That of what came before, whose Adler-32 is `before`, with `data` behind it. It begins with 1.
-pub fn adler_32_on(before: u32, data: slice[u8]) -> u32 needs {} {
+pub fn adler_32_on(before: u32, data: slice[u8]) -> u32 {
     var a = before & 0xffff
     var b = before >> 16
     var at = 0
@@ -120,20 +120,20 @@ pub fn adler_32_on(before: u32, data: slice[u8]) -> u32 needs {} {
 
 // ---- What nobody should be able to make data for
 
-pub fn sha_256(data: slice[u8]) -> array[u8, 32] needs {} { whole(begin_sha_256(), data) }
+pub fn sha_256(data: slice[u8]) -> array[u8, 32] { whole(begin_sha_256(), data) }
 
-pub fn sha_384(data: slice[u8]) -> array[u8, 48] needs {} { whole(begin_sha_384(), data) }
+pub fn sha_384(data: slice[u8]) -> array[u8, 48] { whole(begin_sha_384(), data) }
 
 // Longer than a SHA-256, and on a chip without instructions for that one also faster.
-pub fn sha_512(data: slice[u8]) -> array[u8, 64] needs {} { whole(begin_sha_512(), data) }
+pub fn sha_512(data: slice[u8]) -> array[u8, 64] { whole(begin_sha_512(), data) }
 
 // Broken: anybody can make two texts with the same SHA-1, so it is only for old formats and protocols that ask for it.
-pub fn sha_1(data: slice[u8]) -> array[u8, 20] needs {} { whole(begin_sha_1(), data) }
+pub fn sha_1(data: slice[u8]) -> array[u8, 20] { whole(begin_sha_1(), data) }
 
 // Broken: anybody can make two texts with the same MD5 at once, so it is only for old formats and protocols that ask for it.
-pub fn md_5(data: slice[u8]) -> array[u8, 16] needs {} { whole(begin_md_5(), data) }
+pub fn md_5(data: slice[u8]) -> array[u8, 16] { whole(begin_md_5(), data) }
 
-fn whole[n: int](h: hasher[n], data: slice[u8]) -> array[u8, n] needs {} {
+fn whole[n: int](h: hasher[n], data: slice[u8]) -> array[u8, n] {
     var all_of = h
     add(mut all_of, data)
     digest(all_of)
@@ -155,7 +155,7 @@ pub type hasher[n: int] = copy struct {
 // How each is put together: the bytes of a block and of its numbers, and which end of a number comes first.
 type shape = copy struct { block: i64, word: i64, first: binary.endian }
 
-fn shape_of(k: kind) -> shape needs {} {
+fn shape_of(k: kind) -> shape {
     match k {
         md5 => shape(block: 64, word: 4, first: little),
         sha1 => shape(block: 64, word: 4, first: big),
@@ -165,31 +165,31 @@ fn shape_of(k: kind) -> shape needs {} {
     }
 }
 
-fn begin[n: int](kind: kind, sums: array[u64, 8]) -> hasher[n] needs {} { hasher(kind: kind, sums: sums, rest: array.filled(0), total: 0) }
+fn begin[n: int](kind: kind, sums: array[u64, 8]) -> hasher[n] { hasher(kind: kind, sums: sums, rest: array.filled(0), total: 0) }
 
-pub fn begin_md_5() -> hasher[16] needs {} { begin(md5, [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0, 0, 0, 0]) }
+pub fn begin_md_5() -> hasher[16] { begin(md5, [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0, 0, 0, 0]) }
 
-pub fn begin_sha_1() -> hasher[20] needs {} { begin(sha1, [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0, 0, 0, 0]) }
+pub fn begin_sha_1() -> hasher[20] { begin(sha1, [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0, 0, 0, 0]) }
 
-pub fn begin_sha_256() -> hasher[32] needs {} {
+pub fn begin_sha_256() -> hasher[32] {
     begin(sha256, [0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19])
 }
 
-pub fn begin_sha_384() -> hasher[48] needs {} {
+pub fn begin_sha_384() -> hasher[48] {
     begin(sha384, [
         0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
         0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
     ])
 }
 
-pub fn begin_sha_512() -> hasher[64] needs {} {
+pub fn begin_sha_512() -> hasher[64] {
     begin(sha512, [
         0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
         0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
     ])
 }
 
-pub fn add[n: int](h: mut hasher[n], data: slice[u8]) needs {}
+pub fn add[n: int](h: mut hasher[n], data: slice[u8])
     changes h
 {
     let size = shape_of(h.kind).block
@@ -209,7 +209,7 @@ pub fn add[n: int](h: mut hasher[n], data: slice[u8]) needs {}
 }
 
 // Of all that was added up to now. More may still follow.
-pub fn digest[n: int](h: hasher[n]) -> array[u8, n] needs {} {
+pub fn digest[n: int](h: hasher[n]) -> array[u8, n] {
     var out = array.filled[u8, n](0)
     let shape = shape_of(h.kind)
     var end = h
@@ -235,16 +235,16 @@ pub fn digest[n: int](h: hasher[n]) -> array[u8, n] needs {} {
 
 // Only who has the key can make this for the data, or say whether it is right. Compare with `same_bytes`, since `==` takes
 // longer the more of it was guessed.
-pub fn hmac_sha_256(key: slice[u8], data: slice[u8]) -> array[u8, 32] needs {} { hmac(begin_sha_256(), key, data) }
+pub fn hmac_sha_256(key: slice[u8], data: slice[u8]) -> array[u8, 32] { hmac(begin_sha_256(), key, data) }
 
-pub fn hmac_sha_384(key: slice[u8], data: slice[u8]) -> array[u8, 48] needs {} { hmac(begin_sha_384(), key, data) }
+pub fn hmac_sha_384(key: slice[u8], data: slice[u8]) -> array[u8, 48] { hmac(begin_sha_384(), key, data) }
 
-pub fn hmac_sha_512(key: slice[u8], data: slice[u8]) -> array[u8, 64] needs {} { hmac(begin_sha_512(), key, data) }
+pub fn hmac_sha_512(key: slice[u8], data: slice[u8]) -> array[u8, 64] { hmac(begin_sha_512(), key, data) }
 
 // For old protocols, and for the numbers of six digits that change every half minute. What breaks a SHA-1 does not break this.
-pub fn hmac_sha_1(key: slice[u8], data: slice[u8]) -> array[u8, 20] needs {} { hmac(begin_sha_1(), key, data) }
+pub fn hmac_sha_1(key: slice[u8], data: slice[u8]) -> array[u8, 20] { hmac(begin_sha_1(), key, data) }
 
-fn hmac[n: int](empty: hasher[n], key: slice[u8], data: slice[u8]) -> array[u8, n] needs {} {
+fn hmac[n: int](empty: hasher[n], key: slice[u8], data: slice[u8]) -> array[u8, n] {
     let size = shape_of(empty.kind).block
     var padded = array.filled[u8, 128](0)
     if len(key) > size {
@@ -265,7 +265,7 @@ fn hmac[n: int](empty: hasher[n], key: slice[u8], data: slice[u8]) -> array[u8, 
 
 // ---- The work on whole blocks
 
-fn take_blocks[n: int](h: mut hasher[n], data: slice[u8]) needs {} {
+fn take_blocks[n: int](h: mut hasher[n], data: slice[u8]) {
     if len(data) == 0 { return }
     match h.kind {
         md5 => take_md_5(mut h.sums, data),
@@ -287,7 +287,7 @@ const ROOTS: array[u32, 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]
 
-fn take_short(sums: mut array[u64, 8], data: slice[u8]) needs {} {
+fn take_short(sums: mut array[u64, 8], data: slice[u8]) {
     var s = array.filled[u32, 8](0)
     for i in 0..8 { s[i] = trunc[u32](sums[i]) }
     for part in 0..len(data) / 64 {
@@ -351,7 +351,7 @@ const LONG_ROOTS: array[u64, 80] = [
     0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
 ]
 
-fn take_long(sums: mut array[u64, 8], data: slice[u8]) needs {} {
+fn take_long(sums: mut array[u64, 8], data: slice[u8]) {
     for part in 0..len(data) / 128 {
         var w = array.filled[u64, 80](0)
         let block = data[128 * part..128 * part + 128]
@@ -388,7 +388,7 @@ fn take_long(sums: mut array[u64, 8], data: slice[u8]) needs {} {
     }
 }
 
-fn take_sha_1(sums: mut array[u64, 8], data: slice[u8]) needs {} {
+fn take_sha_1(sums: mut array[u64, 8], data: slice[u8]) {
     for part in 0..len(data) / 64 {
         var w = array.filled[u32, 80](0)
         let block = data[64 * part..64 * part + 64]
@@ -429,7 +429,7 @@ const SINES: array[u32, 64] = [
 ]
 const TURNS: array[u32, 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
 
-fn take_md_5(sums: mut array[u64, 8], data: slice[u8]) needs {} {
+fn take_md_5(sums: mut array[u64, 8], data: slice[u8]) {
     for part in 0..len(data) / 64 {
         var w = array.filled[u32, 16](0)
         let block = data[64 * part..64 * part + 64]

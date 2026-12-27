@@ -20,7 +20,7 @@ extern fn on_key(out: channel.sender[key_event], e: key_event) needs { par } els
     _ = offer(out, key_event(code: e.code, down: e.down))
 }
 
-extern fn who(names: vec[string], at: i32) -> i32 needs {} else -nobody * 2 + 1 { i32(len(names)) - at }
+extern fn who(names: vec[string], at: i32) -> i32 else -nobody * 2 + 1 { i32(len(names)) - at }
 
 fn empty() -> tally needs { alloc } { tally(sum: 0, seen: vec.new()) }
 
@@ -43,7 +43,7 @@ test "one has the state at a time" {
 }
 
 // Whatever leaves the block gives the state back.
-fn leaves(h: hook[tally], how: i64) -> i64 fails stopped needs {} {
+fn leaves(h: hook[tally], how: i64) -> i64 fails stopped {
     for i in 0..3 {
         with mut t = hook.state(h) {
             t.sum += 1

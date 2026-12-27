@@ -1,2 +1,2 @@
 // E0002 something has to follow `with`
-fn f() needs {} { with
+fn f() { with

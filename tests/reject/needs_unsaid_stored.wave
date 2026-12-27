@@ -1,0 +1,6 @@
+// E0503 a function type without `needs` needs nothing
+import term
+
+type job = struct { run: fnptr() }
+fn shout() needs { io.term } { term.print("hi") }
+fn main() { _ = job(run: shout) }

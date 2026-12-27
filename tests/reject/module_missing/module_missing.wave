@@ -1,4 +1,4 @@
 // E0101 there is no such file
 import geo.shapes
 
-fn f() -> i64 needs {} { shapes.area(2) }
+fn f() -> i64 { shapes.area(2) }

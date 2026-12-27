@@ -1,5 +1,5 @@
 // E0214 s went into the closure
-fn f(s: move string) -> i64 needs {} {
+fn f(s: move string) -> i64 {
     h(fn[move s]() { })
     len(s)
 }

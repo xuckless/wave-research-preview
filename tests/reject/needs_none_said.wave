@@ -1,0 +1,4 @@
+// E0502 the clause that is missing is written behind the signature
+import term
+
+fn f() { term.print("x") }

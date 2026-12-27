@@ -1,5 +1,5 @@
 // E0002 both are reported at once, and what stops the parser after them
-fn f() needs {} {
+fn f() {
     let mut a = 1
     let mut b = 2
     a = b

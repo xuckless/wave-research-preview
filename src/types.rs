@@ -404,7 +404,7 @@ impl std::fmt::Display for Ty {
                     write!(f, " fails {}", t.fails.iter().map(Ty::to_string).collect::<Vec<_>>().join(" | "))?;
                 }
                 match &t.needs {
-                    Some(n) if n.is_empty() => write!(f, " needs {{}}"),
+                    Some(n) if n.is_empty() => Ok(()),
                     // Whoever writes such a type writes `ffi`.
                     Some(n) => {
                         let mut shown: Vec<&str> = n.iter().filter(|n| !vouched(n)).map(|n| &**n).collect();
@@ -417,6 +417,14 @@ impl std::fmt::Display for Ty {
                 }
             }
         }
+    }
+}
+
+/// What says no `needs` needs nothing.
+fn closed(ty: Ty) -> Ty {
+    match ty {
+        Ty::Fn(f) if f.needs.is_none() => Ty::Fn(Arc::new(FnTy { needs: Some(vec![]), ..(*f).clone() })),
+        ty => ty,
     }
 }
 
@@ -1224,18 +1232,7 @@ impl World {
     fn written(&self, t: &Type, generics: &[Generic], diags: &mut Vec<Diag>) -> Ty {
         match &t.kind {
             TypeKind::Int(n) => Ty::Int(*n),
-            TypeKind::Fn(f) => {
-                let ty = self.function(t.at, f, generics, diags);
-                if f.needs.is_some() {
-                    return ty;
-                }
-                let mut d = Diag::new("E0501", t.at, format!("nothing can call a `{ty}` that comes from here, because the type leaves open what it needs"));
-                d.fix(Fixer::Semantic, "say what it may do at most, which is `needs {}` for nothing", vec![Edit::after(t.at, " needs {}")]);
-                diags.push(d);
-                // The rest is read as if it were fixed.
-                let Ty::Fn(f) = ty else { unreachable!("a function type") };
-                Ty::Fn(Arc::new(FnTy { needs: Some(vec![]), ..(*f).clone() }))
-            }
+            TypeKind::Fn(f) => closed(self.function(t.at, f, generics, diags)),
             TypeKind::Path(parts, args) => {
                 let name = parts.join(".");
                 if let ("dyn", [Type { at, kind: TypeKind::Path(interface, inner) }]) = (name.as_str(), &args[..]) {
@@ -1322,8 +1319,7 @@ impl World {
         }
     }
 
-    /// A function type. Only that of a parameter of a function with a name may leave its `needs` open, since a clause can
-    /// speak of that parameter.
+    /// A function type as it is written. Without `needs` it is open here, see `closed`.
     fn function(&self, at: Span, f: &FnType, generics: &[Generic], diags: &mut Vec<Diag>) -> Ty {
         let mut one = |t: &Type| self.ty(t, generics, diags);
         let params = f.params.iter().map(|(m, t)| (*m, one(t).passed(*m))).collect();
@@ -1364,7 +1360,12 @@ impl World {
         let read = if kind == FnKind::C { World::given_to_c } else { World::ty };
         let params: Vec<_> = h.params.iter().map(|p| {
             let ty = match &p.ty.kind {
-                TypeKind::Fn(f) => self.function(p.ty.at, f, &generics, diags),
+                TypeKind::Fn(f) => {
+                    let ty = self.function(p.ty.at, f, &generics, diags);
+                    // What the clause names may need what it likes. C says nothing of what it needs, and whoever passes a
+                    // function to it needs what that function needs.
+                    if kind == FnKind::C || h.needs.iter().any(|e| e.path.text() == p.name.text) { ty } else { closed(ty) }
+                }
                 TypeKind::Path(..) | TypeKind::Int(_) => read(self, &p.ty, &generics, diags),
             };
             (p.name.text.clone(), p.mode, ty.passed(p.mode))

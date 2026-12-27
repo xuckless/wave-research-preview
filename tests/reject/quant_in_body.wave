@@ -1,2 +1,2 @@
 // E0607 a body has loops for this
-fn f(v: slice[i64]) -> bool needs {} { any i in 0..len(v): v[i] > 0 }
+fn f(v: slice[i64]) -> bool { any i in 0..len(v): v[i] > 0 }

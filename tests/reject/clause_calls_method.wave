@@ -1,7 +1,7 @@
 // E0602 one impl loops
-interface size { fn size(x: self) -> i64 needs {} }
+interface size { fn size(x: self) -> i64 }
 type a = struct { v: vec[i64] }
-impl size for a { fn size(x: a) -> i64 needs {} { sum(x.v) } }
-fn f[t: size](x: t) needs {}
+impl size for a { fn size(x: a) -> i64 { sum(x.v) } }
+fn f[t: size](x: t)
     requires size(x) > 0
 { }

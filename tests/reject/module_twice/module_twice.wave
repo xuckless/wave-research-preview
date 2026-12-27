@@ -2,4 +2,4 @@
 import units
 import units
 
-fn f() -> i64 needs {} { units.mile() }
+fn f() -> i64 { units.mile() }

@@ -1,5 +1,5 @@
 // E0312 the mutex cannot move while its block holds it
-fn take(m: move mutex[i64]) needs {} { }
+fn take(m: move mutex[i64]) { }
 
 fn gone(m: move mutex[i64]) needs { lock } {
     with n = lock(m) {

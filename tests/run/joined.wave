@@ -11,7 +11,7 @@ fn some_of(from: i64, to: i64) -> vec[wide] needs { alloc } {
     out
 }
 
-fn right(v: slice[wide]) -> bool needs {} {
+fn right(v: slice[wide]) -> bool {
     for i, x in v { if x.at[0] != i or x.at[62] != i or x.own != i { return false } }
     true
 }

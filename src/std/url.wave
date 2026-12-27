@@ -89,9 +89,9 @@ pub fn read_with_user(s: str) -> url fails url_err needs { alloc } {
     url(text: move whole, scheme: scheme, user: user, host: host, front: front, path: path, query: query, port: port)
 }
 
-fn host_from(scheme: i64, user: i64) -> i64 needs {} { if user >= 0 { user + 1 } else { scheme + 3 } }
+fn host_from(scheme: i64, user: i64) -> i64 { if user >= 0 { user + 1 } else { scheme + 3 } }
 
-fn usual_port(scheme: str) -> option[i64] needs {} {
+fn usual_port(scheme: str) -> option[i64] {
     match scheme {
         "http" | "ws" => some(80),
         "https" | "wss" => some(443),
@@ -110,7 +110,7 @@ const ASK: u8 = 32
 const REST: u8 = 64
 const CLASS: array[u8, 256] = classes()
 
-fn classes() -> array[u8, 256] needs {} {
+fn classes() -> array[u8, 256] {
     var out = array.filled[u8, 256](0)
     let rows: array[row, 7] = [
         row(of: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~", class: PLAIN),
@@ -124,7 +124,7 @@ fn classes() -> array[u8, 256] needs {} {
 type row = struct { of: string, class: u8 }
 
 // Every byte is one of an address, and behind each `%` are two digits.
-fn all_belong(s: str) fails url_err needs {} {
+fn all_belong(s: str) fails url_err {
     let v = bytes(s)
     for i in 0..len(v) {
         if v[i] == '%' {
@@ -133,27 +133,27 @@ fn all_belong(s: str) fails url_err needs {} {
     }
 }
 
-fn only(v: slice[u8], from: i64, to: i64, class: u8) fails url_err needs {} {
+fn only(v: slice[u8], from: i64, to: i64, class: u8) fails url_err {
     for i in from..to { if v[i] != '%' and CLASS[i64(v[i])] & class == 0 { fail misplaced(i) } }
 }
 
 // Where one of these comes first, or the end.
-fn first_of(v: slice[u8], from: i64, set: str) -> i64 needs {} {
+fn first_of(v: slice[u8], from: i64, set: str) -> i64 {
     var i = from
     while i < len(v) and bytes.find_byte(bytes(set), v[i]) == none { i += 1 }
     i
 }
 
-fn is_letter(b: u8) -> bool needs {} { b | 32 >= 'a' and b | 32 <= 'z' }
+fn is_letter(b: u8) -> bool { b | 32 >= 'a' and b | 32 <= 'z' }
 
-fn is_digit(b: u8) -> bool needs {} { b >= '0' and b <= '9' }
+fn is_digit(b: u8) -> bool { b >= '0' and b <= '9' }
 
-fn scheme_of(v: slice[u8]) fails url_err needs {} {
+fn scheme_of(v: slice[u8]) fails url_err {
     if len(v) == 0 or not is_letter(v[0]) { fail misplaced(0) }
     for i in 0..len(v) { if not (is_letter(v[i]) or is_digit(v[i]) or bytes.find_byte(bytes("+-."), v[i]) != none) { fail misplaced(i) } }
 }
 
-fn port_of(v: slice[u8], from: i64) -> i64 fails url_err needs {} {
+fn port_of(v: slice[u8], from: i64) -> i64 fails url_err {
     if len(v) == from or len(v) > from + 5 or v[from] == '0' { fail bad_port(from) }
     var n = 0
     for b in v[from..len(v)] {
@@ -165,7 +165,7 @@ fn port_of(v: slice[u8], from: i64) -> i64 fails url_err needs {} {
 }
 
 // Where the host ends that begins at `from`. A `:` or the end of the text follows it.
-fn host_to(s: str, from: i64) -> i64 fails url_err needs {} {
+fn host_to(s: str, from: i64) -> i64 fails url_err {
     let v = bytes(s)
     if from < len(v) and v[from] == '[' {
         let end = first_of(v, from, "]")
@@ -179,7 +179,7 @@ fn host_to(s: str, from: i64) -> i64 fails url_err needs {} {
 
 // A name as DNS has them, or four numbers. A system that reads `127.1`, `0x7f.1` or `0177.0.0.1` finds the same host as in
 // `127.0.0.1`, and whoever compared the text did not. No name of DNS ends in a number.
-fn is_name(host: str) -> bool needs {} {
+fn is_name(host: str) -> bool {
     if host == "" { return true }
     let name = text.without_end(host, ".")
     var last = 0
@@ -195,12 +195,12 @@ fn is_name(host: str) -> bool needs {} {
     not (is_hex or is_number) or is_ipv4(host)
 }
 
-fn are_hex(v: slice[u8]) -> bool needs {} {
+fn are_hex(v: slice[u8]) -> bool {
     for b in v { if digit_of(b) == none { return false } }
     true
 }
 
-fn is_ipv4(host: str) -> bool needs {} {
+fn is_ipv4(host: str) -> bool {
     var parts = 0
     for part in split(host, ".") {
         let v = bytes(part)
@@ -213,7 +213,7 @@ fn is_ipv4(host: str) -> bool needs {} {
 }
 
 // Eight groups of up to four digits, the last two also as four numbers. One `::` stands for one group of zeros or more.
-fn is_ipv6(host: str) -> bool needs {} {
+fn is_ipv6(host: str) -> bool {
     let short = find(host, "::")
     match short {
         some(i) => {
@@ -227,7 +227,7 @@ fn is_ipv6(host: str) -> bool needs {} {
 }
 
 // How many groups these are, or -1 where one is wrong.
-fn groups(s: str, may_end_in_ipv4: bool) -> i64 needs {} {
+fn groups(s: str, may_end_in_ipv4: bool) -> i64 {
     if s == "" { return 0 }
     var n = 0
     var from = 0
@@ -244,19 +244,19 @@ fn groups(s: str, may_end_in_ipv4: bool) -> i64 needs {} {
 
 // ---- Its parts. One that is not there is empty.
 
-pub fn scheme(u: url) -> str from u needs {} { if u.scheme >= 0 { u.text[0..u.scheme] } else { "" } }
+pub fn scheme(u: url) -> str from u { if u.scheme >= 0 { u.text[0..u.scheme] } else { "" } }
 
 // The user, and behind a `:` a password, as they stand there: `decode` each. Nobody should write it into a log.
-pub fn user(u: url) -> str from u needs {} { if u.user >= 0 { u.text[u.scheme + 3..u.user] } else { "" } }
+pub fn user(u: url) -> str from u { if u.user >= 0 { u.text[u.scheme + 3..u.user] } else { "" } }
 
 // In small letters, and with the brackets of an IPv6 address.
-pub fn host(u: url) -> str from u needs {} { if u.host >= 0 { u.text[host_from(u.scheme, u.user)..u.host] } else { "" } }
+pub fn host(u: url) -> str from u { if u.host >= 0 { u.text[host_from(u.scheme, u.user)..u.host] } else { "" } }
 
 // The one that is written, or else the usual one of `http`, `https`, `ws` and `wss`.
-pub fn port(u: url) -> option[i64] needs {} { u.port }
+pub fn port(u: url) -> option[i64] { u.port }
 
 // The host with the port if one is written, as a request names it in `Host`.
-pub fn authority(u: url) -> str from u needs {} { if u.host >= 0 { u.text[host_from(u.scheme, u.user)..u.front] } else { "" } }
+pub fn authority(u: url) -> str from u { if u.host >= 0 { u.text[host_from(u.scheme, u.user)..u.front] } else { "" } }
 
 // The host and the port for `net.connect`.
 pub fn address(u: url) -> option[string] needs { alloc } {
@@ -265,11 +265,11 @@ pub fn address(u: url) -> option[string] needs { alloc } {
 }
 
 // These four as they stand there. A path may have `..` in it, and `%2e%2e`; `segments` refuses both.
-pub fn path(u: url) -> str from u needs {} { u.text[u.front..u.path] }
+pub fn path(u: url) -> str from u { u.text[u.front..u.path] }
 
-pub fn query(u: url) -> str from u needs {} { if u.query > u.path { u.text[u.path + 1..u.query] } else { "" } }
+pub fn query(u: url) -> str from u { if u.query > u.path { u.text[u.path + 1..u.query] } else { "" } }
 
-pub fn fragment(u: url) -> str from u needs {} { if len(u.text) > u.query { u.text[u.query + 1..len(u.text)] } else { "" } }
+pub fn fragment(u: url) -> str from u { if len(u.text) > u.query { u.text[u.query + 1..len(u.text)] } else { "" } }
 
 // The path and the query, as the first line of a request has them.
 pub fn target(u: url) -> string needs { alloc } {
@@ -305,7 +305,7 @@ pub fn pairs(u: url) -> vec[pair] fails url_err needs { alloc } { try pairs_in(u
 
 // Whether both are on one server, as browsers see it: the scheme, the host and the port are the same. Ask this before a password
 // or a cookie goes along to where somebody was sent on.
-pub fn same_origin(a: url, b: url) -> bool needs {} {
+pub fn same_origin(a: url, b: url) -> bool {
     if a.port == none or a.port != b.port or a.scheme < 0 or a.host < 0 or b.host < 0 { return false }
     a.text[0..a.scheme] == b.text[0..max(b.scheme, 0)] and host(a) == host(b)
 }
@@ -477,7 +477,7 @@ fn decoded(s: str, from: i64, to: i64, plus_is_blank: bool) -> string fails url_
 }
 
 // What the two digits behind a `%` say.
-fn byte_at(v: slice[u8], at: i64) -> option[u8] needs {} {
+fn byte_at(v: slice[u8], at: i64) -> option[u8] {
     if at + 2 >= len(v) { return none }
     match digit_of(v[at + 1]) {
         some(high) => match digit_of(v[at + 2]) { some(low) => some(high << 4 | low), none => none },
@@ -485,7 +485,7 @@ fn byte_at(v: slice[u8], at: i64) -> option[u8] needs {} {
     }
 }
 
-fn digit_of(b: u8) -> option[u8] needs {} {
+fn digit_of(b: u8) -> option[u8] {
     if is_digit(b) { return some(b - '0') }
     if b | 32 >= 'a' and b | 32 <= 'f' { some((b | 32) - 'a' + 10) } else { none }
 }

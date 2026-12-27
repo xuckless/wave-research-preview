@@ -12,7 +12,7 @@ fn end(b: move box[tok]) needs { alloc, io.term } {
     term.print("{n} {name}")
 }
 
-fn drop_name(b: move box[tok]) needs {} { let tok(_, _) = move b }
+fn drop_name(b: move box[tok]) { let tok(_, _) = move b }
 
 fn risky(n: i64) -> box[tok] fails string needs { alloc } {
     if n > 1 { fail "no {n}" }

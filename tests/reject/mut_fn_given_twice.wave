@@ -3,8 +3,8 @@ fn two(f: mut fn(i64), g: mut fn(i64)) needs { f, g } {
     f(1)
     g(2)
 }
-fn main() needs {} {
+fn main() {
     var sum = 0
-    var add: mut fn(i64) needs {} = fn[mut sum](x: i64) { sum += x }
+    var add: mut fn(i64) = fn[mut sum](x: i64) { sum += x }
     two(mut add, mut add)
 }

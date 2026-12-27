@@ -11,7 +11,7 @@ impl runs for number {
 }
 fn through[s: runs](x: s) fails s.run | given needs { s.run } { try run[given, s](x, none, fn() { fail not_now }) }
 
-fn told(n: i64) -> i64 needs {} {
+fn told(n: i64) -> i64 {
     through(number(n: n)) catch e { return match e { too_much => 1, much_more => 2, not_now => 3 } }
     0
 }

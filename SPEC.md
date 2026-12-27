@@ -130,6 +130,7 @@ Every second-class value has roots: the variables it may refer into. Whatever co
 
 Roots follow from the expression's shape:
 
+- Between the brackets of what can be sliced a range may leave out one end: `v[a..]` goes to the end and `v[..b]` begins at the start, and `v` is worked out once. A range anywhere else has both its ends.
 - A place, a slice `s[a..b]` or a converted `string` has the root of its variable. So `let name = p.name` and `let s: str = text` name what is there, without a copy.
 - A call has the roots of the arguments named in its `from` clause, held in the mode of its result: `mut` only for a result that is `-> mut`. A call to an `access fn` or `iter fn` has the roots of all its arguments, each in its own mode, because its body is still running.
 - A closure has the roots of its captures.
@@ -151,6 +152,8 @@ So `append(mut s, trim(s))` is an error because `s` is held twice, and `for word
 
 Once an operand has moved or produced a linear value, no later operand of that expression may contain `try`, `await` or a statement that leaves. Otherwise the value would be lost between its old owner and the callee.
 
+4. `a <= x < b` is `a <= x and x < b` with `x` worked out once: `a`, then `x`, then `b`, and `b` only where the first comparison holds. Only two comparisons chain, and both go one way, with `<` or `<=`, or with `>` or `>=`. Any other row of them is refused (`E0002`).
+
 So `push(mut v, len(v))` is fine, and in `f(mut v[0], clear(mut v))` the bounds check sees the cleared vector and traps.
 
 ### Returned references
@@ -158,7 +161,7 @@ So `push(mut v, len(v))` is fine, and in `f(mut v[0], clear(mut v))` the bounds 
 A function may return a reference if it names the parameters the reference comes from. The caller's `let` then holds those parameters to the end of its block.
 
 ```lang
-fn trim(s: str) -> str from s needs {} {
+fn trim(s: str) -> str from s {
     let a = skip_spaces(s)
     s[a..end_of_text(s)]
 }
@@ -187,7 +190,7 @@ fn tally_line(counts: mut map[string, u32], line: str) needs { alloc } {
 An `access fn` is a returned reference with an epilogue. It yields exactly once on each successful path, or with a `t?` result may `return none` instead, which skips the epilogue. A yield lends the place to the caller's block. When that block ends, the rest of the body runs.
 
 ```lang
-access fn balance(a: mut account) -> mut i64 from a needs {} {
+access fn balance(a: mut account) -> mut i64 from a {
     yield mut a.balance
     a.version += 1
 }
@@ -216,7 +219,7 @@ iter fn nodes(t: store[node_id, node], root: node_id) -> node from t needs { all
 `pair(mut v, i, j)` lends two elements. The `else` branch runs when they are the same element, which valid data can produce, such as a one-element ring. Without `else`, that case traps. A stale handle passed to `pair` always traps, so `else` has one meaning.
 
 ```lang
-fn unlink(p: mut pool[link], prev: handle[link], next: handle[link]) needs {} {
+fn unlink(p: mut pool[link], prev: handle[link], next: handle[link]) {
     with mut a, mut b = pair(mut p, prev, next) {
         a.next = next
         b.prev = prev
@@ -313,12 +316,14 @@ Eight things happen without being written. There are no others.
 
 `match x` reads, `match mut x` lends mutable parts, and `match move x` consumes. A `match` on a fresh value, one that no variable holds and that refers to nothing, consumes it: `match f() { some(x) => x, none => "" }` gives away the text that `f` made, and what is `linear` inside must be used up. What a function lends with `from`, and what holds a view, is not fresh, and nor is a constant or a part of a value. Copy fields bind by value. A pattern takes variants apart; a struct is taken apart by `let p(a, b) = …`. Matches are exhaustive, and `1 | 2 =>` lists alternatives that bind the same names. A bare pattern name that is a variant of the matched type matches that variant. One that equals a constant, or a variant of another type, is an error, because it would silently match everything.
 
+`if v is p { … }` asks one pattern as a condition, and the names that `p` binds are there in the first block. It is `match v { p => { … }, _ => { … } }`, with what follows `else` in the second arm, so all that holds for a `match` holds for it: `if mut v is some(x)` lends mutable parts, `if move v is some(x)` consumes, and a fresh value is consumed. There is one pattern, without `|`, and one that every value matches is an error (`E0112`). `is` stands nowhere else, and is an ordinary name everywhere else.
+
 A loop does the same: `for x in v` reads, `for mut x in v` lends each item to be changed, and `for x in move v` takes `v` and owns each `x`, which it may give away, also where `v` is a call that makes the list. `for mut x in move v` may also change it. What a `break`, a `return` or a failure leaves in `v` is dropped there. Only a `vec` gives its items away like this. For `buf`, `array`, `store` and `pool` there is `drain`, and so there is for a `vec` of linear values, because a loop may end before the last (`E0402`). A `par for` always lends.
 
 A variant may be written with its enum in front, as a value and as a pattern: `net_err.denied`, `net_err.io_failed(n)`. That is always allowed and never needed, except where several enums of a union have a variant of that name. There the bare name is an error:
 
 ```lang
-fn kind(n: i64) -> str needs {} {
+fn kind(n: i64) -> str {
     reach(n) catch e {
         return match e {
             fs_err.denied => "file",
@@ -329,7 +334,7 @@ fn kind(n: i64) -> str needs {} {
     "none"
 }
 
-fn reach(n: i64) fails fs_err | net_err needs {} {
+fn reach(n: i64) fails fs_err | net_err {
     if n > 0 { fail net_err.denied }
 }
 ```
@@ -344,7 +349,7 @@ fn reach(n: i64) fails fs_err | net_err needs {} {
 ```lang
 type tree = enum { leaf(string), branch(box[tree], box[tree]) }
 
-fn depth(t: tree) -> i64 needs {}
+fn depth(t: tree) -> i64
     example depth(leaf("x")) == 1
 {
     match t {
@@ -378,7 +383,7 @@ fn depth(t: tree) -> i64 needs {}
 
 ### How a value looks
 
-`"{x}"` shows a value by its parts where its type `derives show`: `point(x: 1, y: 2)`. A type of another file has its module in front, `shapes.point(x: 1, y: 2)`, and so it has in every file, its own included. A type of the program may say something else instead, through the one interface of the library that takes an `impl`:
+`"{x}"` shows a value by its parts where its type `derives show`: `point(x: 1, y: 2)`. A text that is a part stands in quotes, as in `note(from: "eve", body: "a\nb")`, so that one from a stranger can forge no line and no part. Written as escapes are `"`, `\`, the ends of lines, tabs and all other control signs, blanks that are no plain one, and signs that nobody sees or that turn the direction of a text: `\n`, `\r`, `\t`, `\"`, `\\` and `\u{1b}`, the characters for which `text.is_unseen` holds. A text by itself, also in a `box`, is as it is. What an own `show` appends is as it wrote it. A type of another file has its module in front, `shapes.point(x: 1, y: 2)`, and so it has in every file, its own included. A type of the program may say something else instead, through the one interface of the library that takes an `impl`:
 
 ```lang
 interface show {
@@ -428,7 +433,9 @@ An `if`, a `match`, a `with … else` or a `catch` may choose among functions of
 
 Mutated and moved captures are listed: `fn[mut total](x: u32) { total += x }`. A closure's result type comes from the function type it is passed to. Where that leaves it open, as `fn() -> t` does, the first `return` decides it, or else the final value.
 
-A function type says what it `needs`, `needs {}` for nothing. Only the type of a parameter of a named function may leave that open, because the function's own clause can speak of the parameter: `needs { f }`. Anywhere else nobody could ever call such a function: in a field, a list, a `box`, a result, a variable, a constant, the parameter of a closure, or a parameter of another function type.
+**What says no `needs` needs nothing**, a function type too, wherever it stands: in a field, a list, a `box`, a result, a variable, a constant, the parameter of a closure, or a parameter of another function type. The one exception is a parameter of a named function that is itself a function and that the function's own clause names, as in `needs { f }`: that one may need what it likes. A `fnptr` that a C function takes says no `needs` either (`E0803`), and whoever passes a function there needs what that function needs.
+
+`needs` right behind a function type that a function returns belongs to that type: in `fn pick() -> fnptr() needs { alloc }` the function itself needs nothing.
 
 ### Linear types
 
@@ -462,7 +469,7 @@ What is already open is a permission in itself. Whoever is given a `fs.file`, a 
 
 ### Rules
 
-- Every named function writes `needs { … }`, public or private, even when empty. A private clause is where a new effect shows up when the public callers already hold it.
+- A function says in `needs { … }` what it needs, public or private, and one that needs nothing has no clause. `fmt` removes an empty one, unless it says something: on a parameter that the clause names, and on a result type in front of another `needs` or `fails`. A private clause is where a new effect shows up when the public callers already hold it.
 - A body's effects must be a subset of its declaration.
 - A function that calls a parameter names it: `needs { f }`. A generic function names an interface method the same way: `needs { s.get }`. An in-memory implementation then costs its callers nothing. Where the type of `f` has a `needs` of its own, that is its limit: `answer: fnptr(request) -> reply needs { suspend, io, alloc }` with `needs { await answer }` refuses a function that needs more, such as one that gets to C, and costs a caller only what the one it gives needs. Whether it may pause is then up to the limit, since a pointer is called in one way whatever it leads to, so `suspend` stands beside it. Without the name in the clause the whole limit counts. In an isolate and in the items of a `par for` the limit is judged. After `let g = f`, calling `g` counts as `f`. `s.get` stands for what the method does by itself. A function that it is given counts where it is given, whatever `s` is, and so does an error of a type that the call decides.
 - A name in `needs` or `fails` has one meaning. A function or type parameter that is called like an effect cannot stand there, and neither can a function and a type parameter of one name. `s.get` means nothing where two interfaces of `s` have a `get`, and where none has: a clause names only methods that a bound of `s` has.
@@ -520,6 +527,8 @@ There are three ways out of a function besides returning. A failure is expected 
 - An `option` is no failure, and `try` does not open it. Where there is nothing to go on with, an arm leaves: `let at = match find(line, " ") { some(i) => i, none => continue }`, or `return`, `break` or `fail no_date`.
 - `fail x` ends the function with the failure `x`. It is the only way to start one.
 - `try f()` passes the error up. `f() catch e { … }` handles it. `let r = catch f()` stores a `result`.
+- `f() else { … }` is for a caller that does not need the error. Where `f` can fail, it is what `f` gives, or else the block: `let port = parse(text) else { return }`. Where `f` cannot fail and gives an `option`, it is what the option holds, or else the block, also after `try`: `try find(key) else { 0 }`. So `else` takes a failure first, and an `option` only where none can happen. The block gives a value of the same type, or leaves. `else` stands behind a call, and binds as loosely as `catch`.
+- In a clause, such as `requires`, `ensures` or `example`, a `catch` or an `else` stands only in brackets, since `extern fn … requires x else 0` has an `else` of its own.
 - An empty `catch e { }` is an error, because nothing uses `e` and the failure is lost. `catch _ { }` ignores it on purpose. No other name does, `_e` included.
 - `try` and `await` bind to one call: `try f() + try g()` marks both exits.
 - Every propagating `try` records its location in a sixteen-entry ring, so a report shows where an error began.
@@ -596,7 +605,7 @@ fn fetch_both(a: mut net.conn, b: mut net.conn, left: mut string, right: mut str
 
 Whoever makes a function value, by writing a closure or by naming a function right in a call, lends it room for the frame of one call. Handing it down and calling it any number of times, one after the other, never touches the heap. A frame comes from the heap when there is no such room, or while it is in use, and a signature then says `alloc`.
 
-- **No room.** An `fnptr` in a variable, or a name that is not itself the argument, such as `if b { f } else { g }`, has no room. Neither has one in a call with `box`. To pass it on as a `fn` that may pause, the type it goes to says `alloc`. Where that type leaves its effects open, whoever passes it needs `alloc`.
+- **No room.** An `fnptr` in a variable, or a name that is not itself the argument, such as `if b { f } else { g }`, has no room. Neither has one in a call with `box`. To pass it on as a `fn` that may pause, the type it goes to says `alloc`. Where that type is that of a parameter that the clause names, and so open, whoever passes it needs `alloc`.
 - **In use by a task.** A call that needs `alloc` for itself may start tasks. So a `fn` that may pause says `alloc` in its type if a closure takes it along into such a call or into a `spawn`, or if it goes into one such call twice.
 - **In use further out.** `f(g)` needs `alloc` where both may pause and `g` may lead back to `f`: when `g` is itself a parameter or takes along a function that may pause. A function that `g` takes along says `alloc` in its type.
 - A `fn` with an open type does what its caller lets it do, so `needs { await f }` covers its frame. A `mut fn` or `move fn` runs once at a time, so only the first of these rules concerns it.
@@ -766,7 +775,7 @@ fn book(m: mutex[ledger], amount: i64) needs { lock, alloc } {
 }
 
 // refused, E0502: taking a mutex is an effect
-fn peek(m: mutex[ledger]) -> i64 needs {} {
+fn peek(m: mutex[ledger]) -> i64 {
     with l = lock(m) { l.total }
 }
 ```
@@ -834,10 +843,10 @@ fn peek(m: mutex[ledger]) -> i64 needs {} {
 
   ```lang
   // accepted
-  fn guard[t: mutex.value](x: move t) -> mutex[t] needs {} { mutex.new(move x) }
+  fn guard[t: mutex.value](x: move t) -> mutex[t] { mutex.new(move x) }
 
   // refused, E0717
-  fn guard_signal() -> mutex[signal] needs {} { mutex.new(signal.new()) }
+  fn guard_signal() -> mutex[signal] { mutex.new(signal.new()) }
   ```
 
 - **A mutex never goes into an isolate and never comes out** (`E0714`). Work in one takes no mutex at all (`E0715`). What several sessions share stays with the caller, and the work asks for it through `isolate.outside`.
@@ -856,7 +865,7 @@ fn peek(m: mutex[ledger]) -> i64 needs {} {
   }
 
   // refused, E0714
-  fn read(m: mutex[i64]) -> i64 needs {} { 0 }
+  fn read(m: mutex[i64]) -> i64 { 0 }
 
   fn lend(m: mutex[i64]) -> i64 needs { io.clock, alloc } {
       isolate.run(mb(1), ms(100), read, m) catch _ { 0 }
@@ -1048,7 +1057,7 @@ A function's signature, contracts and examples form its spec. The body is everyt
 type account = struct { pub id: u64, balance: i64, version: i64 }
     invariant balance >= 0
 
-pub fn withdraw(a: mut account, amount: i64) needs {}
+pub fn withdraw(a: mut account, amount: i64)
     requires amount > 0 and amount <= a.balance
     ensures a.balance == old(a.balance) - amount
     changes a.balance
@@ -1056,7 +1065,7 @@ pub fn withdraw(a: mut account, amount: i64) needs {}
     a.balance -= amount
 }
 
-fn clamp(x: i64, lo: i64, hi: i64) -> i64 needs {}
+fn clamp(x: i64, lo: i64, hi: i64) -> i64
     requires lo <= hi
     ensures lo <= result and result <= hi
     ensures result == x or result == lo or result == hi
@@ -1302,7 +1311,7 @@ extern "c" fn qsort(base: mut slice[lap], count: c_size, size: c_size, order: fn
     requires i64(count) <= len(base)
     requires size == 16
 
-extern fn sooner(a: lap, b: lap) -> c_int needs {} {
+extern fn sooner(a: lap, b: lap) -> c_int {
     if a.seconds < b.seconds { -1 } else if a.seconds == b.seconds { 0 } else { 1 }
 }
 ```
@@ -1323,7 +1332,7 @@ Window systems, audio drivers and event loops store a callback and call it later
 type layout = struct { boxes: vec[rect] }
 type key_event = extern struct { code: i32, down: i32 }
 
-extern fn on_hit(ui: mut layout, x: f64, y: f64) -> i32 needs {} else -1 {
+extern fn on_hit(ui: mut layout, x: f64, y: f64) -> i32 else -1 {
     find_box(ui.boxes, x, y)
 }
 
@@ -1411,14 +1420,14 @@ type stats_err = copy enum { empty, too_long } derives eq
 
 type counter = struct { total: i64 }
 
-pub extern fn mean(v: slice[f64]) -> f64 fails stats_err needs {} {
+pub extern fn mean(v: slice[f64]) -> f64 fails stats_err {
     if len(v) == 0 { fail empty }
     sum(v) / f64(len(v))
 }
 
 pub extern fn counter_new() -> box[counter] needs { alloc } { box counter(total: 0) }
 
-pub extern fn counter_add(c: mut counter, n: i64) -> i64 needs {} {
+pub extern fn counter_add(c: mut counter, n: i64) -> i64 {
     c.total += n
     c.total
 }
@@ -1780,10 +1789,10 @@ wave cc --target linux-arm64 main.c -o app
 
 ### Compile-time evaluation
 
-A constant may call any function marked `needs {}`. There is no `comptime` keyword and no second language: the same function also runs at run time.
+A constant may call any function that needs nothing. There is no `comptime` keyword and no second language: the same function also runs at run time.
 
 ```lang
-fn make_crc_table() -> array[u32, 256] needs {}
+fn make_crc_table() -> array[u32, 256]
     ensures result[1] == 0x77073096
 {
     var table = array.filled[u32, 256](0)
@@ -1842,7 +1851,7 @@ fn_def   = [ "access" | "iter" | "interrupt" | "extern" ] head { clause } [ "els
                                               (* else: only after extern *)
 method   = head { clause } block
 head     = "fn" name [ generics ] "(" [ param { "," param } ] ")" [ "->" ret ]
-           [ "fails" fail { "|" fail } ] needs
+           [ "fails" fail { "|" fail } ] [ needs ]
 param    = name ":" [ "mut" | "move" ] type
 ret      = [ "mut" ] type [ "?" ] [ "from" name { "," name } ]
 fail     = path
@@ -1871,20 +1880,23 @@ bind     = [ "mut" ] name
 assign_op= "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "+%=" | "-%=" | "*%="
          | "|=" | "&=" | "^=" | "<<=" | ">>="
 
-expr     = or [ "catch" name block ]
+expr     = or [ "catch" name block | "else" block ]  (* a clause has neither outside brackets *)
 or       = and { "or" and }
 and      = not { "and" not }
 not      = "not" not | cmp
-cmp      = range [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) range ]
+cmp      = range [ ( "==" | "!=" ) range
+                 | ( "<" | "<=" ) range [ ( "<" | "<=" ) range ]
+                 | ( ">" | ">=" ) range [ ( ">" | ">=" ) range ] ]
 range    = sum [ ".." sum ]
 sum      = term { ( "+" | "-" | "+%" | "-%" | "|" | "^" ) term }
 term     = unary { ( "*" | "/" | "%" | "*%" | "&" | "<<" | ">>" ) unary }
 unary    = ( "-" | "~" | "try" | "await" | "box" | "copy" | "move" | "catch" ) unary | postfix
 postfix  = primary { "." name | "[" item_arg { "," item_arg } "]" | "(" [ arg { "," arg } ] ")" }
 item_arg = expr | type                       (* a type if it starts with fn, fnptr or box[ *)
+         | ".." sum | sum ".."                (* a range with an end left out, only to slice *)
 arg      = [ name ":" ] [ "mut" ] expr
 primary  = literal | name | "?" | "(" expr ")" | block
-         | "if" expr block [ "else" ( block | if ) ]
+         | "if" [ "mut" ] expr [ "is" pattern ] block [ "else" ( block | if ) ]  (* mut only with is *)
          | "with" [ bind { "," bind } "=" ] expr block [ "else" block ]
          | "match" [ "mut" | "move" ] expr "{" { pattern { "|" pattern } "=>" ( leave | expr ) "," } "}"
          | "fn" [ "[" capture { "," capture } "]" ] [ "(" [ param { "," param } ] ")" ] block
@@ -2729,7 +2741,7 @@ A word counter with a pure core and a thin io shell.
 import fs
 import term
 
-fn is_letter(b: u8) -> bool needs {}
+fn is_letter(b: u8) -> bool
     example is_letter('a') == true
     example is_letter(' ') == false
 {
@@ -2824,7 +2836,7 @@ A loop is written plainly, and the compiler shapes it so that Clang can vectoris
 ```lang
 import simd
 
-fn quote_in(v: slice[u8], at: i64) -> i64 needs {}
+fn quote_in(v: slice[u8], at: i64) -> i64
     requires 0 <= at and at + 16 <= len(v)
 {
     at + simd.first(simd.equal(simd.load(v, at), simd.splat('"')))

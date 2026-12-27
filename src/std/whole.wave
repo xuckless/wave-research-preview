@@ -5,7 +5,7 @@
 import math
 
 // The largest that divides both. It is 0 only for 0 and 0.
-pub fn gcd(a: i64, b: i64) -> i64 needs {}
+pub fn gcd(a: i64, b: i64) -> i64
     requires a > -9223372036854775808 and b > -9223372036854775808
     audit ensures result == 0 or (a % result == 0 and b % result == 0)
     example gcd(12, -18) == 6
@@ -22,7 +22,7 @@ pub fn gcd(a: i64, b: i64) -> i64 needs {}
 }
 
 // `base` times itself, so often, or nothing when that does not fit.
-pub fn checked_power(base: i64, times: i64) -> option[i64] needs {}
+pub fn checked_power(base: i64, times: i64) -> option[i64]
     requires times >= 0
     example checked_power(3, 4) == some(81)
     example checked_power(-2, 63) == some(-9223372036854775808)
@@ -42,7 +42,7 @@ pub fn checked_power(base: i64, times: i64) -> option[i64] needs {}
 }
 
 // The largest whole number whose square is not above `n`. `math.sqrt` rounds, and is wrong for some large `n`.
-pub fn root(n: i64) -> i64 needs {}
+pub fn root(n: i64) -> i64
     requires n >= 0
     audit ensures result * result <= n and n < (result + 1) * (result + 1)
     example root(24) == 4

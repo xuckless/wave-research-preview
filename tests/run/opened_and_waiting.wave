@@ -1,6 +1,6 @@
 import fs
 
-iter fn down(n: i64) -> i64 needs {} {
+iter fn down(n: i64) -> i64 {
     if n > 0 {
         yield n
         for x in down(n - 1) { yield x }
@@ -14,7 +14,7 @@ iter fn down_boxed(n: i64) -> i64 needs { suspend, alloc } {
     }
 }
 
-iter fn twice(n: i64) -> i64 needs {} {
+iter fn twice(n: i64) -> i64 {
     for x in 0..n { yield x }
     for x in 0..n { yield x }
 }

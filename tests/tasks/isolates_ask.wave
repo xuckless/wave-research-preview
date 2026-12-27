@@ -10,7 +10,7 @@ type tree = enum { leaf, node(box[tree], string, box[tree]) }
 type found = struct { words: vec[string], counts: map[string, i64], first: option[string], pair: array[string, 2], below: tree }
 
 fn deep(n: i64) -> tree needs { alloc } { if n == 0 { leaf } else { node(box deep(n - 1), "at {n}", box deep(n - 1)) } }
-fn nodes(t: tree) -> i64 needs {} {
+fn nodes(t: tree) -> i64 {
     match t {
         leaf => 0,
         node(a, s, b) => nodes(a) + len(s) + nodes(b),
@@ -163,14 +163,14 @@ fn through[t: isolate.value + show, n: int](g: grid[t, n], most: i64) -> string 
     "{asked} {out.name} {out.cells[0]}"
 }
 
-type job = struct { run: fnptr(i64) -> i64 needs {} }
+type job = struct { run: fnptr(i64) -> i64 }
 
 fn shared(n: i64) -> i64 needs { par } {
     par for i in 0..n { assert i >= 0 }
     n
 }
 
-fn same(n: i64) -> i64 needs {} { n }
+fn same(n: i64) -> i64 { n }
 
 fn runs(j: job, ask: fn(i64) -> i64 needs { suspend }) -> i64 needs { suspend } {
     let run = j.run

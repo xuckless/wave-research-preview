@@ -12,7 +12,7 @@ const table: array[i64, 3] = shapes.primes
 
 type err = enum { bad(i64), odd }
 
-fn read(n: i64) -> i64 fails err | jobs.err | jobs.busy needs {} {
+fn read(n: i64) -> i64 fails err | jobs.err | jobs.busy {
     if n == 0 { fail err.bad(7) }
     if n == 1 { fail jobs.err.bad("x") }
     if n == 2 { fail jobs.busy.full }
@@ -33,11 +33,11 @@ fn told(n: i64) -> string needs { alloc } {
 }
 
 impl shapes.shape for point {
-    fn area(p: point) -> i64 needs {} { p.x }
+    fn area(p: point) -> i64 { p.x }
     fn name(_p: point) -> string needs { alloc } { "a point" }
 }
 
-fn apply(f: fnptr(i64) -> i64 needs {}, n: i64) -> i64 needs {} { f(n) }
+fn apply(f: fnptr(i64) -> i64, n: i64) -> i64 { f(n) }
 
 fn main() needs { alloc, io.term, suspend, io.clock } {
     let p = point(x: 3, tag: "own")

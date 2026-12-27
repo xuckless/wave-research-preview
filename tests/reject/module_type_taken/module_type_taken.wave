@@ -3,4 +3,4 @@ import tree
 
 type tree = struct { n: i64 }
 
-fn f(t: tree) -> i64 needs {} { t.n }
+fn f(t: tree) -> i64 { t.n }

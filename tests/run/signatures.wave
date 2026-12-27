@@ -1,9 +1,9 @@
 // Modes, `from`, parameter effects, interfaces and bounds.
 interface shape {
-    fn area(s: self) -> f64 needs {}
+    fn area(s: self) -> f64
 }
 
-fn longest(a: str, b: str) -> str from a, b needs {} {
+fn longest(a: str, b: str) -> str from a, b {
     if len(a) > len(b) { a } else { b }
 }
 
@@ -19,7 +19,7 @@ fn total[s: shape](v: slice[s]) -> f64 needs { s.area } {
 
 fn save(path: str, data: slice[u8]) fails fs_err needs { io.fs } { }
 
-fn sum_of(io: i64, _alloc: fn(i64)) -> i64 needs {} {
+fn sum_of(io: i64, _alloc: fn(i64)) -> i64 {
     var sum = 0
     each_below(io, fn[mut sum](x: i64) { sum += x })
     sum

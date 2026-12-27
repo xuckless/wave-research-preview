@@ -9,7 +9,7 @@ const poem: str = r#"  one
 
 type note = struct { r: i64, text: string } derives eq, show
 
-fn kind(s: str) -> i64 needs {} {
+fn kind(s: str) -> i64 {
     match s {
         r#"{"a": [1, {}]}"# => 1,
         r#""# | r##""#"## => 2,

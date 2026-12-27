@@ -3,11 +3,11 @@ import term
 
 type bad = enum { odd(i64), low } derives eq
 
-interface shape { fn area(s: self) -> i64 needs {} }
+interface shape { fn area(s: self) -> i64 }
 type square = struct { side: i64 }
 type tile = struct { wide: i64, high: i64 }
-impl shape for square { fn area(s: square) -> i64 needs {} { s.side * s.side } }
-impl shape for tile { fn area(s: tile) -> i64 needs {} { s.wide * s.high } }
+impl shape for square { fn area(s: square) -> i64 { s.side * s.side } }
+impl shape for tile { fn area(s: tile) -> i64 { s.wide * s.high } }
 
 fn scale(v: mut slice[f32], k: f32) needs { par } {
     par for mut part in chunks(mut v, 7) {
@@ -35,7 +35,7 @@ fn areas[s: shape](v: slice[s]) -> i64 needs { par, s.area } {
 }
 
 // The type says what the function may do, so an item may call it.
-fn apply(v: mut slice[i64], f: fn(i64) -> i64 needs {}) needs { par } {
+fn apply(v: mut slice[i64], f: fn(i64) -> i64) needs { par } {
     par for mut x in v { x = f(x) }
 }
 
@@ -47,7 +47,7 @@ fn checked(v: slice[i64], seen: atomic[i64]) fails bad needs { par } {
         _ = add(seen, 1)
     }
 }
-fn odd_one(x: i64) fails bad needs {} { if x > 100 { fail odd(x) } }
+fn odd_one(x: i64) fails bad { if x > 100 { fail odd(x) } }
 
 // The calls inside an item go as deep as they would outside of it.
 fn depth(n: i64) -> i64 needs { par } {

@@ -2,6 +2,6 @@
 type text = extern struct {}
 type named = extern struct { n: i64, name: option[cptr[text]] }
 
-pub extern fn f(at: mut named) needs {}
+pub extern fn f(at: mut named)
     changes at
 { at.n = 1 }

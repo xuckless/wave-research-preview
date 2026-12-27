@@ -10,16 +10,16 @@ type line_err = enum { bad_line(i64) } derives eq, show
 
 // What to print. Each kind is a type of its own, chosen by an argument.
 interface filter {
-    fn passes(f: self, folder: folder, depth: i64) -> bool needs {}
+    fn passes(f: self, folder: folder, depth: i64) -> bool
 }
 type at_least = struct { size: i64 }
 type no_deeper = struct { depth: i64 }
 
 impl filter for at_least {
-    fn passes(f: at_least, folder: folder, depth: i64) -> bool needs {} { folder.size >= f.size }
+    fn passes(f: at_least, folder: folder, depth: i64) -> bool { folder.size >= f.size }
 }
 impl filter for no_deeper {
-    fn passes(f: no_deeper, folder: folder, depth: i64) -> bool needs {} { depth <= f.depth }
+    fn passes(f: no_deeper, folder: folder, depth: i64) -> bool { depth <= f.depth }
 }
 
 fn new_folder(name: str) -> folder needs { alloc } {
@@ -33,7 +33,7 @@ fn new_tree() -> tree needs { alloc } {
 }
 
 // The parts of a path, without the empty ones that `//` and a leading `/` leave.
-iter fn parts(path: str) -> str from path needs {} {
+iter fn parts(path: str) -> str from path {
     var from = 0
     for i in 0..len(path) + 1 {
         if i < len(path) and path[i] != '/' { continue }

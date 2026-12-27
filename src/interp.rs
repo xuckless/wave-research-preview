@@ -10,6 +10,7 @@ use crate::memory::held;
 use crate::size::Sizes;
 use crate::source::{apart, by_name};
 use crate::table::Table;
+use crate::unseen;
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -34,6 +35,9 @@ mod wishes;
 pub use files::Files;
 use stack::Stack;
 use tasks::{End, Tasks};
+
+/// What `ExKind::End` is until the slice that it stands in knows its length.
+const THE_END: i128 = i128::MAX;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -665,14 +669,17 @@ impl<'a> Interp<'a> {
             Value::Id(i) if i < len => Ok(Some(Step::Element(i))),
             Value::Int(i, _) => self.trap(at, format!("index {i} is outside a length of {len}")),
             Value::Id(i) => self.trap(at, format!("id {i} is outside a store of {len}")),
-            Value::Range(a, b, _) if 0 <= a && a <= b && b as usize <= len => {
+            Value::Range(a, b, _) => {
+                let b = if b == THE_END { len as i128 } else { b };
+                if !(0 <= a && a <= b && b as usize <= len) {
+                    return self.trap(at, format!("{a}..{b} is outside a length of {len}"));
+                }
                 let cuts = |i: i128| matches!(self.look(base), Look::Text(s) if !s.is_char_boundary(i as usize));
                 if cuts(a) || cuts(b) {
                     return self.trap(at, format!("{a}..{b} cuts a character in half"));
                 }
                 Ok(Some(Step::Slice(a as usize, b as usize)))
             }
-            Value::Range(a, b, _) => self.trap(at, format!("{a}..{b} is outside a length of {len}")),
             _ => panic!("internal error: not an index"),
         }
     }
@@ -779,6 +786,8 @@ impl<'a> Interp<'a> {
             },
             ExKind::Const(name) => self.constant(name)?,
             ExKind::FnName(n) => Value::Fn(n.clone()),
+            // Far beyond any length, until the slice that it stands in knows its own.
+            ExKind::End => Value::Int(THE_END, 0),
             ExKind::Range(a, b) => match (self.number(a)?, self.number(b)?) {
                 (Value::Int(a, k), Value::Int(b, _)) => Value::Range(a, b, k),
                 _ => unreachable!("a range has whole ends"),
@@ -1389,7 +1398,11 @@ impl<'a> Interp<'a> {
         for (i, (label, step, ty)) in parts.into_iter().enumerate() {
             out.push_str(if i > 0 { ", " } else { "" });
             out.push_str(&label);
-            let text = self.spelled_at(p.then(step), &ty, at)?;
+            let part = p.then(step);
+            let text = match self.quoted(&Value::Ref(part.clone())) {
+                Some(text) => text,
+                None => self.spelled_at(part, &ty, at)?,
+            };
             out.push_str(&text);
         }
         Ok(out + after)
@@ -1397,7 +1410,7 @@ impl<'a> Interp<'a> {
 
     /// The parts of a value, whatever the program says of its look: what a failure shows runs nothing.
     pub fn show(&self, v: &Value) -> String {
-        let all = |vs: &[Value]| vs.iter().map(|v| self.show(v)).collect::<Vec<_>>().join(", ");
+        let all = |vs: &[Value]| vs.iter().map(|v| self.part(v)).collect::<Vec<_>>().join(", ");
         let look = match v {
             Value::Ref(p) => self.look(p),
             v => plain(v),
@@ -1416,7 +1429,7 @@ impl<'a> Interp<'a> {
                 Value::Handle(i, g) => format!("handle {i}.{g}"),
                 Value::Struct(n, vs) => {
                     let Some(ShapeTy::Struct(fields)) = self.w.types.get(&**n).map(|t| &t.shape) else { unreachable!() };
-                    let fields: Vec<String> = fields.iter().zip(vs).map(|(f, v)| format!("{}: {}", f.0, self.show(v))).collect();
+                    let fields: Vec<String> = fields.iter().zip(vs).map(|(f, v)| format!("{}: {}", f.0, self.part(v))).collect();
                     format!("{}({})", self.w.outside(n), fields.join(", "))
                 }
                 Value::Variant(n, i, vs) => {
@@ -1427,6 +1440,24 @@ impl<'a> Interp<'a> {
                 Value::File(_) | Value::Signal(_) | Value::Numbers(_) | Value::Atomic(_) | Value::End(_) | Value::List(_) | Value::Buf(..) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(_)
                 | Value::Nothing | Value::Fn(_) | Value::Closure(..) => "…".into(),
             },
+        }
+    }
+
+    /// A value as it stands in another: a text in quotes, so that it cannot be taken for what is around it.
+    fn part(&self, v: &Value) -> String {
+        self.quoted(v).unwrap_or_else(|| self.show(v))
+    }
+
+    /// `v` in quotes, if it is a text.
+    fn quoted(&self, v: &Value) -> Option<String> {
+        let look = match v {
+            Value::Ref(p) => self.follow(p),
+            v => plain(v),
+        };
+        match look {
+            Look::Text(s) => Some(unseen::quoted(s)),
+            Look::Value(v @ Value::Ref(_)) => self.quoted(v),
+            _ => None,
         }
     }
 

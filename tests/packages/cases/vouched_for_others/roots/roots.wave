@@ -2,4 +2,4 @@ import floors
 
 extern "c" fn cbrt(x: f64) -> f64 needs { ffi }
 
-pub fn root(x: f64) -> f64 needs {} { cbrt(floors.down(x)) }
+pub fn root(x: f64) -> f64 { cbrt(floors.down(x)) }

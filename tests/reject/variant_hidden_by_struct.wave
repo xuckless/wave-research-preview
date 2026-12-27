@@ -1,3 +1,3 @@
 // E0105 and a struct
 type denied = struct { why: string }
-fn f() -> i64 fails net_err needs {} { fail denied }
+fn f() -> i64 fails net_err { fail denied }

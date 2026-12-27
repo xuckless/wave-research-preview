@@ -4,7 +4,7 @@ type err = enum { bad } derives eq, show
 type bag = struct { items: vec[i64], cap: i64 }
     invariant len(items) <= cap
     invariant cap >= 0
-fn is_sorted(v: slice[i64]) -> bool needs {} {
+fn is_sorted(v: slice[i64]) -> bool {
     for i in 1..len(v) { if v[i - 1] > v[i] { return false } }
     true
 }
@@ -26,13 +26,13 @@ pub fn maybe(n: i64) -> option[bag] needs { alloc } {
     if n == 0 { return none }
     some(make(n))
 }
-fn tidy(v: mut vec[i64]) needs {}
+fn tidy(v: mut vec[i64])
     ensures len(v) == old(len(v)) and min(len(v) * 9223372036854775807, len(v)) == old(len(v))
 { sort(mut v) }
-fn mean(a: i64, b: i64) -> i64 needs {}
+fn mean(a: i64, b: i64) -> i64
     ensures result * 2 <= a + b and a + b - result * 2 < 2 and (a + b) >> 1 == result
 { (a & b) + ((a ^ b) >> 1) }
-fn size(s: str) -> i64 needs {} { len(s) }
+fn size(s: str) -> i64 { len(s) }
 fn name(s: mut string) needs { alloc }
     ensures len(s) == old(len(s)) + 1 and old(size(s)) == size(s) - 1
 { append(mut s, "x") }
@@ -109,17 +109,17 @@ test "text" {
     assert n == 7
     assert "q\{\"\\\n?" != "" and len("\u{1F600}") == 4
 }
-fn strict(n: i64) -> i64 needs {}
+fn strict(n: i64) -> i64
     requires n > 5
 { n }
-interface grade { fn mark(t: self) -> i64 needs {} }
+interface grade { fn mark(t: self) -> i64 }
 impl grade for i64 {
-    fn mark(t: i64) -> i64 needs {}
+    fn mark(t: i64) -> i64
         requires t > 5
     { t }
 }
 fn boxed(n: i64) -> i64 needs { alloc } { mark(dyn[grade](n)) }
-fn handed(n: i64) -> i64 needs {} { twice(n, fn(x: i64) { strict(x) }) }
+fn handed(n: i64) -> i64 { twice(n, fn(x: i64) { strict(x) }) }
 fn twice(n: i64, f: fn(i64) -> i64) -> i64 needs { f } { f(n) + f(n) }
 fn rests(n: i64) -> i64 needs { alloc }
     requires boxed(n) == n
@@ -131,9 +131,9 @@ test "contracts rest in all that a clause reaches, through a dyn and a closure t
     assert boxed(6) == 6 and handed(6) == 12
 }
 
-fn shifted_bit(at: i64) -> u64 needs {} { 1 << (at & 63) }
-fn shifted_top(at: u8) -> u64 needs {} { 0x8000_0000_0000_0000 >> at }
-fn holds_bit(set: u64, at: i64) -> bool needs {} { (1 << at) & set != 0 and set & (1 << at) == 1 << at }
+fn shifted_bit(at: i64) -> u64 { 1 << (at & 63) }
+fn shifted_top(at: u8) -> u64 { 0x8000_0000_0000_0000 >> at }
+fn holds_bit(set: u64, at: i64) -> bool { (1 << at) & set != 0 and set & (1 << at) == 1 << at }
 
 test "a shifted literal has the type of what it is used as" {
     let far: u8 = 9
@@ -151,7 +151,7 @@ test "a shifted literal has the type of what it is used as" {
     assert same == 512
 }
 
-fn either_of[t](a: move t, b: move t, first: bool) -> t needs {} { if first { a } else { b } }
+fn either_of[t](a: move t, b: move t, first: bool) -> t { if first { a } else { b } }
 
 test "a plain number waits for what the other arguments are" {
     let w: u64 = 9

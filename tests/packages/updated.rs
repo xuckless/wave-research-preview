@@ -103,7 +103,7 @@ fn updates_wait_for_their_owner() {
 
     // One that brings along what may do more, and later takes a version back.
     world.write("more/wave.toml", &world.settings("more", "1.0.0", "\"alloc\"", &[]));
-    world.write("more/more.wave", "pub fn nothing(n: i64) -> i64 needs {} {\n    return n\n}\n");
+    world.write("more/more.wave", "pub fn nothing(n: i64) -> i64 {\n    return n\n}\n");
     world.tag("more", "1.0.0");
     world.release("one", "2.1.0", &[]);
     let settings = world.settings("one", "2.2.0", "", &[("more 1.0", "\"alloc\"")]);
@@ -150,15 +150,15 @@ fn trust_is_asked_for() {
         world.write("deep/wave.toml", &(world.settings("deep", version, "\"ffi\"", &[]) + c));
         world.write("deep/deep.h", "int deep_one(void);\n");
         world.write("deep/deep.c", "#include \"deep.h\"\nint deep_one(void) { return 1; }\n");
-        world.write("deep/deep.wave", &format!("extern \"c\" fn deep_one() -> c_int needs {{ ffi }}\n\npub fn which() -> i64 needs {{}} {{ {} }}\n", if c.is_empty() { "1" } else { "i64(deep_one())" }));
-        if c.is_empty() { world.write("deep/deep.wave", "pub fn which() -> i64 needs {} { 1 }\n"); }
+        world.write("deep/deep.wave", &format!("extern \"c\" fn deep_one() -> c_int needs {{ ffi }}\n\npub fn which() -> i64 {{ {} }}\n", if c.is_empty() { "1" } else { "i64(deep_one())" }));
+        if c.is_empty() { world.write("deep/deep.wave", "pub fn which() -> i64 { 1 }\n"); }
         world.tag("deep", version);
     };
     const C: &str = "\n[c]\nlibrary = \"deep\"\nheaders = [\"deep.h\"]\nsources = [\"deep.c\"]\nvouches = true\n";
     vouch("1.0.0", "");
     vouch("1.1.0", C);
     world.program(&[]);
-    world.write("app/main.wave", "fn main() needs {} { }\n");
+    world.write("app/main.wave", "fn main() { }\n");
     let (address, before) = (world.address("deep"), world.read("app/wave.toml"));
     holds(&world.wave("app", &["add", &address, "1.1.0"]), true, &["its C      is what it answers for", "`trust` under `[package]` gets deep", "--accept --trust deep"]);
     holds(&world.wave("app", &["add", &address, "1.1.0", "--accept"]), false, &["Nobody has said to trust the C of deep. Nothing was changed"]);
@@ -178,12 +178,12 @@ fn trust_is_asked_for() {
 /// Changes of a package after 1.4.2 and after 0.4.2, and the lowest versions that may follow.
 #[test]
 fn publishing_says_the_lowest_version() {
-    const CODE: &str = "fn more(n: i64) -> bool needs {} {\n    return n > 0\n}\n\npub fn same(n: i64) -> i64 needs {}\n    requires more(n)\n{\n    return n\n}\n";
+    const CODE: &str = "fn more(n: i64) -> bool {\n    return n > 0\n}\n\npub fn same(n: i64) -> i64\n    requires more(n)\n{\n    return n\n}\n";
     let rows: &[(&str, &str, &str, &str, Option<&str>)] = &[
         ("return n\n", "return n + 0\n", "1.4.3", "0.4.3", None),
         ("fn more", "pub fn more", "1.5.0", "0.4.3", None),
         ("pub fn same", "fn same", "2.0.0", "0.5.0", None),
-        ("needs {}\n    requires", "needs { alloc }\n    requires", "2.0.0", "0.5.0", None),
+        ("i64\n    requires", "i64 needs { alloc }\n    requires", "2.0.0", "0.5.0", None),
         // Nobody but the author can tell, and may say that it breaks others.
         ("n > 0", "n >= 1", "1.5.0", "0.4.3", Some("0.5.0")),
     ];
@@ -220,7 +220,7 @@ fn publishing_says_the_lowest_version() {
 fn only_what_others_can_use_is_published() {
     let world = World::new("unpublished");
     world.release("low", "1.0.0", &[]);
-    world.write("kit/kit.wave", "pub fn same(n: i64) -> i64 needs {} {\n    return n\n}\n");
+    world.write("kit/kit.wave", "pub fn same(n: i64) -> i64 {\n    return n\n}\n");
     world.write("kit/wave.toml", &world.settings("kit", "1.0.0", "", &[]));
     let commit = || {
         world.git("kit", &["add", "-A"]);

@@ -2,6 +2,6 @@ pub type point = struct { pub x: i64 } derives eq, show
 
 pub const limit: i64 = 100
 
-pub fn malloc(n: i64) -> i64 needs {} { n + limit }
+pub fn malloc(n: i64) -> i64 { n + limit }
 
-pub fn tripled(p: point) -> i64 needs {} { p.x * 200 }
+pub fn tripled(p: point) -> i64 { p.x * 200 }

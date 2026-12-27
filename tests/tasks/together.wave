@@ -27,7 +27,7 @@ access fn names(g: mut gauge, log: mut i64) -> mut vec[string] from g needs { al
     log += 10
 }
 
-iter fn evens(n: i64) -> i64 needs {} { for i in 0..n { if i % 2 == 0 { yield i } } }
+iter fn evens(n: i64) -> i64 { for i in 0..n { if i % 2 == 0 { yield i } } }
 
 fn raised(x: mut i64, by: i64) needs { suspend, io.clock }
     requires by > 0

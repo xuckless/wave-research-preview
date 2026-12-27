@@ -1,10 +1,10 @@
 // E0110 whoever gets `mut g` may put a function there that prints
 import term
 fn loud(x: i64) needs { io.term, alloc } { term.print("loud {x}") }
-fn quiet(x: i64) needs {} { _ = x }
-fn set(g: mut fnptr(i64) needs { io.term, alloc }) needs {} { g = loud }
-fn go() needs {} {
-    var g: fnptr(i64) needs {} = quiet
+fn quiet(x: i64) { _ = x }
+fn set(g: mut fnptr(i64) needs { io.term, alloc }) { g = loud }
+fn go() {
+    var g: fnptr(i64) = quiet
     set(mut g)
     g(1)
 }

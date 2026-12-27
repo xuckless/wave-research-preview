@@ -1,0 +1,5 @@
+// E0503 a parameter that the clause does not name takes what needs nothing
+import term
+
+fn run(f: fn()) { f() }
+fn main() needs { io.term } { run(fn() { term.print("hi") }) }

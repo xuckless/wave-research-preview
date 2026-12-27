@@ -10,17 +10,17 @@ type shape = enum { circle(circle), nothing } derives eq
 
 type denied = struct { why: string }
 
-fn refused(name: str) -> bool needs {} { name == "nobody" }
+fn refused(name: str) -> bool { name == "nobody" }
 
-fn exhausted(e: move net_err) -> net_err needs {} { move e }
+fn exhausted(e: move net_err) -> net_err { move e }
 
-fn reach(name: str) fails net_err needs {} {
+fn reach(name: str) fails net_err {
     if refused(name) { fail net_err.refused }
     if name == "all" { fail exhausted(net_err.exhausted) }
 }
 
 // A pattern names only variants.
-fn told(name: str) -> str from name needs {} {
+fn told(name: str) -> str from name {
     reach(name) catch e {
         return match e {
             refused => "refused",

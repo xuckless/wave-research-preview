@@ -1,5 +1,5 @@
 // A text is found where a plain search finds it, whatever its length and place, and however often its first byte comes before.
-fn plain(s: str, what: str) -> option[i64] needs {} {
+fn plain(s: str, what: str) -> option[i64] {
     for i in 0..len(s) - len(what) + 1 {
         if s[i..i + len(what)] == what { return some(i) }
     }

@@ -41,7 +41,7 @@ fn read(path: str) -> vec[u8] fails fs_err needs { suspend, io.fs.read, alloc } 
     try await fs.read(mut f, 1 << 20)
 }
 
-fn number(text: str) -> i64 needs {} { unwrap_or(parse_i64(text), 0) }
+fn number(text: str) -> i64 { unwrap_or(parse_i64(text), 0) }
 
 fn is_server(args: slice[string]) fails fs_err | net_err | tls.setup_err needs { suspend, par, io.fs.read, io.net.listen, io.clock, io.proc, io.rand, io.term, alloc } {
     let chain = try await read(args[2])

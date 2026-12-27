@@ -17,7 +17,7 @@ fn parts(bad: i64) -> array[part, 4] fails unfit needs { alloc, io.term } {
     })
 }
 
-fn table[n: int](by: i64) -> array[i64, n] needs {} {
+fn table[n: int](by: i64) -> array[i64, n] {
     array.from_fn(fn(i: i64) { i * by })
 }
 

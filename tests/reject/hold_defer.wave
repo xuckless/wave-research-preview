@@ -1,5 +1,5 @@
 // E0312 the defer changes what is returned
-fn f(v: mut vec[string]) -> string from v needs {} {
+fn f(v: mut vec[string]) -> string from v {
     defer clear(mut v)
     v[0]
 }

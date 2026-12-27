@@ -1,2 +1,4 @@
-// E0002 a range without its end
-fn f(v: slice[i64]) -> slice[i64] from v needs {} { v[1..] }
+// E0002 a range without its end stands only between the brackets of a slice
+fn f(n: i64) {
+    let r = n..
+}

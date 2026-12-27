@@ -1,9 +1,9 @@
 // The bytes of a text are looked at where the text is, and must do all that another list of `u8` does.
 type held = struct { name: string, n: i64 }
 
-fn same(a: slice[u8], b: slice[u8]) -> bool needs {} { a == b and not (a < b) and a <= b }
+fn same(a: slice[u8], b: slice[u8]) -> bool { a == b and not (a < b) and a <= b }
 
-fn middle(s: str) -> slice[u8] from s needs {} { bytes(s)[1..len(s) - 1] }
+fn middle(s: str) -> slice[u8] from s { bytes(s)[1..len(s) - 1] }
 
 fn any_of(v: slice[i64], f: fn(i64) -> bool) -> bool needs { f } {
     for n in v { if f(n) { return true } }
@@ -16,7 +16,7 @@ fn listed(v: slice[u8]) -> vec[u8] needs { alloc } {
     move out
 }
 
-fn first_word(v: slice[u8]) -> i64 needs {} {
+fn first_word(v: slice[u8]) -> i64 {
     for i in 0..len(v) {
         match v[i] {
             ' ' => { return i },

@@ -5,17 +5,17 @@ import term
 // It may be private, since the header shows C all of it.
 type point = extern struct { x: f64, y: f64 }
 
-pub extern fn far(p: point) -> f64 needs {} { p.x * p.x + p.y * p.y }
+pub extern fn far(p: point) -> f64 { p.x * p.x + p.y * p.y }
 
 pub extern fn unit() -> box[shapes.square] needs { alloc } { shapes.unit() }
 
-pub extern fn widen(s: mut shapes.square, by: f64) fails shapes.wrong needs {}
+pub extern fn widen(s: mut shapes.square, by: f64) fails shapes.wrong
     changes s
 { try grow(mut s, by) }
 
-pub extern fn area(s: shapes.square) -> f64 needs {} { size(s) }
+pub extern fn area(s: shapes.square) -> f64 { size(s) }
 
-pub extern fn moved(p: mut shapes.place, by: shapes.place) needs {}
+pub extern fn moved(p: mut shapes.place, by: shapes.place)
     changes p
 { p.x += by.x }
 

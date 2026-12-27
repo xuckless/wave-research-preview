@@ -6,7 +6,7 @@ import term
 
 type sized = struct { path: string, size: i64 }
 
-fn is_before(a: sized, b: sized) -> bool needs {}
+fn is_before(a: sized, b: sized) -> bool
     example is_before(sized(path: "b", size: 2), sized(path: "a", size: 1))
     example is_before(sized(path: "a", size: 1), sized(path: "b", size: 1))
 {

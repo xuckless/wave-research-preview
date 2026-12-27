@@ -1,4 +1,4 @@
 // E0110 only a range is walked
-fn f(v: slice[i64]) needs {}
+fn f(v: slice[i64])
     audit requires all i in v: i > 0
 { }

@@ -1,2 +1,2 @@
 // E0101 no such type
-fn f(a: int) needs {} { }
+fn f(a: int) { }

@@ -1,2 +1,2 @@
 // E0205 nobody changes a blob
-fn f(b: mut blob) needs {} { for mut x in bytes(b) { x = 0 } }
+fn f(b: mut blob) { for mut x in bytes(b) { x = 0 } }

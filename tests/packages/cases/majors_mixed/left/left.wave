@@ -1,5 +1,5 @@
 import codec
 import table
 
-pub fn make() -> codec needs {} { codec.made() }
-pub fn tell(c: codec) -> i64 needs {} { codec.told(c) + table.size() }
+pub fn make() -> codec { codec.made() }
+pub fn tell(c: codec) -> i64 { codec.told(c) + table.size() }

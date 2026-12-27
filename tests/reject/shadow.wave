@@ -1,2 +1,2 @@
 // E0118 one name, one meaning
-fn f(a: i64) needs {} { let a = 2 }
+fn f(a: i64) { let a = 2 }

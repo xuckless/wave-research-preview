@@ -66,7 +66,7 @@ pub type http_err = copy enum {
 } derives eq, show
 
 // What a server answers to a request that was refused.
-pub fn status_of(e: http_err) -> i64 needs {} {
+pub fn status_of(e: http_err) -> i64 {
     match e {
         bad_version => 505,
         not_built => 501,
@@ -82,7 +82,7 @@ pub fn status_of(e: http_err) -> i64 needs {} {
 // field, and the part that it was given last. A body is handed on as it comes, and `body` is what it may have in all.
 pub type limits = copy struct { pub line: i64, pub head: i64, pub fields: i64, pub body: i64 }
 
-pub fn defaults() -> limits needs {} { limits(line: 8000, head: 32_000, fields: 100, body: 1 << 20) }
+pub fn defaults() -> limits { limits(line: 8000, head: 32_000, fields: 100, body: 1 << 20) }
 
 // How many replies such as `100 Continue` may come before the one that counts.
 const most_interim: i64 = 5
@@ -106,12 +106,12 @@ pub type head = struct {
 fn no_head() -> head needs { alloc } { head(status: 0, minor: 1, text: "", method: 0, target: 0, spots: []) }
 
 // Of a request, as it was sent: `GET` is not `get`. A reply has none, and no target.
-pub fn method(h: head) -> str from h needs {} { h.text[0..h.method] }
+pub fn method(h: head) -> str from h { h.text[0..h.method] }
 
-pub fn target(h: head) -> str from h needs {} { h.text[h.method..h.target] }
+pub fn target(h: head) -> str from h { h.text[h.method..h.target] }
 
 // The target without the query, and without the host that a proxy may have put in front. Nothing in it is decoded.
-pub fn path(h: head) -> str from h needs {} {
+pub fn path(h: head) -> str from h {
     let all_of = target(h)
     let from = authority_end(all_of)
     let path = all_of[from..unwrap_or(find(all_of, "?"), len(all_of))]
@@ -119,13 +119,13 @@ pub fn path(h: head) -> str from h needs {} {
 }
 
 // What is behind the first `?` of the target.
-pub fn query(h: head) -> str from h needs {} {
+pub fn query(h: head) -> str from h {
     let all_of = target(h)
     all_of[min(unwrap_or(find(all_of, "?"), len(all_of)) + 1, len(all_of))..len(all_of)]
 }
 
 // The host that is asked, with its port if it has one. Empty where a client of version 1.0 did not say.
-pub fn host(h: head) -> str from h needs {} {
+pub fn host(h: head) -> str from h {
     let all_of = target(h)
     let end = authority_end(all_of)
     if end > 0 { return all_of[scheme_end(all_of)..end] }
@@ -133,12 +133,12 @@ pub fn host(h: head) -> str from h needs {} {
 }
 
 // Behind `http://` or `https://`, and zero where there is none.
-fn scheme_end(target: str) -> i64 needs {} {
+fn scheme_end(target: str) -> i64 {
     for scheme in ["http://", "https://"] { if len(target) >= len(scheme) and same(target[0..len(scheme)], scheme) { return len(scheme) } }
     0
 }
 
-fn authority_end(target: str) -> i64 needs {} {
+fn authority_end(target: str) -> i64 {
     let from = scheme_end(target)
     if from == 0 { return 0 }
     for i in from..len(target) { if bytes(target)[i] == '/' or bytes(target)[i] == '?' { return i } }
@@ -146,22 +146,22 @@ fn authority_end(target: str) -> i64 needs {} {
 }
 
 // Of the first field with that name, in letters of any size.
-pub fn value_of(h: head, name: str) -> str? from h needs {} {
+pub fn value_of(h: head, name: str) -> str? from h {
     for s in h.spots { if same(h.text[s.from..s.colon], name) { return some(h.text[s.value..s.to]) } }
     none
 }
 
 // How many fields there are, for those whose name comes more than once.
-pub fn count(h: head) -> i64 needs {} { len(h.spots) }
+pub fn count(h: head) -> i64 { len(h.spots) }
 
 // The name of field `i`, in small letters, and its value.
-pub fn name_at(h: head, i: i64) -> str from h needs {} { h.text[h.spots[i].from..h.spots[i].colon] }
+pub fn name_at(h: head, i: i64) -> str from h { h.text[h.spots[i].from..h.spots[i].colon] }
 
-pub fn value_at(h: head, i: i64) -> str from h needs {} { h.text[h.spots[i].value..h.spots[i].to] }
+pub fn value_at(h: head, i: i64) -> str from h { h.text[h.spots[i].value..h.spots[i].to] }
 
-fn small(c: u8) -> u8 needs {} { if c >= 'A' and c <= 'Z' { c + 32 } else { c } }
+fn small(c: u8) -> u8 { if c >= 'A' and c <= 'Z' { c + 32 } else { c } }
 
-fn same(a: str, b: str) -> bool needs {} {
+fn same(a: str, b: str) -> bool {
     if len(a) != len(b) { return false }
     let y = bytes(b)
     for i, c in bytes(a) { if small(c) != small(y[i]) { return false } }
@@ -232,7 +232,7 @@ pub fn give(r: mut reader, part: slice[u8]) needs { alloc }
 
 // For a client: which method it asks with, before the request is sent. One question at a time. What is there already is no
 // answer to it, and `next` then fails with `unasked`.
-pub fn asks(r: mut reader, method: str) needs {}
+pub fn asks(r: mut reader, method: str)
     changes r
 {
     assert r.side == replies and r.asked == nothing
@@ -245,7 +245,7 @@ pub fn asks(r: mut reader, method: str) needs {}
 
 // In the place of `asks`, for a request to speak another protocol: `101` is then a reply like any other, and what comes
 // behind its head is in `rest`.
-pub fn asks_upgrade(r: mut reader) needs {}
+pub fn asks_upgrade(r: mut reader)
     changes r
 {
     asks(mut r, "GET")
@@ -253,22 +253,22 @@ pub fn asks_upgrade(r: mut reader) needs {}
 }
 
 // What was given and belongs to no message that `next` has read so far.
-pub fn rest(r: reader) -> slice[u8] from r needs {} { lines.rest(r.lines)[r.lent..len(lines.rest(r.lines))] }
+pub fn rest(r: reader) -> slice[u8] from r { lines.rest(r.lines)[r.lent..len(lines.rest(r.lines))] }
 
 // The part of the body that `next` found. Only until the reader is asked for more or given more.
-pub fn part(r: reader) -> slice[u8] from r needs {} { lines.rest(r.lines)[0..r.lent] }
+pub fn part(r: reader) -> slice[u8] from r { lines.rest(r.lines)[0..r.lent] }
 
 // Whether another message may come behind this one. If not, the connection is to be closed after it.
-pub fn stays(r: reader) -> bool needs {} { r.stays }
+pub fn stays(r: reader) -> bool { r.stays }
 
 // Whether the client waits for `go_on` before it sends the body, and nothing of that is there yet.
-pub fn waits(r: reader) -> bool needs {} {
+pub fn waits(r: reader) -> bool {
     if r.state == ended or r.head.minor == 0 or len(lines.rest(r.lines)) > 0 { return false }
     with value = value_of(r.head, "expect") { same(value, "100-continue") } else { false }
 }
 
 // Whether nothing of another message has come yet. Whoever is silent then owes nothing.
-pub fn is_idle(r: reader) -> bool needs {} { (r.state == between or r.state == finished) and len(lines.rest(r.lines)) == 0 }
+pub fn is_idle(r: reader) -> bool { (r.state == between or r.state == finished) and len(lines.rest(r.lines)) == 0 }
 
 // Takes the head out, for who keeps it longer than the reader does. The one in the reader is empty after that.
 pub fn take_head(r: mut reader) -> head needs { alloc }
@@ -277,7 +277,7 @@ pub fn take_head(r: mut reader) -> head needs { alloc }
     replace(mut r.head, no_head())
 }
 
-fn pass(r: mut reader) needs {} {
+fn pass(r: mut reader) {
     lines.skip(mut r.lines, r.lent)
     r.lent = 0
 }
@@ -384,14 +384,14 @@ fn advance(r: mut reader) -> step fails http_err needs { alloc } {
 }
 
 // Whether there is some of the `left` bytes of a body.
-fn lend(r: mut reader, left: i64) -> bool fails http_err needs {} {
+fn lend(r: mut reader, left: i64) -> bool fails http_err {
     r.lent = min(left, len(lines.rest(r.lines)))
     if r.lent == 0 and r.ended { fail cut_short }
     r.lent > 0
 }
 
 // Goes on to the next line, if it is there as a whole. `long` is what is wrong with one that is too long.
-fn take_line(r: mut reader, long: http_err) -> bool fails http_err needs {} {
+fn take_line(r: mut reader, long: http_err) -> bool fails http_err {
     match lines.next(mut r.lines) catch _ { fail long } {
         more => false,
         over => { fail cut_short },
@@ -404,7 +404,7 @@ fn take_line(r: mut reader, long: http_err) -> bool fails http_err needs {} {
     }
 }
 
-fn begin(r: mut reader) needs {} {
+fn begin(r: mut reader) {
     clear(mut r.raw)
     clear(mut r.spots)
     r.size = 0
@@ -433,7 +433,7 @@ fn start_request(r: mut reader) fails http_err needs { alloc } {
 
 // Browsers send `|`, `[`, `{` and more as they are in a query, though no address may have them, so these pass. A `#` never
 // belongs to a request, and some programs take a `\` in a path for a `/`.
-fn check_letters(target: slice[u8]) fails http_err needs {} {
+fn check_letters(target: slice[u8]) fails http_err {
     var in_query = false
     for c in target {
         if c <= ' ' or c >= 0x7f or c == '#' or c == '\\' and not in_query { fail bad_target }
@@ -454,7 +454,7 @@ fn start_reply(r: mut reader) fails http_err needs { alloc } {
     for c in line[12..len(line)] { if is_control(c) { fail bad_start } }
 }
 
-fn version(v: slice[u8]) -> i64 fails http_err needs {} {
+fn version(v: slice[u8]) -> i64 fails http_err {
     if len(v) != 8 or v[0..5] != bytes("HTTP/") or not is_digit(v[5]) or v[6] != '.' or not is_digit(v[7]) { fail bad_start }
     if v[5] != '1' { fail bad_version }
     i64(v[7] - '0')
@@ -476,7 +476,7 @@ fn take_field(r: mut reader) fails http_err needs { alloc } {
 }
 
 // Where the colon of a field is, if the line is one.
-fn colon_in(line: slice[u8]) -> i64 fails http_err needs {} {
+fn colon_in(line: slice[u8]) -> i64 fails http_err {
     var colon = 0
     while colon < len(line) and kind_of[i64(line[colon])] != 0 { colon += 1 }
     if colon == 0 or colon == len(line) or line[colon] != ':' { fail bad_field }
@@ -484,14 +484,14 @@ fn colon_in(line: slice[u8]) -> i64 fails http_err needs {} {
     colon
 }
 
-fn is_digit(c: u8) -> bool needs {} { c >= '0' and c <= '9' }
-fn is_blank(c: u8) -> bool needs {} { c == ' ' or c == '\t' }
-fn is_control(c: u8) -> bool needs {} { c < ' ' and c != '\t' or c == 0x7f }
+fn is_digit(c: u8) -> bool { c >= '0' and c <= '9' }
+fn is_blank(c: u8) -> bool { c == ' ' or c == '\t' }
+fn is_control(c: u8) -> bool { c < ' ' and c != '\t' or c == 0x7f }
 
 // What a method and the name of a field are made of, in small letters, and zero for the rest.
 const kind_of: array[u8, 256] = kinds()
 
-fn kinds() -> array[u8, 256] needs {} {
+fn kinds() -> array[u8, 256] {
     var t = array.filled[u8, 256](0)
     for c in bytes("!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyz") { t[i64(c)] = c }
     for i in 65..91 { t[i] = trunc[u8](i + 32) }
@@ -553,7 +553,7 @@ fn end_head(r: mut reader) -> bool fails http_err needs { alloc } {
     true
 }
 
-fn check_target(h: head, hosts: i64) fails http_err needs {} {
+fn check_target(h: head, hosts: i64) fails http_err {
     let target = target(h)
     if method(h) == "CONNECT" { fail not_built }
     let from = scheme_end(target)
@@ -569,17 +569,17 @@ fn check_target(h: head, hosts: i64) fails http_err needs {} {
 }
 
 // A name or an address and perhaps a port: nothing that a program further on could take for the end of it.
-fn is_host(s: str) -> bool needs {} {
+fn is_host(s: str) -> bool {
     for c in bytes(s) { if c <= ' ' or c >= 0x7f or is_mark(c) { return false } }
     true
 }
 
-fn is_mark(c: u8) -> bool needs {} {
+fn is_mark(c: u8) -> bool {
     match c { '"' | '#' | '/' | '<' | '>' | '?' | '@' | '\\' | '^' | '`' | '{' | '|' | '}' | ',' => true, _ => false }
 }
 
 // Only digits will do, though many programs take more.
-fn length_in(value: str) -> i64 fails http_err needs {}
+fn length_in(value: str) -> i64 fails http_err
     example (catch length_in("0012")) == ok(12)
     example (catch length_in("+5")) == err(bad_length)
     example (catch length_in("5, 5")) == err(bad_length)
@@ -592,7 +592,7 @@ fn length_in(value: str) -> i64 fails http_err needs {}
 }
 
 // How long a chunk is, at most `most`. What stands behind a `;` means nothing to anybody and is passed over.
-fn chunk_length(line: slice[u8], most: i64) -> i64 fails http_err needs {}
+fn chunk_length(line: slice[u8], most: i64) -> i64 fails http_err
     example (catch chunk_length(bytes("1f;a=b"), 99)) == ok(31)
     example (catch chunk_length(bytes("0x1"), 99)) == err(bad_chunk)
     example (catch chunk_length(bytes(" 1"), 99)) == err(bad_chunk)
@@ -631,10 +631,10 @@ pub type writer = struct { out: vec[u8], left: left }
 pub fn new_writer() -> writer needs { alloc } { writer(out: [], left: idle) }
 
 // What was put together and not taken yet.
-pub fn written(w: writer) -> slice[u8] from w needs {} { w.out }
+pub fn written(w: writer) -> slice[u8] from w { w.out }
 
 // After `written` was sent. The room stays for what comes next.
-pub fn sent(w: mut writer) needs {}
+pub fn sent(w: mut writer)
     changes w.out
 {
     clear(mut w.out)
@@ -642,16 +642,16 @@ pub fn sent(w: mut writer) needs {}
 
 // Of the request whose head was found last, before `take_head`. The connection goes on after the reply if the client and the reader agree to that
 // and `stays` does too.
-pub fn asked_in(r: reader, stays: bool) -> asked needs {} { asked_in_head(r.head, stays and r.stays) }
+pub fn asked_in(r: reader, stays: bool) -> asked { asked_in_head(r.head, stays and r.stays) }
 
-fn asked_in_head(h: head, stays: bool) -> asked needs {} {
+fn asked_in_head(h: head, stays: bool) -> asked {
     var upgrades = false
     with _ = value_of(h, "upgrade") { upgrades = true } else { }
     asked(shows_body: method(h) != "HEAD", minor: h.minor, stays: stays, upgrades: upgrades)
 }
 
 // In the place of `asked_in`, for the answer to a request that was refused.
-pub fn for_refused() -> asked needs {} { asked(shows_body: true, minor: 1, stays: false, upgrades: false) }
+pub fn for_refused() -> asked { asked(shows_body: true, minor: 1, stays: false, upgrades: false) }
 
 // Begins a reply. To a client of version 1.0, which knows no chunks, a body of unknown length goes on until the connection
 // ends.
@@ -728,7 +728,7 @@ pub fn put_request(w: mut writer, method: str, target: str, host: str, fields: s
     w.left = left_of(size)
 }
 
-fn left_of(s: size) -> left needs {} { match s { nothing => counted(0), exactly(n) => counted(n), chunks => chunked } }
+fn left_of(s: size) -> left { match s { nothing => counted(0), exactly(n) => counted(n), chunks => chunked } }
 
 fn put_size(out: mut vec[u8], s: size, tells: bool) needs { alloc } {
     match s {
@@ -790,7 +790,7 @@ pub fn put_end(w: mut writer) fails http_err needs { alloc }
 }
 
 // What is said beside a status. It means nothing to a program.
-pub fn words_of(status: i64) -> string needs {} {
+pub fn words_of(status: i64) -> string {
     match status {
         200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 206 => "Partial Content",
         301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified", 307 => "Temporary Redirect", 308 => "Permanent Redirect",
@@ -853,7 +853,7 @@ const part_size: i64 = 16_384
 // A connection with a wire between it and whoever speaks on it.
 pub type link = linear struct { sock: net.conn, state: wire_state }
 
-pub fn linked(c: move net.conn) -> link needs {} { link(sock: move c, state: opening) }
+pub fn linked(c: move net.conn) -> link { link(sock: move c, state: opening) }
 
 pub fn unlink(l: move link) needs { suspend } {
     let link(sock, _) = move l
@@ -868,7 +868,7 @@ fn through(l: mut link, wire: mut fn(move wire_op) -> passed, op: move wire_op) 
     move got
 }
 
-fn check_up(l: link) fails net_err needs {} {
+fn check_up(l: link) fails net_err {
     match l.state { failed(_) => { fail disconnected }, opening | up | over | done => { } }
 }
 
@@ -976,7 +976,7 @@ pub type server_limits = copy struct {
     pub work: clock.duration,
 }
 
-pub fn server_defaults() -> server_limits needs {} {
+pub fn server_defaults() -> server_limits {
     server_limits(
         message: defaults(), sessions: 1000, cores: 1, head: sec(10), body: sec(60), reply: sec(60), idle: sec(60), goodbye: sec(1), grace: sec(5),
         memory: mb(32), work: sec(1),
@@ -1344,7 +1344,7 @@ pub type client_limits = copy struct {
     pub time: clock.duration,
 }
 
-pub fn client_defaults() -> client_limits needs {} { client_limits(message: defaults(), time: sec(30)) }
+pub fn client_defaults() -> client_limits { client_limits(message: defaults(), time: sec(30)) }
 
 // What a server has at that address, on a connection of its own. Any status is an answer. Where it is `301` or the like, the
 // field `location` says where to ask instead, and nobody goes there by himself.

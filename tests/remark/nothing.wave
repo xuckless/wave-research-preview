@@ -1,15 +1,15 @@
 // nothing every clause is tried, can be false, and covers what changes
 type account = struct { cents: i64, version: i64 }
-pub fn pay(a: mut account, n: i64) needs {}
+pub fn pay(a: mut account, n: i64)
     requires n > 0 and n < 1000 and a.cents < 1000000 and a.cents > -1000000
     ensures a.cents == old(a.cents) + n
     ensures a.version == old(a.version)
 {
     a.cents += n
 }
-pub fn set(a: mut account, n: i64) needs {}
+pub fn set(a: mut account, n: i64)
     changes a
 { a.version = n }
 pub fn told(n: i64, f: mut fn(i64)) needs { f } { again(n, mut f) }
 fn again(n: i64, f: mut fn(i64)) needs { f } { for i in 0..n { f(i) } }
-fn private(a: mut account) needs {} { a.version = 0 }
+fn private(a: mut account) { a.version = 0 }

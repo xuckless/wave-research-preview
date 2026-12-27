@@ -10,7 +10,7 @@ fn capitals(p: slice[string]) -> vec[string] needs { alloc } {
     out
 }
 
-fn none_of(p: slice[i64], n: i64) -> i64 fails bad needs {} {
+fn none_of(p: slice[i64], n: i64) -> i64 fails bad {
     for x in p { if x % n == n - 1 { fail bad(x) } }
     len(p)
 }

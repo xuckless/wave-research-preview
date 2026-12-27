@@ -4,10 +4,10 @@ import fs
 type short = copy struct { at: i64 } derives show, eq
 type mute = enum { nothing, much(string) }
 
-fn half(n: i64) -> i64 fails short needs {} { if n < 2 { fail short(at: n) } else { n / 2 } }
-fn quiet(n: i64) fails mute needs {} { if n > 9 { fail nothing } }
+fn half(n: i64) -> i64 fails short { if n < 2 { fail short(at: n) } else { n / 2 } }
+fn quiet(n: i64) fails mute { if n > 9 { fail nothing } }
 
-access fn first(v: mut vec[i64]) -> mut i64 from v fails short needs {} {
+access fn first(v: mut vec[i64]) -> mut i64 from v fails short {
     if len(v) == 0 { fail short(at: 0) }
     yield mut v[0]
 }

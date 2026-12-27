@@ -1,7 +1,7 @@
 // E0714 work that never waits may be on another thread, or begin twice
 import isolate
 
-fn asks(ask: fn(i64) -> i64 needs { suspend }) -> i64 needs {} { 1 }
+fn asks(ask: fn(i64) -> i64 needs { suspend }) -> i64 { 1 }
 
 fn f() -> i64 needs { io.clock, alloc } {
     isolate.run(mb(1), ms(100), asks, isolate.outside(fn(n: i64) { n })) catch _ { 0 }

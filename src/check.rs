@@ -738,7 +738,11 @@ impl Cx<'_> {
                 Some((_, h)) => d.fix(Fixer::Semantic, note, vec![match h.needs.last() {
                     _ if let Some(have) = h.needs.iter().find(|e| !e.wait && e.path.text() == passed(effect)) => Edit::before(have.path.at, WAITS),
                     Some(last) => Edit::after(last.path.at, &format!(", {effect}")),
-                    None => Edit::Replace(h.needs_at, format!("needs {{ {effect} }}")),
+                    None => {
+                        // Where no clause is written, one goes behind the signature.
+                        let gap = if h.needs_at.start == h.needs_at.end { " " } else { "" };
+                        Edit::Replace(h.needs_at, format!("{gap}needs {{ {effect} }}"))
+                    }
                 }]),
             };
         }
@@ -841,6 +845,7 @@ impl Cx<'_> {
         }
         let edit = head.map(|(_, h)| match h.fails.last() {
             Some(last) => Edit::after(last.at, &format!(" | {near}")),
+            None if h.needs_at.start == h.needs_at.end => Edit::before(h.needs_at, &format!(" fails {near}")),
             None => Edit::before(h.needs_at, &format!("fails {near} ")),
         });
         d.fix(Fixer::Semantic, format!("add `{ty}` to its `fails`, or handle it with `catch e {{ … }}`"), edit.into_iter().collect());
@@ -1343,7 +1348,7 @@ impl Cx<'_> {
     /// The value that a `with` or a `for` opens. Only there may a call to an `access fn` or an `iter fn` stand.
     fn opening(&mut self, e: &Expr, kind: FnKind) -> Ex {
         let call = match &e.kind {
-            ExprKind::Unary(UnOp::Try, call) | ExprKind::Catch(call, ..) => call,
+            ExprKind::Unary(UnOp::Try, call) | ExprKind::Catch(call, ..) | ExprKind::Else(call, _) => call,
             _ => e,
         };
         let (_, call) = awaited(call);
@@ -1352,7 +1357,7 @@ impl Cx<'_> {
         self.opened = outer;
         if let (Some(_), ExKind::CatchBlock(_, _, b)) = (value.opens(), &value.kind) {
             if b.ty != Ty::Never {
-                self.say("E0308", b.at, "nothing was opened, so this `catch` must leave".into());
+                self.say("E0308", b.at, "nothing was opened, so this block must leave".into());
             }
         }
         value
@@ -1765,6 +1770,7 @@ impl Cx<'_> {
             ExprKind::Call(callee, args) => self.call(callee, args, want, at, Marks { handled: false, wait: Wait::No, front: at }),
             ExprKind::Unary(op, inner) => self.unary(*op, e, inner, want, at),
             ExprKind::Binary(op, a, b) => self.binary(*op, a, b, want, at),
+            ExprKind::Between(a, first, x, second, b) => self.between((a, *first), x, (*second, b), at),
             ExprKind::Catch(inner, name, body) => {
                 let (mut wait, mut call) = awaited(inner);
                 if let ExprKind::Unary(UnOp::Try, rest) = &call.kind {
@@ -1792,6 +1798,7 @@ impl Cx<'_> {
                 let ty = if value.ty == Ty::Never { body.ty.clone() } else { ty };
                 self.chosen(ex(ty, ExKind::CatchBlock(Box::new(value), local, body)))
             }
+            ExprKind::Else(inner, body) => self.otherwise(inner, body, want, at),
             ExprKind::Block(b) => {
                 let b = self.block(b, want);
                 ex(b.ty.clone(), ExKind::Block(b))
@@ -2196,7 +2203,7 @@ impl Cx<'_> {
 
     fn index(&mut self, base: &Expr, items: &[Bracket], at: Span) -> Ex {
         let base = self.expr(base, None);
-        let ([Bracket::Expr(key)], Ty::Named(n, args)) = (items, peel(&base.ty)) else {
+        let ([item @ (Bracket::Expr(key) | Bracket::From(key))], Ty::Named(n, args)) = (items, peel(&base.ty)) else {
             if base.ty == Ty::Never {
                 return Ex { at, ty: Ty::Never, kind: ExKind::Bad };
             }
@@ -2219,8 +2226,20 @@ impl Cx<'_> {
                 return bad;
             }
         };
-        if let (ExprKind::Binary(BinOp::Range, a, b), Some(slice)) = (&key.kind, slice) {
-            let (a, b) = (self.expr_as(a, &key_ty), self.expr_as(b, &key_ty));
+        let ends = match (item, &key.kind) {
+            (Bracket::From(_), _) => Some((key, None)),
+            (_, ExprKind::Binary(BinOp::Range, a, b)) => Some((&**a, Some(b))),
+            _ => None,
+        };
+        if matches!(item, Bracket::From(_)) && slice.is_none() {
+            return self.bad("E0114", at, format!("a `{}` cannot be sliced", base.ty));
+        }
+        if let (Some((a, b)), Some(slice)) = (ends, slice) {
+            let a = self.expr_as(a, &key_ty);
+            let b = match b {
+                Some(b) => self.expr_as(b, &key_ty),
+                None => Ex { at: key.at, ty: key_ty.clone(), kind: ExKind::End },
+            };
             let range = Ex { at: key.at, ty: Ty::of("range", key_ty), kind: ExKind::Range(Box::new(a), Box::new(b)) };
             return Ex { at, ty: slice, kind: ExKind::Index(Box::new(base), Box::new(range)) };
         }
@@ -2395,6 +2414,45 @@ impl Cx<'_> {
             let d = self.say("E0113", at, format!("a `{ty}` does not work with this operator"));
             derive.map(|note| d.hint(note));
         }
+    }
+
+    /// `a <= x < b` is `a <= x and x < b`. A variable, a constant, a number or a field of one is read again, which nothing
+    /// can tell from reading it once. What else stands in the middle is held, as an arm of a `match` holds it, and `a` before it.
+    fn between(&mut self, (a, first): (&Expr, BinOp), x: &Expr, (second, b): (BinOp, &Expr), at: Span) -> Ex {
+        let bool = Ty::named("bool");
+        let left = self.binary(first, a, x, None, at);
+        let ExKind::Binary(_, a, middle) = left.kind else { return left };
+        let both = |l: Ex, r: Ex| Ex { at, ty: Ty::named("bool"), kind: ExKind::Binary(BinOp::And, Box::new(l), Box::new(r)) };
+        let compared = |l: Ex, r: Ex| Ex { at, ty: Ty::named("bool"), kind: ExKind::Binary(first, Box::new(l), Box::new(r)) };
+        if read_again(x) {
+            let right = self.binary(second, x, b, Some(&bool), at);
+            return both(compared(*a, *middle), right);
+        }
+        self.once(*a, |cx, l| {
+            cx.once(*middle, |cx, m| {
+                // A word of the language, so no program has this name.
+                cx.scopes.push(vec![("in".into(), m)]);
+                let held = Expr { at: x.at, kind: ExprKind::Name("in".into()) };
+                let right = cx.binary(second, &held, b, Some(&bool), at);
+                cx.scopes.pop();
+                let read = |cx: &Self, i: usize| Ex { at, ty: cx.locals[i].ty.clone(), kind: ExKind::Local(i) };
+                both(compared(read(cx, l), read(cx, m)), right)
+            })
+        })
+    }
+
+    /// `match value { held => body }`, with a local that no program names.
+    fn once(&mut self, mut value: Ex, body: impl FnOnce(&mut Self, usize) -> Ex) -> Ex {
+        let (mode, origin) = if value.fresh(self.w) && self.w.class(&value.ty) != Class::Copy {
+            self.own(&mut value, false);
+            (Mode::Move, Origin::Owned { mutable: false })
+        } else {
+            (Mode::Read, Origin::Ref { mutable: false })
+        };
+        let local = self.hidden(peel(&value.ty).clone(), origin, value.at);
+        let body = body(self, local);
+        let arms = vec![hir::Arm { patterns: vec![Pat::Bind(local)], body }];
+        Ex { at: value.at, ty: Ty::named("bool"), kind: ExKind::Match { mode, value: Box::new(value), arms } }
     }
 
     fn binary(&mut self, op: BinOp, a: &Expr, b: &Expr, want: Option<&Ty>, at: Span) -> Ex {
@@ -2673,6 +2731,7 @@ impl Cx<'_> {
                 let as_type = |b: &Bracket| match b {
                     Bracket::Type(t) => Some(t.clone()),
                     Bracket::Expr(e) => expr_type(e),
+                    Bracket::From(_) => None,
                 };
                 let types: Option<Vec<Type>> = items.iter().map(as_type).collect();
                 let types = types.map(|ts| ts.iter().map(|t| self.w.argument(t, &self.generics, &mut self.diags)).collect::<Vec<Ty>>());
@@ -3642,6 +3701,41 @@ impl Cx<'_> {
         }
     }
 
+    /// `f() else { … }`. A call that can fail is a `catch` whose error has no name. An `option` is a `match` of two arms.
+    fn otherwise(&mut self, inner: &Expr, body: &ast::Block, want: Option<&Ty>, at: Span) -> Ex {
+        let (wait, call) = awaited(inner);
+        let value = match self.marked(call, want, Marks { handled: true, wait, front: at }) {
+            Some(mut value) if matches!(&value.kind, ExKind::Call { fails, .. } | ExKind::Nursery { fails, .. } if !fails.is_empty()) => {
+                if !matches!(self.w.class(&value.ty), Class::View) && value.lends(self.w).is_none() {
+                    self.own(&mut value, false);
+                }
+                let error = self.error_of(&value, None);
+                let error = self.hidden(error, Origin::Owned { mutable: false }, at);
+                let ty = if value.ty == Ty::Never { want.cloned().unwrap_or_else(unit) } else { value.ty.clone() };
+                let body = self.block(body, Some(&beside(&ty)));
+                let ty = if value.ty == Ty::Never { body.ty.clone() } else { ty };
+                return self.chosen(Ex { at, ty, kind: ExKind::CatchBlock(Box::new(value), error, body) });
+            }
+            Some(value) => value,
+            None if matches!(call.kind, ExprKind::Unary(UnOp::Try, _)) => self.expr(inner, None),
+            None => return self.bad("E0120", inner.at, "`else` stands behind one call, which can fail or gives an `option`".into()),
+        };
+        if value.ty != Ty::Never && !value.ty.is("option") {
+            return self.bad("E0120", inner.at, format!("`else` stands behind a call that can fail or gives an `option`, and this gives a `{}`", value.ty));
+        }
+        // A word of the language, so no program has this name. It stands in the C, so it is one word.
+        let held = Name { at: inner.at, text: "else".into() };
+        let arm = |name: &str, parts, body| {
+            let path = ast::Path { at: inner.at, parts: vec![name.into()] };
+            ast::Arm { patterns: vec![ast::Pattern { at: inner.at, kind: PatternKind::Variant(path, parts) }], body: Stmt { at: inner.at, kind: StmtKind::Expr(body) } }
+        };
+        let arms = [
+            arm("some", vec![ast::Pattern { at: inner.at, kind: PatternKind::Name(held.text.clone()) }], Expr { at: inner.at, kind: ExprKind::Name(held.text) }),
+            arm("none", vec![], Expr { at: body.at, kind: ExprKind::Block(body.clone()) }),
+        ];
+        self.matched(Mode::Read, value, &arms, want, at)
+    }
+
     fn matching(&mut self, mode: Mode, written: &Expr, arms: &[ast::Arm], want: Option<&Ty>, at: Span) -> Ex {
         let before = self.diags.len();
         let mut value = self.expr(written, None);
@@ -3656,6 +3750,11 @@ impl Cx<'_> {
             self.say("E0120", value.at, "`try` hands the failure on, so no `err(e)` is left to match on".into()).fix(Fixer::Mechanical, "write `catch` instead of `try`, which gives `ok(x)` or `err(e)`", vec![Edit::up_to(written.at, call.at, "catch ")]);
             value.ty = Ty::Never;
         }
+        self.matched(mode, value, arms, want, at)
+    }
+
+    /// The arms of a `match`, for a value that is checked already.
+    fn matched(&mut self, mode: Mode, mut value: Ex, arms: &[ast::Arm], want: Option<&Ty>, at: Span) -> Ex {
         self.present(&value);
         let fresh = value.fresh(self.w);
         if fresh && mode == Mode::Move {
@@ -3974,6 +4073,15 @@ fn widest(needs: Vec<String>) -> Vec<String> {
 
 /// What may stand beside a `ty` on another side of an `if`, a `match`, a `with` or a `catch`. Functions of one shape all go
 /// together, whichever is written first, and `chosen` says what the whole is then.
+/// Whether reading it a second time is the same: nothing is called, made or given away there.
+fn read_again(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Char(_) | ExprKind::Name(_) => true,
+        ExprKind::Field(of, _) => read_again(of),
+        _ => false,
+    }
+}
+
 fn beside(ty: &Ty) -> Ty {
     match ty {
         Ty::Fn(f) => Ty::Fn(Arc::new(FnTy { pointer: false, mode: Mode::Move, ..(**f).clone() })),
@@ -4103,6 +4211,7 @@ fn expr_type(e: &Expr) -> Option<Type> {
             let args: Option<Vec<Type>> = items.iter().map(|b| match b {
                 Bracket::Type(t) => Some(t.clone()),
                 Bracket::Expr(e) => expr_type(e),
+                Bracket::From(_) => None,
             }).collect();
             TypeKind::Path(name, args?)
         }

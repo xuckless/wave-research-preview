@@ -102,7 +102,7 @@ fn push_node(r: mut reader, n: move node) -> i64 needs { alloc } {
     len(r.nodes) - 1
 }
 
-fn next_is(p: str, r: reader, b: u8) -> bool needs {} { r.at < len(p) and p[r.at] == b }
+fn next_is(p: str, r: reader, b: u8) -> bool { r.at < len(p) and p[r.at] == b }
 
 fn read_either(p: str, r: mut reader) -> i64 fails pattern_err needs { alloc } {
     if r.depth > deepest { fail too_large }
@@ -159,7 +159,7 @@ fn read_one(p: str, r: mut reader) -> i64 fails pattern_err needs { alloc } {
     }
 }
 
-fn spot_of(b: u8) -> option[spot] needs {} {
+fn spot_of(b: u8) -> option[spot] {
     match b { 'A' => some(text_start), 'z' => some(text_end), 'b' => some(edge), 'B' => some(no_edge), _ => none }
 }
 
@@ -171,10 +171,10 @@ fn push_letter(r: mut reader, spans: slice[span]) -> i64 fails pattern_err needs
     push_node(mut r, letter(move rows))
 }
 
-fn is_flag(b: u8) -> bool needs {} { b == 'i' or b == 'm' or b == 's' }
+fn is_flag(b: u8) -> bool { b == 'i' or b == 'm' or b == 's' }
 
 // Letters up to a `)` or `:`, and stays there.
-fn read_flags(p: str, r: mut reader, from: i64) fails pattern_err needs {} {
+fn read_flags(p: str, r: mut reader, from: i64) fails pattern_err {
     while r.at < len(p) {
         match p[r.at] {
             'i' => { r.any_case = true },
@@ -243,7 +243,7 @@ fn read_name(p: str, r: mut reader, group: i64) -> string fails pattern_err need
     copy name
 }
 
-fn is_word(b: u8) -> bool needs {} { b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or b == '_' }
+fn is_word(b: u8) -> bool { b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' or b >= '0' and b <= '9' or b == '_' }
 
 type times = copy struct { least: i64, most: i64 }
 
@@ -262,7 +262,7 @@ fn read_times(p: str, r: mut reader, one: i64) -> i64 fails pattern_err needs { 
 }
 
 // A `{` that does not begin such a thing is a letter like any other, as in RE2.
-fn times_at(p: str, r: mut reader) -> option[times] fails pattern_err needs {} {
+fn times_at(p: str, r: mut reader) -> option[times] fails pattern_err {
     if r.at == len(p) { return none }
     let simple = match p[r.at] {
         '*' => times(least: 0, most: endless),
@@ -299,7 +299,7 @@ fn times_at(p: str, r: mut reader) -> option[times] fails pattern_err needs {} {
 }
 
 // More than there may be stays at one more than that.
-fn count_at(p: str, r: mut reader) -> option[i64] needs {} {
+fn count_at(p: str, r: mut reader) -> option[i64] {
     let from = r.at
     var n = 0
     while r.at < len(p) and p[r.at] >= '0' and p[r.at] <= '9' {
@@ -311,7 +311,7 @@ fn count_at(p: str, r: mut reader) -> option[i64] needs {} {
 
 // ---- Sets of characters
 
-fn only(c: u32) -> span needs {} { span(low: c, high: c) }
+fn only(c: u32) -> span { span(low: c, high: c) }
 
 const digits: array[span, 1] = [span(low: '0', high: '9')]
 const words: array[span, 4] = [span(low: '0', high: '9'), span(low: 'A', high: 'Z'), span(low: '_', high: '_'), span(low: 'a', high: 'z')]
@@ -377,7 +377,7 @@ fn read_escape(p: str, r: mut reader, from: i64) -> vec[span] fails pattern_err 
 }
 
 // `\x7f` or `\x{263a}`.
-fn read_hex(p: str, r: mut reader, from: i64) -> u32 fails pattern_err needs {} {
+fn read_hex(p: str, r: mut reader, from: i64) -> u32 fails pattern_err {
     let braced = next_is(p, r, '{')
     if braced { r.at += 1 }
     let begin = r.at
@@ -526,7 +526,7 @@ fn row_for(spans: slice[span], least: u32, begin: u32, more: i64, rows: mut vec[
 }
 
 // Those that have a character from `low` to `high`. They are sorted, and none touches another.
-fn among(spans: slice[span], low: u32, high: u32) -> slice[span] from spans needs {} {
+fn among(spans: slice[span], low: u32, high: u32) -> slice[span] from spans {
     var from = 0
     while from < len(spans) and spans[from].high < low { from += 1 }
     var to = from
@@ -553,7 +553,7 @@ fn put_arc(row: mut vec[arc], low: u8, high: u8, to: i64) needs { alloc } {
 
 type maker = struct { steps: vec[step], rows: vec[vec[arc]] }
 
-fn may_be_empty(nodes: slice[node], id: i64) -> bool needs {} {
+fn may_be_empty(nodes: slice[node], id: i64) -> bool {
     match nodes[id] {
         nothing | look(_) => true,
         letter(_) => false,
@@ -571,7 +571,7 @@ fn may_be_empty(nodes: slice[node], id: i64) -> bool needs {} {
 }
 
 // How many steps it needs, or `most + 1` for whatever is more.
-fn size_of(nodes: slice[node], id: i64, most: i64) -> i64 needs {} {
+fn size_of(nodes: slice[node], id: i64, most: i64) -> i64 {
     let n = match nodes[id] {
         nothing => 0,
         look(_) => 1,
@@ -754,7 +754,7 @@ const most_looks: i64 = 1 << 16
 
 type look_at = copy struct { step: i64, with_: u64 }
 
-fn spot_bit(s: spot) -> u64 needs {} {
+fn spot_bit(s: spot) -> u64 {
     let k: u64 = match s { text_start => 0, text_end => 1, line_start => 2, line_end => 3, edge => 4, no_edge => 5 }
     1 << (u64(keep_bits) + k)
 }
@@ -827,13 +827,13 @@ fn look_for_one_way(p: mut pattern) needs { alloc } {
     p.ends = move ends
 }
 
-fn holds_there(way: u64, v: slice[u8], at: i64) -> bool needs {} {
+fn holds_there(way: u64, v: slice[u8], at: i64) -> bool {
     if way & spot_ways == 0 { return true }
     for s in [text_start, text_end, line_start, line_end, edge, no_edge] { if way & spot_bit(s) != 0 and not is_spot(s, v, at) { return false } }
     true
 }
 
-fn keep_places(places: mut slice[i64], way: u64, at: i64) needs {} {
+fn keep_places(places: mut slice[i64], way: u64, at: i64) {
     for k in 2..len(places) { if way & (1 << u64(k - 2)) != 0 { places[k] = at } }
 }
 
@@ -1004,7 +1004,7 @@ pub fn replaced(p: pattern, s: str, made: fn(found) -> string needs { alloc }) -
 }
 
 // How many parts there are, with and without a name.
-pub fn count_parts(p: pattern) -> i64 needs {} { len(p.names) - 1 }
+pub fn count_parts(p: pattern) -> i64 { len(p.names) - 1 }
 
 // Where a part of a match stands.
 pub type place = copy struct { pub start: i64, pub end: i64 } derives eq, show
@@ -1043,9 +1043,9 @@ pub fn quoted(s: str) -> string needs { alloc }
     text
 }
 
-fn is_word_at(v: slice[u8], at: i64) -> bool needs {} { at >= 0 and at < len(v) and is_word(v[at]) }
+fn is_word_at(v: slice[u8], at: i64) -> bool { at >= 0 and at < len(v) and is_word(v[at]) }
 
-fn is_spot(s: spot, v: slice[u8], at: i64) -> bool needs {} {
+fn is_spot(s: spot, v: slice[u8], at: i64) -> bool {
     match s {
         text_start => at == 0,
         text_end => at == len(v),
@@ -1157,7 +1157,7 @@ fn swap_ways(a: mut ways, b: mut ways) needs { alloc } {
 }
 
 // Where a match could begin next.
-fn next_start(p: pattern, v: slice[u8], at: i64) -> option[i64] needs {} {
+fn next_start(p: pattern, v: slice[u8], at: i64) -> option[i64] {
     if len(p.first) > 0 { return match find_bytes(v[at..len(v)], p.first) { some(i) => some(at + i), none => none } }
     for i in at..len(v) { if p.begins[i64(v[i])] { return some(i) } }
     none

@@ -2,7 +2,7 @@
 type low = copy enum { too_low }
 type high = copy enum { too_high }
 
-pub extern fn checked(n: i64) -> i64 fails low | high needs {} {
+pub extern fn checked(n: i64) -> i64 fails low | high {
     if n < 0 { fail too_low }
     if n > 9 { fail too_high }
     n

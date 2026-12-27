@@ -1,5 +1,5 @@
 // E0707 a clause changes nothing
 import signal
-fn seen(s: signal) -> bool needs {} { signal.notify(s)
+fn seen(s: signal) -> bool { signal.notify(s)
     true }
-fn f(s: signal) needs {} requires seen(s) { }
+fn f(s: signal) requires seen(s) { }

@@ -137,7 +137,7 @@ test "many threads and tasks" {
 }
 
 // The mutex may be an element, or come from a function that returns one.
-fn pick(a: mutex[i64], b: mutex[i64], first: bool) -> mutex[i64] from a, b needs {} {
+fn pick(a: mutex[i64], b: mutex[i64], first: bool) -> mutex[i64] from a, b {
     if first { a } else { b }
 }
 
@@ -161,7 +161,7 @@ fn total[t: mutex.value](m: mutex[vec[t]]) -> i64 needs { lock } {
 
 type both = struct { a: i64, b: i64 }
 
-access fn second(p: mut both) -> mut i64 from p needs {} {
+access fn second(p: mut both) -> mut i64 from p {
     yield mut p.b
     p.a += 1
 }

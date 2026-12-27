@@ -14,7 +14,7 @@ fn shifted(a: u8, b: i8, c: i32) -> vec[i64] needs { alloc } {
 }
 
 // With contracts it is as small: what they say when they are broken is made elsewhere.
-fn capped(x: i64, high: i64) -> i64 needs {}
+fn capped(x: i64, high: i64) -> i64
     requires high >= 0
     ensures result <= high
     ensures result <= x

@@ -2,9 +2,9 @@
 type tok = linear struct { n: i64 }
 type two = linear struct { a: tok, b: tok }
 
-fn end(t: move tok) needs {} { let tok(_) = move t }
+fn end(t: move tok) { let tok(_) = move t }
 
-fn half(b: move box[two]) needs {} {
+fn half(b: move box[two]) {
     let two(a, b2) = move b
     end(move a)
 }

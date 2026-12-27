@@ -1,5 +1,5 @@
 // E0002 each is told, also one at the end of a line
-fn f(a: i64) -> i64 needs {} {
+fn f(a: i64) -> i64 {
     let b = a;
     if b > 1 { return 1; }
     { let c = b; c }

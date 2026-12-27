@@ -3,7 +3,7 @@ fn two(a: mut fn(i64), b: mut fn(i64)) needs { a, b } {
     a(1)
     b(2)
 }
-fn f() -> i64 needs {} {
+fn f() -> i64 {
     var out = 0
     two(fn[mut out](x: i64) { out += x }, fn[mut out](x: i64) { out -= x })
     out

@@ -5,10 +5,10 @@ import pool
 import ringbuf
 import term
 
-interface weight { fn weigh(w: self) -> i64 needs {} }
+interface weight { fn weigh(w: self) -> i64 }
 
 impl weight for nest {
-    fn weigh(w: nest) -> i64 needs {} { match w { end => 0, _ => 1 } }
+    fn weigh(w: nest) -> i64 { match w { end => 0, _ => 1 } }
 }
 
 // What holds itself in every way there is, with something in front and behind.

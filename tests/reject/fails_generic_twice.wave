@@ -1,6 +1,6 @@
 // E0107 a `bad(n)` would hold a number or a text, and nothing says which
 type wrong[t] = enum { bad(t), other }
-fn number(x: i64) -> wrong[i64] needs {} { bad(x) }
+fn number(x: i64) -> wrong[i64] { bad(x) }
 fn text() -> wrong[string] needs { alloc } { bad("seven") }
 fn go() -> i64 needs { alloc, suspend } {
     await nursery n {

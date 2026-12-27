@@ -2,4 +2,4 @@
 import land
 import tree
 
-fn f(t: tree) -> i64 needs {} { size(t) }
+fn f(t: tree) -> i64 { size(t) }

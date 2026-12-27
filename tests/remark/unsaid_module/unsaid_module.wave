@@ -1,4 +1,4 @@
 // unsaid the remark is about another file, and says so
 import tree
 
-fn f(t: mut tree) needs {} { grow(mut t) }
+fn f(t: mut tree) { grow(mut t) }

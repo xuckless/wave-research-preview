@@ -1,4 +1,4 @@
 // E0119 a call that can fail is marked
 type e = enum { no }
-fn g() fails e needs {} { fail no }
-fn f() fails e needs {} { g() }
+fn g() fails e { fail no }
+fn f() fails e { g() }

@@ -1,7 +1,7 @@
 // E0127 a clause speaks of it as little as a body does
 import units
 
-pub fn f(l: mut units.length) needs {}
+pub fn f(l: mut units.length)
     changes l.n
 {
     units.reset(mut l)

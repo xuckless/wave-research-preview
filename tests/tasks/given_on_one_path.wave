@@ -5,7 +5,7 @@ import term
 
 type bad = enum { bad }
 
-fn eat[t](_x: move t) needs {} { }
+fn eat[t](_x: move t) { }
 
 fn pause() needs { suspend, io.clock } { await clock.sleep(ms(1)) }
 

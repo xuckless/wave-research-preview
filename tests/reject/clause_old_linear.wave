@@ -1,6 +1,6 @@
 // E0204 old would copy the file
 import fs
-fn use_it(f: mut fs.file) needs {}
+fn use_it(f: mut fs.file)
     ensures same(f, old(f))
 { }
-fn same(a: fs.file, b: fs.file) -> bool needs {} { true }
+fn same(a: fs.file, b: fs.file) -> bool { true }

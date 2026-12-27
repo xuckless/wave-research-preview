@@ -16,7 +16,7 @@ fn table_new[v](cap: i64) -> table[v] needs { alloc }
     table[v](index: move index, items: buf.new[item[v]](cap), writes: 0)
 }
 
-fn hash_str(s: str) -> u64 needs {} {
+fn hash_str(s: str) -> u64 {
     var h: u64 = 14695981039346656037
     for i in 0..len(s) {
         h = (h ^ u64(s[i])) *% 1099511628211
@@ -24,7 +24,7 @@ fn hash_str(s: str) -> u64 needs {} {
     h
 }
 
-fn probe[v](m: table[v], key: str) -> i64 needs {} {
+fn probe[v](m: table[v], key: str) -> i64 {
     let cap = len(m.index)
     var i = i64(hash_str(key) % u64(cap))
     while m.index[i] != 0 {
@@ -34,7 +34,7 @@ fn probe[v](m: table[v], key: str) -> i64 needs {} {
     i
 }
 
-fn insert[v](m: mut table[v], key: move string, value: move v) fails table_err needs {} {
+fn insert[v](m: mut table[v], key: move string, value: move v) fails table_err {
     let i = probe(m, key)
     if m.index[i] != 0 {
         let j = m.index[i] - 1
@@ -46,13 +46,13 @@ fn insert[v](m: mut table[v], key: move string, value: move v) fails table_err n
     m.index[i] = len(m.items)
 }
 
-fn lookup[v](m: table[v], key: str) -> v? from m needs {} {
+fn lookup[v](m: table[v], key: str) -> v? from m {
     let i = probe(m, key)
     if m.index[i] == 0 { return none }
     some(m.items[m.index[i] - 1].value)
 }
 
-access fn value_mut[v](m: mut table[v], key: str) -> mut v? from m needs {} {
+access fn value_mut[v](m: mut table[v], key: str) -> mut v? from m {
     let i = probe(m, key)
     if m.index[i] == 0 { return none }
     let j = m.index[i] - 1

@@ -1,7 +1,7 @@
 // E0111 the errors of a module are covered like one's own
 import land
 
-fn f() -> i64 needs {} {
+fn f() -> i64 {
     land.walk() catch e {
         match e { land.lost.woods => 1 }
     }

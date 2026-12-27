@@ -1,4 +1,4 @@
 // E0114 the number of a range is the item already
-fn f(n: i64) needs {} {
+fn f(n: i64) {
     for i, k in 2..n { _ = i + k }
 }

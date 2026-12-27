@@ -206,7 +206,7 @@ static void survives(void) {
     kit_counter *c = kit_counter_new();
     CHECK(kit_counter_add(c, A, 38, 5, &n) == kit_ok && n == 5);
     CHECK(kit_counter_add(c, A, 38, INT64_MAX, &n) == kit_trapped && n == 5);
-    CHECK(!strcmp(kit_last_trap()->message, "5 + 9223372036854775807 does not fit in `i64`") && kit_last_trap()->line == 87);
+    CHECK(!strcmp(kit_last_trap()->message, "5 + 9223372036854775807 does not fit in `i64`") && kit_last_trap()->line == 86);
     CHECK(kit_counter_add(c, A, 38, 1, &n) == kit_trapped && strstr(kit_last_trap()->message, "that a trap left half changed"));
     CHECK(kit_counter_split(c, 1, &half) == kit_trapped && !half);
     kit_counter_free(c);

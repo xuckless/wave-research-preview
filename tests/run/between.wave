@@ -1,0 +1,38 @@
+// `a <= x < b`: two comparisons in one direction, with the middle worked out once.
+import term
+
+fn told(out: mut vec[i64], n: i64) -> i64 needs { alloc } {
+    push(mut out, n)
+    n
+}
+
+fn name(n: i64) -> string needs { alloc } { "{n}" }
+
+fn inside(i: i64, v: slice[i64]) -> bool
+    requires 0 <= i <= len(v)
+    example inside(0, [1]) == true
+{
+    0 <= i < len(v)
+}
+
+fn main() needs { alloc, io.term } {
+    var seen: vec[i64] = []
+    let yes = told(mut seen, 1) <= told(mut seen, 2) < told(mut seen, 3)
+    term.print("{yes} {len(seen)}")
+    let no = told(mut seen, 5) < told(mut seen, 4) < told(mut seen, 6)
+    term.print("{no} {len(seen)}")
+    let text = "1" <= name(2) < "3"
+    term.print("{text} {inside(0, [7])}")
+}
+
+test "the middle is worked out once, after what stands in front" {
+    var seen: vec[i64] = []
+    assert told(mut seen, 1) < told(mut seen, 2) <= told(mut seen, 2)
+    assert seen == [1, 2, 2]
+    assert not (told(mut seen, 9) > told(mut seen, 10) > told(mut seen, 0))
+    assert seen == [1, 2, 2, 9, 10]
+    let c: u8 = 'b'
+    assert 'a' <= c <= 'z' and 0 <= len(seen) < 6 and 3 >= 2 > 1
+    let shelf = copy name(5)
+    assert "4" < shelf < "6" and "4" < copy shelf < "6"
+}

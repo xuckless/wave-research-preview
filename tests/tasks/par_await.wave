@@ -129,7 +129,7 @@ test "the receiver is gone" {
     await squares(50, tx) catch _ { failed = true }
     assert failed
 }
-fn eat(_rx: move channel.receiver[i64]) needs {} { }
+fn eat(_rx: move channel.receiver[i64]) { }
 
 test "cancelled from outside" {
     let open = atomic.new(0)

@@ -8,7 +8,7 @@ pub fn grow(t: mut tree, v: i64) needs { alloc }
     push(mut t.kids, tree(value: v, kids: vec.new()))
 }
 
-pub fn sum(t: tree) -> i64 needs {} {
+pub fn sum(t: tree) -> i64 {
     var s = t.value
     for k in t.kids { s += sum(k) }
     s

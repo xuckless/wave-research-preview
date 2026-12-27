@@ -63,7 +63,7 @@ pub fn give(r: mut reader, part: slice[u8]) needs { alloc }
 
 // Goes on to the next line. It ends at a line feed, and a carriage return in front of that belongs to the end. The last line
 // needs no end, and none is counted behind the last end. After a line that is too long it fails in the same way again.
-pub fn next(r: mut reader) -> step fails lines_err needs {}
+pub fn next(r: mut reader) -> step fails lines_err
     changes r.start, r.end, r.at, r.seen, r.count
 {
     r.start = r.at
@@ -86,12 +86,12 @@ pub fn next(r: mut reader) -> step fails lines_err needs {}
 }
 
 // The line that `next` found, without its end, as the bytes that came. Only until the reader is asked for more or given more.
-pub fn raw(r: reader) -> slice[u8] from r needs {} {
+pub fn raw(r: reader) -> slice[u8] from r {
     r.src[r.start..r.end]
 }
 
 // The same with its end, which tells `\n`, `\r\n` and none from each other.
-pub fn raw_with_end(r: reader) -> slice[u8] from r needs {} {
+pub fn raw_with_end(r: reader) -> slice[u8] from r {
     r.src[r.start..r.at]
 }
 
@@ -102,17 +102,17 @@ pub fn text(r: reader) -> string fails lines_err needs { alloc } {
 }
 
 // Which line it is, counted from 1.
-pub fn number(r: reader) -> i64 needs {} {
+pub fn number(r: reader) -> i64 {
     r.count
 }
 
 // What was given and belongs to no line yet, for what is not made of lines, such as the body behind the head of a message.
-pub fn rest(r: reader) -> slice[u8] from r needs {} {
+pub fn rest(r: reader) -> slice[u8] from r {
     r.src[r.at..len(r.src)]
 }
 
 // Goes on behind the first `n` bytes of `rest`.
-pub fn skip(r: mut reader, n: i64) needs {}
+pub fn skip(r: mut reader, n: i64)
     requires n >= 0 and n <= len(rest(r))
     changes r.start, r.end, r.at, r.seen
 {

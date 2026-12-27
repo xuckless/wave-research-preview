@@ -55,7 +55,7 @@ fn describe(s: shape) -> string needs { alloc } {
             var out = ""
             for x in every { append(mut out, describe(x)) }
             move out
-        }
+        },
     }
 }
 
@@ -71,7 +71,7 @@ fn unwrap(s: move shape) -> string needs { alloc } {
     }
 }
 
-fn pick(flag: bool, a: move string, b: move string) -> string needs {} {
+fn pick(flag: bool, a: move string, b: move string) -> string {
     if flag { return move a }
     move b
 }
@@ -81,13 +81,13 @@ test "early exits" {
     assert try_it(0, mut log) == "a0"
     assert log == "td1 "
     log = ""
-    assert try_it(1, mut log) == "bad(ba1)"
+    assert try_it(1, mut log) == r#"bad("ba1")"#
     assert log == "te1 d1 "
     log = ""
     assert try_it(5, mut log) == "worse"
     log = ""
-    assert try_it(2, mut log) == "[0ba2]"
-    assert try_it(4, mut log) == "[0ba4, 2ba4]"
+    assert try_it(2, mut log) == r#"["0ba2"]"#
+    assert try_it(4, mut log) == r#"["0ba4", "2ba4"]"#
 }
 fn try_it(n: i64, log: mut string) -> string needs { alloc } {
     early(n, mut log) catch e { "{e}" }
@@ -113,7 +113,7 @@ test "shapes" {
     push(mut v, dot)
     push(mut v, move s)
     sort(mut v)
-    assert "{v}" == "[dot, couple(x, line(y)), couple(x, line(y))]"
+    assert "{v}" == r#"[dot, couple("x", line("y")), couple("x", line("y"))]"#
     let m = many(copy v)
     assert m == many(move v)
     assert describe(m) == "dotx<line y>x<line y>"

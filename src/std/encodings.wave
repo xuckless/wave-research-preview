@@ -82,7 +82,7 @@ pub fn from_base64(s: str, kind: base64) -> vec[u8] fails encoding_err needs { a
     out
 }
 
-fn is_filled(kind: base64) -> bool needs {} {
+fn is_filled(kind: base64) -> bool {
     match kind { common | url => true, common_bare | url_bare => false }
 }
 
@@ -94,13 +94,13 @@ const HEX: array[u8, 256] = hex_digits()
 const NONE: u8 = 255
 
 // For each byte, where it stands among the digits.
-fn places_in(digits: str) -> array[u8, 256] needs {} {
+fn places_in(digits: str) -> array[u8, 256] {
     var out = array.filled[u8, 256](NONE)
     for i in 0..len(digits) { out[i64(bytes(digits)[i])] = u8(i) }
     out
 }
 
-fn hex_digits() -> array[u8, 256] needs {} {
+fn hex_digits() -> array[u8, 256] {
     var out = places_in("0123456789abcdef")
     for b in 'A'..'G' { out[i64(b)] = b - 'A' + 10 }
     out

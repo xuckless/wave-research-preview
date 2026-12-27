@@ -7,7 +7,7 @@ import zip
 
 const MOST: zip.limits = zip.limits(entries: 100_000, each: 1 << 26, all_together: 1 << 26)
 
-fn number(v: slice[u8], at: i64) -> i64 needs {} {
+fn number(v: slice[u8], at: i64) -> i64 {
     i64(v[at]) | i64(v[at + 1]) << 8 | i64(v[at + 2]) << 16 | i64(v[at + 3]) << 24
 }
 

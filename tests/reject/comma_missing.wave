@@ -4,7 +4,7 @@ type point = struct {
     y: i64,
 }
 
-fn f(p: point) -> i64 needs {} {
+fn f(p: point) -> i64 {
     match p.x {
         0 => 1
         1 => {

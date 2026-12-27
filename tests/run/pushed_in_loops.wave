@@ -6,7 +6,7 @@ import term
 type odd = enum { odd(i64) }
 type pair = struct { left: vec[i64], right: vec[string], name: string }
 
-fn mixed(v: slice[i64]) -> i64 needs {} {
+fn mixed(v: slice[i64]) -> i64 {
     var s = 0
     for x in v { s = s *% 31 +% x }
     s

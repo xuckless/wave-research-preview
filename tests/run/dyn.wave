@@ -3,41 +3,41 @@ import fs
 import term
 
 interface shape {
-    fn area(s: self) -> i64 needs {}
-    fn grow(s: mut self, by: i64) needs {}
-    fn label(s: self) -> str from s needs {}
+    fn area(s: self) -> i64
+    fn grow(s: mut self, by: i64)
+    fn label(s: self) -> str from s
 }
 type square = struct { side: i64, name: string } derives eq
 type dot = enum { dot } derives eq
 type wide = struct { inner: vec[dyn[shape]] }
 
 impl shape for square {
-    fn area(s: square) -> i64 needs {} { s.side * s.side }
-    fn grow(s: mut square, by: i64) needs {} { s.side += by }
-    fn label(s: square) -> str from s needs {} { s.name }
+    fn area(s: square) -> i64 { s.side * s.side }
+    fn grow(s: mut square, by: i64) { s.side += by }
+    fn label(s: square) -> str from s { s.name }
 }
 impl shape for dot {
-    fn area(s: dot) -> i64 needs {} { 0 }
-    fn grow(s: mut dot, by: i64) needs {} { }
-    fn label(s: dot) -> str from s needs {} { "dot" }
+    fn area(s: dot) -> i64 { 0 }
+    fn grow(s: mut dot, by: i64) { }
+    fn label(s: dot) -> str from s { "dot" }
 }
 impl shape for wide {
-    fn area(w: wide) -> i64 needs {} {
+    fn area(w: wide) -> i64 {
         var sum = 0
         for s in w.inner { sum += area(s) }
         sum
     }
-    fn grow(w: mut wide, by: i64) needs {} { for mut s in w.inner { grow(mut s, by) } }
-    fn label(w: wide) -> str from w needs {} { "wide" }
+    fn grow(w: mut wide, by: i64) { for mut s in w.inner { grow(mut s, by) } }
+    fn label(w: wide) -> str from w { "wide" }
 }
 
-fn total(shapes: slice[dyn[shape]]) -> i64 needs {} {
+fn total(shapes: slice[dyn[shape]]) -> i64 {
     var sum = 0
     for s in shapes { sum += area(s) }
     sum
 }
 
-fn twice[s: shape](x: s) -> i64 needs {} { area(x) * 2 }
+fn twice[s: shape](x: s) -> i64 { area(x) * 2 }
 fn some_shape(big: bool) -> dyn[shape] needs { alloc } {
     if big { dyn[shape](square(side: 9, name: "nine")) } else { dyn[shape](dot) }
 }
@@ -84,7 +84,7 @@ impl source for on_disk {
         1
     }
 }
-impl source for known { fn get(s: known) -> i64 needs {} { s.n } }
+impl source for known { fn get(s: known) -> i64 { s.n } }
 fn of_any(x: dyn[source]) -> i64 fails fs_err needs { suspend, io.fs.read, alloc } { try await box get(x) }
 
 test "a source may wait" {

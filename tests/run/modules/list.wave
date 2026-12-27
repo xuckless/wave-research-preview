@@ -8,12 +8,12 @@ pub fn add[t](l: mut list[t], x: move t) needs { alloc }
     push(mut l.items, move x)
 }
 
-pub fn size[t](l: list[t]) -> i64 needs {} { len(l.items) }
+pub fn size[t](l: list[t]) -> i64 { len(l.items) }
 
-pub access fn at[t](l: mut list[t], i: i64) -> mut t from l needs {}
+pub access fn at[t](l: mut list[t], i: i64) -> mut t from l
     changes l.items
 {
     yield mut l.items[i]
 }
 
-pub iter fn each[t](l: list[t]) -> t from l needs {} { for x in l.items { yield x } }
+pub iter fn each[t](l: list[t]) -> t from l { for x in l.items { yield x } }

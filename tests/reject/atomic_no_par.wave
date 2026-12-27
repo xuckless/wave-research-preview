@@ -1,2 +1,2 @@
 // E0502 whoever touches an atomic says so
-fn f(a: atomic[i64]) -> i64 needs {} { load(a) }
+fn f(a: atomic[i64]) -> i64 { load(a) }
