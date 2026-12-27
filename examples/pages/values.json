@@ -1,0 +1,11 @@
+{
+  "post": {"id": "tea", "title": "Tea & <biscuits>", "paragraphs": ["Water first.", "Then \"tea\"."], "tags": ["food", "a&b=c"]},
+  "comments": [
+    {"name": "Ann", "site": "https://ann.example/?a=1&b=2", "text": "<b>Good</b>", "answers": [
+      {"name": "Bo", "site": "javascript:alert(1)", "text": "Better: 'coffee'", "answers": [{"name": null, "text": "No.", "answers": []}]}
+    ]},
+    {"name": "Cy", "text": "<script>alert(1)</script>", "answers": []}
+  ],
+  "asked": "\"tea\" & sugar", "found": [{"id": "tea/1", "title": "Tea"}], "next": 20,
+  "days": [{"day": "1 May", "visits": 120, "share": 80}, {"day": "2 May", "visits": 30, "share": 20.5}]
+}

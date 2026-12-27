@@ -1,0 +1,37 @@
+// Fills the templates that `pages.py` made. Each line is one case as JSON: a form, the sources, the name of one, and the values.
+import fs
+import json
+import template
+import term
+
+fn filled(v: json) -> string fails json_err | template_err needs { alloc } {
+    var sources: vec[template.source] = []
+    for s in try json.list_at(v, "sources") {
+        push(mut sources, template.source(name: copy try json.text_at(s, "name"), text: copy try json.text_at(s, "text")))
+    }
+    let kind: template.form = if try json.text_at(v, "form") == "html" { html } else { plain }
+    let t = try template.read(kind, sources)
+    with values = json.at(v, "values") { try template.fill(t, try json.text_at(v, "name"), values) } else { "read" }
+}
+
+fn try_all(path: str) fails fs_err | json_err needs { suspend, io.fs.read, io.term, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    let cases = try await fs.read_all(mut f)
+    for line in split(cases, "\n") {
+        if line == "" { continue }
+        let said: json = match catch filled(try json.parse(line)) {
+            ok(s) => list([text("ok"), text(move s)]),
+            err(e) => list([text("err"), text("{e}")]),
+        }
+        term.print(try json.written(said, compact))
+    }
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, alloc } {
+    await try_all(args[1]) catch e {
+        term.print("{e}")
+        return 1
+    }
+    0
+}

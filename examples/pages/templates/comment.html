@@ -1,0 +1,3 @@
+<div class="comment">
+<b>{{if has c.site}}<a rel="nofollow" href="{{c.site}}">{{c.name}}</a>{{else}}{{c.name or "Somebody"}}{{end}}</b> {{c.text}}
+{{for c in c.answers}}{{include comment}}{{end}}</div>

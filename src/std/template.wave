@@ -1,0 +1,1345 @@
+// Texts with places in them, which are filled with values: pages in HTML, mail, settings.
+//
+//     let pages = try template.read(html, [template.source(name: "hello", text: "<h1>Hello {{name}}</h1>")])
+//     let page = try template.fill(pages, "hello", try json.parse(…))
+//
+// In HTML a value is made safe by where it stands: between tags, in an attribute, in an address or in a script. That is found
+// when the templates are read, and a place where it cannot be known is refused then. So no value makes a tag, an attribute, an
+// address of another kind or code. Whoever writes a template is trusted with the page, and nothing in one calls the program.
+import bytes
+import json
+import numbers
+import text
+import url
+import utf8
+
+pub type form = copy enum { html, plain } derives eq
+
+pub type source = struct { pub name: string, pub text: string }
+
+// Some sources that were read together and found sound.
+pub type template = struct { form: form, pages: vec[page], names: map[string, i64] }
+
+// Of a place in the source with this name.
+pub type spot = struct { pub name: string, pub line: i64, pub column: i64 } derives eq, show
+
+pub type template_err = enum {
+    // When it is read.
+    misread(spot, string), twice(string),
+    // When it is filled: a value that is not there, one of another kind than the place takes, and templates in each other without
+    // an end.
+    absent(spot, string), misshapen(spot, string, string), too_deep(spot), no_template(string),
+} derives eq
+
+impl show for template_err {
+    fn show(x: template_err, out: mut string) needs { alloc } {
+        match x {
+            misread(at, what) => append(mut out, "{written(at)}{what}"),
+            twice(name) => append(mut out, "there are two templates {text.quoted(name)}"),
+            absent(at, way) => append(mut out, "{written(at)}there is no `{way}`"),
+            misshapen(at, way, what) => append(mut out, "{written(at)}`{way}`: {what}"),
+            too_deep(at) => append(mut out, "{written(at)}more than {DEEPEST} templates in each other"),
+            no_template(name) => append(mut out, "there is no template {text.quoted(name)}"),
+        }
+    }
+}
+
+fn written(at: spot) -> string needs { alloc } { "{at.name}, line {at.line}, column {at.column}: " }
+
+// How many templates may be in each other when they are filled, such as answers to answers.
+const DEEPEST: i64 = 64
+const DEEPEST_BLOCK: i64 = 100
+// Of all sources together, once each layout is put around its pages. Layouts in layouts could double it each time.
+const LARGEST: i64 = 1 << 26
+
+// ---- What a template is made of
+
+type node = struct {
+    // The source it is from, and where it begins there.
+    of: i64,
+    at: i64,
+    is: piece,
+}
+
+type piece = enum {
+    said(string),
+    // The names on the way to the value, what stands there if it `has` none, and how it is written.
+    place(vec[string], option[string], how),
+    branch(question, vec[node], vec[node]),
+    // The name of an item, the way to the list, what is written for each, between two, and for none.
+    loop(string, vec[string], vec[node], vec[node], vec[node]),
+    put(i64),
+    // What a page puts here by the name, or this.
+    hole(string, vec[node]),
+    row(vec[node]),
+}
+
+type question = struct { is_not: bool, asks: asks, way: vec[string] }
+type asks = enum { is_so, has, equals(string) } derives eq
+
+// `as_asked` is how the template says it, until the surroundings are known.
+type how = copy enum { as_asked, as_asked_unsafe, as_asked_lines, as_text, as_part, as_address, as_script, as_data, as_number, as_line, as_it_is } derives eq
+
+type page = struct {
+    name: string,
+    text: string,
+    // The layout around it, and what it puts there.
+    inside: option[i64],
+    fills: vec[filling],
+    nodes: vec[node],
+}
+
+type filling = struct { name: string, at: i64, nodes: vec[node] }
+
+fn spot_in(name: str, whole: str, at: i64) -> spot needs { alloc }
+    requires at >= 0
+{
+    let before = whole[0..floor(whole, min(at, len(whole)))]
+    let line_from = match text.find_last(before, "\n") { some(i) => i + 1, none => 0 }
+    spot(name: copy name, line: text.count_of(before, "\n") + 1, column: utf8.count_chars(before[line_from..len(before)]) + 1)
+}
+
+fn floor(s: str, at: i64) -> i64 needs {}
+    requires at >= 0 and at <= len(s)
+{
+    var i = at
+    while i > 0 and i < len(s) and bytes(s)[i] & 0xc0 == 0x80 { i -= 1 }
+    i
+}
+
+// ---- Reading
+
+type reader = struct { of: i64, name: string, text: string, at: i64, depth: i64, names: map[string, i64], stop: stop }
+
+// What ended a block: the end of the text, or one of the words.
+type stop = copy enum { nothing_more, end, otherwise, otherwise_if, between, inside, filled } derives eq
+
+// Reads all of these, which may include each other and lie in each other. The first thing that is wrong is told with its place.
+pub fn read(form: form, sources: slice[source]) -> template fails template_err needs { alloc } {
+    var names = map.new[string, i64]()
+    for i in 0..len(sources) {
+        if contains(names, sources[i].name) { fail twice(copy sources[i].name) }
+        insert(mut names, copy sources[i].name, i)
+    }
+    var bare: vec[page] = []
+    for i in 0..len(sources) { push(mut bare, try read_page(i, sources[i], names)) }
+    var left = LARGEST
+    var pages: vec[page] = []
+    for i in 0..len(bare) {
+        var nodes = try laid_out(bare, i, 0, mut left)
+        match form {
+            html => {
+                var s = START
+                try settle(mut nodes, mut s, bare, mut left)
+                if s != START { fail misread_in(bare[i], len(bare[i].text), "it does not end between tags: {where_of(s)}") }
+            },
+            plain => try settle_plain(mut nodes, bare),
+        }
+        push(mut pages, page(name: copy bare[i].name, text: copy bare[i].text, inside: none, fills: [], nodes: move nodes))
+    }
+    template(form: form, pages: move pages, names: move names)
+}
+
+fn misread_in(p: page, at: i64, what: str) -> template_err needs { alloc } { misread(spot_in(p.name, p.text, max(at, 0)), copy what) }
+fn wrong(r: reader, at: i64, what: str) -> template_err needs { alloc } { misread(spot_in(r.name, r.text, max(at, 0)), copy what) }
+
+fn is_blank(b: u8) -> bool needs {} { b == ' ' or b == '\n' or b == '\t' or b == '\r' or b == 0x0c }
+
+fn is_blank_text(s: str) -> bool needs {} {
+    for b in bytes(s) { if not is_blank(b) { return false } }
+    true
+}
+
+fn read_page(i: i64, from: source, names: map[string, i64]) -> page fails template_err needs { alloc } {
+    var r = reader(of: i, name: copy from.name, text: copy from.text, at: 0, depth: 0, names: copy names, stop: nothing_more)
+    var nodes = try read_nodes(mut r)
+    if r.stop != inside {
+        if r.stop != nothing_more { fail wrong(r, r.at, "nothing is open here that this could belong to") }
+        return page(name: copy from.name, text: copy from.text, inside: none, fills: [], nodes: move nodes)
+    }
+    try only_blanks(r, nodes)
+    let layout = try read_source(mut r)
+    var fills: vec[filling] = []
+    while true {
+        nodes = try read_nodes(mut r)
+        try only_blanks(r, nodes)
+        if r.stop == nothing_more { break }
+        if r.stop != filled { fail wrong(r, r.at, "nothing is open here that this could belong to") }
+        let at = r.at
+        let name = try read_word(mut r)
+        try close(mut r)
+        for f in fills { if f.name == name { fail wrong(r, at, "`{name}` is filled twice") } }
+        let inner = try read_nodes(mut r)
+        try must_end(r)
+        push(mut fills, filling(name: move name, at: at, nodes: move inner))
+    }
+    page(name: copy from.name, text: copy from.text, inside: some(layout), fills: move fills, nodes: [])
+}
+
+fn only_blanks(r: reader, nodes: slice[node]) fails template_err needs { alloc } {
+    for n in nodes {
+        match n.is {
+            said(s) => if not is_blank_text(s) { fail wrong(r, n.at, "a page inside of another has only `fill` in it") },
+            _ => { fail wrong(r, n.at, "a page inside of another has only `fill` in it") },
+        }
+    }
+}
+
+fn must_end(r: reader) fails template_err needs { alloc } {
+    if r.stop != end { fail wrong(r, r.at, "`end` has to come first") }
+}
+
+// Up to the end of the block. The word that ended it is read, and `end`, `else` and `between` with their `}}`.
+fn read_nodes(r: mut reader) -> vec[node] fails template_err needs { alloc } {
+    var nodes: vec[node] = []
+    if r.depth >= DEEPEST_BLOCK { fail wrong(r, r.at, "more than {DEEPEST_BLOCK} blocks in each other") }
+    r.depth += 1
+    while true {
+        let from = r.at
+        let open = match find(r.text[from..len(r.text)], "\{\{") { some(k) => from + k, none => len(r.text) }
+        if open > from { push(mut nodes, node(of: r.of, at: from, is: said(copy r.text[from..open]))) }
+        if open == len(r.text) {
+            r.at = open
+            r.stop = nothing_more
+            break
+        }
+        r.at = open + 2
+        match try read_tag(mut r) {
+            some(is) => push(mut nodes, node(of: r.of, at: open, is: move is)),
+            none => break,
+        }
+    }
+    r.depth -= 1
+    nodes
+}
+
+fn skip_blanks(r: mut reader) needs {} { while r.at < len(r.text) and is_blank(r.text[r.at]) { r.at += 1 } }
+
+fn is_letter(b: u8) -> bool needs {} { b >= 'a' and b <= 'z' or b >= 'A' and b <= 'Z' }
+fn is_digit(b: u8) -> bool needs {} { b >= '0' and b <= '9' }
+fn is_name(b: u8) -> bool needs {} { is_letter(b) or is_digit(b) or b == '_' or b == '-' or b >= 0x80 }
+
+fn read_word(r: mut reader) -> string fails template_err needs { alloc } {
+    skip_blanks(mut r)
+    let from = r.at
+    while r.at < len(r.text) and is_name(r.text[r.at]) { r.at += 1 }
+    if r.at == from { fail wrong(r, from, "a name has to be here") }
+    copy r.text[from..r.at]
+}
+
+// Whether this word is next, which is then read.
+fn takes(r: mut reader, word: str) -> bool needs {} {
+    skip_blanks(mut r)
+    let to = r.at + len(word)
+    if to > len(r.text) or bytes(r.text)[r.at..to] != bytes(word) or to < len(r.text) and is_name(r.text[to]) { return false }
+    r.at = to
+    true
+}
+
+fn close(r: mut reader) fails template_err needs { alloc } {
+    skip_blanks(mut r)
+    if not starts_with(r.text[r.at..len(r.text)], "}}") { fail wrong(r, r.at, "`}}` has to be here") }
+    r.at += 2
+}
+
+fn read_way(r: mut reader) -> vec[string] fails template_err needs { alloc } {
+    let first = try read_word(mut r)
+    var way: vec[string] = [move first]
+    while r.at < len(r.text) and r.text[r.at] == '.' {
+        r.at += 1
+        if r.at == len(r.text) or not is_name(r.text[r.at]) { fail wrong(r, r.at, "a name has to be here") }
+        push(mut way, try read_word(mut r))
+    }
+    way
+}
+
+// `"…"` with `\"` and `\\` in it, or nothing if no quote is next.
+fn read_text(r: mut reader) -> option[string] fails template_err needs { alloc } {
+    skip_blanks(mut r)
+    if r.at == len(r.text) or r.text[r.at] != '"' { return none }
+    let from = r.at
+    var out: vec[u8] = []
+    r.at += 1
+    while r.at < len(r.text) and r.text[r.at] != '"' {
+        if r.text[r.at] == '\\' {
+            r.at += 1
+            if r.at == len(r.text) or r.text[r.at] != '"' and r.text[r.at] != '\\' { fail wrong(r, r.at, "only `\\\"` and `\\\\` can be written so") }
+        }
+        push(mut out, r.text[r.at])
+        r.at += 1
+    }
+    if r.at == len(r.text) { fail wrong(r, from, "this text has no end") }
+    r.at += 1
+    string.from_bytes(out)
+}
+
+fn read_source(r: mut reader) -> i64 fails template_err needs { alloc } {
+    let name = match try read_text(mut r) { some(s) => s, none => try read_word(mut r) }
+    try close(mut r)
+    with i = lookup(r.names, name) { i } else { fail wrong(r, r.at, "there is no template `{name}`") }
+}
+
+// What stands behind a `{{`, or nothing if it ends the block that is open.
+fn read_tag(r: mut reader) -> option[piece] fails template_err needs { alloc } {
+    match try read_text(mut r) {
+        some(s) => {
+            try close(mut r)
+            return some(said(move s))
+        },
+        none => { },
+    }
+    let from = r.at
+    if takes(mut r, "end") { return try stops(mut r, end) }
+    if takes(mut r, "between") { return try stops(mut r, between) }
+    if takes(mut r, "else") {
+        if not takes(mut r, "if") { return try stops(mut r, otherwise) }
+        r.stop = otherwise_if
+        return none
+    }
+    if takes(mut r, "inside") or takes(mut r, "fill") {
+        r.stop = if r.text[from] == 'i' { inside } else { filled }
+        return none
+    }
+    if takes(mut r, "if") { return some(try read_branch(mut r)) }
+    if takes(mut r, "for") { return some(try read_loop(mut r)) }
+    if takes(mut r, "include") { return some(put(try read_source(mut r))) }
+    if takes(mut r, "hole") {
+        let name = try read_word(mut r)
+        try close(mut r)
+        let instead = try read_nodes(mut r)
+        try must_end(r)
+        return some(hole(move name, move instead))
+    }
+    let how = if takes(mut r, "unsafe") { as_asked_unsafe } else if takes(mut r, "lines") { as_asked_lines } else { as_asked }
+    let way = try read_way(mut r)
+    var instead: option[string] = none
+    if takes(mut r, "or") {
+        let at = r.at
+        instead = try read_text(mut r)
+        if instead == none { fail wrong(r, at, "a text in quotes has to be here") }
+    }
+    try close(mut r)
+    some(place(move way, move instead, how))
+}
+
+fn stops(r: mut reader, by: stop) -> option[piece] fails template_err needs { alloc } {
+    try close(mut r)
+    r.stop = by
+    none
+}
+
+fn read_branch(r: mut reader) -> piece fails template_err needs { alloc } {
+    let is_not = takes(mut r, "not")
+    let has_it = takes(mut r, "has")
+    let way = try read_way(mut r)
+    skip_blanks(mut r)
+    var asks = if has_it { has } else { is_so }
+    if not has_it and starts_with(r.text[r.at..len(r.text)], "==") {
+        r.at += 2
+        let at = r.at
+        asks = match try read_text(mut r) { some(s) => equals(move s), none => { fail wrong(r, at, "a text in quotes has to be here") } }
+    }
+    try close(mut r)
+    let then = try read_nodes(mut r)
+    var other: vec[node] = []
+    match r.stop {
+        otherwise => {
+            other = try read_nodes(mut r)
+            try must_end(r)
+        },
+        otherwise_if => {
+            let at = r.at
+            if r.depth >= DEEPEST_BLOCK { fail wrong(r, at, "more than {DEEPEST_BLOCK} blocks in each other") }
+            r.depth += 1
+            other = [node(of: r.of, at: at, is: try read_branch(mut r))]
+            r.depth -= 1
+        },
+        nothing_more | end | between | inside | filled => try must_end(r),
+    }
+    branch(question(is_not: is_not, asks: move asks, way: move way), move then, move other)
+}
+
+fn read_loop(r: mut reader) -> piece fails template_err needs { alloc } {
+    let name = try read_word(mut r)
+    if not takes(mut r, "in") { fail wrong(r, r.at, "`in` has to be here") }
+    let way = try read_way(mut r)
+    try close(mut r)
+    let each = try read_nodes(mut r)
+    var middle: vec[node] = []
+    var nobody: vec[node] = []
+    if r.stop == between { middle = try read_nodes(mut r) }
+    if r.stop == otherwise { nobody = try read_nodes(mut r) }
+    try must_end(r)
+    loop(move name, move way, move each, move middle, move nobody)
+}
+
+// ---- Layouts
+
+// The nodes of a page with its layout around it.
+fn laid_out(pages: slice[page], i: i64, depth: i64, left: mut i64) -> vec[node] fails template_err needs { alloc } {
+    if depth > DEEPEST { fail misread_in(pages[i], 0, "more than {DEEPEST} layouts in each other, or a circle of them") }
+    let around = match pages[i].inside { some(k) => k, none => { return try copied(pages[i].nodes, pages, [], mut left) } }
+    let layout = try laid_out(pages, around, depth + 1, mut left)
+    for f in pages[i].fills { if not has_hole(layout, f.name) { fail misread_in(pages[i], f.at, "`{pages[around].name}` has no hole `{f.name}`") } }
+    try copied(layout, pages, pages[i].fills, mut left)
+}
+
+fn has_hole(nodes: slice[node], name: str) -> bool needs {} {
+    for n in nodes {
+        let found = match n.is {
+            hole(s, inner) => s == name or has_hole(inner, name),
+            row(inner) => has_hole(inner, name),
+            branch(_, a, b) => has_hole(a, name) or has_hole(b, name),
+            loop(_, _, a, b, c) => has_hole(a, name) or has_hole(b, name) or has_hole(c, name),
+            said(_) | place(_, _, _) | put(_) => false,
+        }
+        if found { return true }
+    }
+    false
+}
+
+// The same with these in their holes. One that is filled is none any more.
+fn copied(nodes: slice[node], pages: slice[page], fills: slice[filling], left: mut i64) -> vec[node] fails template_err needs { alloc } {
+    var out: vec[node] = []
+    for n in nodes {
+        left -= 64 + match n.is { said(s) => len(s), _ => 0 }
+        if left < 0 { fail misread_in(pages[n.of], n.at, "with their layouts the templates are too large") }
+        let is = match n.is {
+            hole(name, inner) => match which(fills, name) {
+                some(k) => row(try copied(fills[k].nodes, pages, [], mut left)),
+                none => hole(copy name, try copied(inner, pages, fills, mut left)),
+            },
+            row(inner) => row(try copied(inner, pages, fills, mut left)),
+            branch(q, a, b) => branch(copy q, try copied(a, pages, fills, mut left), try copied(b, pages, fills, mut left)),
+            loop(name, way, a, b, c) => loop(copy name, copy way, try copied(a, pages, fills, mut left), try copied(b, pages, fills, mut left), try copied(c, pages, fills, mut left)),
+            said(s) => said(copy s),
+            place(way, instead, how) => place(copy way, copy instead, how),
+            put(k) => put(k),
+        }
+        push(mut out, node(of: n.of, at: n.at, is: move is))
+    }
+    out
+}
+
+fn which(fills: slice[filling], name: str) -> option[i64] needs {} {
+    for i in 0..len(fills) { if fills[i].name == name { return some(i) } }
+    none
+}
+
+// ---- Where a place stands in a page
+//
+// This follows the page as a browser reads it, and refuses what a browser reads by its rules for mistakes.
+
+type state = copy struct {
+    at: ground,
+    // Its place in ELEMENTS, or -1. In a tag that of the tag, and in what is no HTML that of the element around it.
+    element: i64,
+    quote: u8,
+    value: worth,
+    part: part,
+    // Of a `meta` or a `link`, what it is for.
+    use: use,
+    language: language,
+    script: script,
+    // For a script: in front of a remark, what stood there, and whether a word may go on.
+    before: script,
+    in_word: bool,
+} derives eq
+
+// `after_value` is in a tag where a blank has to come before the next attribute. `in_title` takes text and no tags, and `in_raw` is
+// what a browser does not read as HTML.
+type ground = copy enum { between, in_tag, after_value, in_value, in_title, in_script, in_raw, in_comment } derives eq
+
+// What an attribute has for a value. `loaded` is an address from where code comes, `several` more than one address, and `closed`
+// what takes no value: code, and whatever is not known here.
+type worth = copy enum { words, address, loaded, several, number, closed } derives eq
+
+// How far an address is. In `segment` a `:` could still make what is there the kind of the address.
+type part = copy enum { start, segment, host, behind, unsure } derives eq
+
+// `known` is a `meta` with a name, or a `link` that loads nothing, and `acts` is one that goes elsewhere or loads.
+type use = copy enum { nothing, known, acts } derives eq
+type language = copy enum { js, data, unknown } derives eq
+
+// Where a script is. `wants` is where an expression has to come, `may_want` where one can, `got` behind one, `dotted` behind a `.`, `begins` where a
+// statement does and `fresh` before anything. `ended` is behind a bracket, where a `/` can mean two things.
+type script = copy enum { fresh, begins, wants, may_want, got, dotted, ended, in_text, in_template, in_line, in_block, in_regex, in_class, unsure } derives eq
+
+const START: state = state(at: between, element: -1, quote: 0, value: words, part: start, use: nothing, language: js, script: fresh, before: fresh, in_word: false)
+
+// Those that are read in a way of their own come first, and what is in them ends only at their end. The rest is here for the
+// table below.
+const ELEMENTS: array[string, 24] = [
+    "script", "title", "textarea", "style", "xmp", "iframe", "noembed", "noframes", "noscript", "plaintext",
+    "meta", "link", "base", "frame", "embed", "object", "use", "image", "input", "button", "ol", "ul", "li", "source",
+]
+const RAW: i64 = 10
+const PLAINTEXT: i64 = 9
+
+type rule = struct { elements: string, names: string, worth: worth }
+
+// The first that fits counts, and `*` is any element. What is in none is `closed`.
+const RULES: array[rule, 8] = [
+    rule(elements: " script iframe frame embed object base link ", names: " src data href xlink:href ", worth: loaded),
+    rule(elements: " link script embed object iframe frame base ", names: " type name rel ", worth: closed),
+    rule(elements: " input button ol ul li source ", names: " type ", worth: words),
+    rule(elements: "*", names: " href src action formaction cite poster background longdesc xlink:href ", worth: address),
+    rule(elements: "*", names: " srcset imagesrcset ", worth: several),
+    rule(elements: "*", names: " style ", worth: number),
+    rule(
+        elements: "*",
+        names: " abbr accept accesskey align alt autocomplete border class color cols colspan coords datetime dir dirname download draggable enterkeyhint for form headers height hidden high hreflang id inputmode itemprop itemtype kind label lang list low max maxlength media min minlength name nonce open optimum pattern placeholder property radiogroup rel role rows rowspan scope shape size sizes slot span spellcheck srclang start step summary tabindex target title translate usemap value width wrap ",
+        worth: words,
+    ),
+    rule(elements: "*", names: " x y x1 x2 y1 y2 cx cy r rx ry dx dy d points transform viewbox opacity stroke-width font-size text-anchor ", worth: words),
+]
+
+// In front of a place these may be what an address begins with.
+const SCHEMES: string = " http https mailto tel sms "
+
+// A `link` with one of these for its `rel` runs nothing, so its address may come from a value.
+const QUIET: string = " alternate author canonical help icon license next prev search "
+
+fn has_word(list: str, word: str) -> bool needs { alloc } { contains(list, " {word} ") }
+
+// What an attribute takes, by its name in small letters.
+fn worth_of(element: i64, name: str, use: use) -> worth needs { alloc }
+    example worth_of(-1, "href", nothing) == address and worth_of(0, "src", nothing) == loaded and worth_of(-1, "onclick", nothing) == closed
+    example worth_of(-1, "data-price", nothing) == words and worth_of(-1, "data-imgsrc", nothing) == address and worth_of(-1, "data-on-click", nothing) == closed
+    example worth_of(-1, "hx-get", nothing) == closed and worth_of(10, "content", known) == words and worth_of(10, "content", nothing) == closed
+    example worth_of(11, "href", nothing) == loaded and worth_of(11, "href", known) == address
+{
+    if starts_with(name, "aria-") { return words }
+    if starts_with(name, "data-") {
+        // Libraries run what is in the first.
+        if starts_with(name, "data-on") { return closed }
+        for s in ["url", "uri", "href", "src", "link", "action"] { if contains(name, s) { return address } }
+        return words
+    }
+    let tag = if element >= 0 { copy ELEMENTS[element] } else { "" }
+    if tag == "meta" and name == "content" { return if use == known { words } else { closed } }
+    if tag == "link" and name == "href" and use == known { return address }
+    for r in RULES { if (r.elements == "*" or tag != "" and has_word(r.elements, tag)) and has_word(r.names, name) { return r.worth } }
+    closed
+}
+
+// How it is told in a message.
+fn where_of(s: state) -> string needs {} {
+    match s.at {
+        between => "between tags",
+        in_tag | after_value => "in a tag",
+        in_value => "in an attribute",
+        in_title => "in a title or a text area",
+        in_script => "in a script",
+        in_raw => "in what is no HTML",
+        in_comment => "in a comment",
+    }
+}
+
+// What is wrong, by the byte in the text that is looked at.
+type flaw = enum { refused(i64, string) }
+
+// How a value is written that stands here, and what comes after it. Fails with the reason if none may.
+//
+// A loop is judged again if it comes round otherwise than it began, so what is asked may already be an answer.
+fn judge(s: mut state, asked: how) -> how fails flaw needs { alloc } {
+    if asked == as_asked_lines { fail refused(0, "`lines` is for plain text") }
+    if asked == as_asked_unsafe or asked == as_it_is {
+        if s.at != between { fail refused(0, "`unsafe` is for between tags only, and this is {where_of(s)}") }
+        return as_it_is
+    }
+    match s.at {
+        between | in_title => as_text,
+        in_tag | after_value => { fail refused(0, "no value can stand for the name of an attribute, or for one without quotes") },
+        in_comment => { fail refused(0, "no value can stand in a comment") },
+        in_raw => { fail refused(0, "no value can stand in what a browser does not read as HTML") },
+        in_value => try judge_value(mut s),
+        in_script => {
+            let is_data = s.language == data
+            if s.language == unknown { fail refused(0, "a value can stand only in a script whose `type` is known here") }
+            match s.script {
+                wants | may_want => { },
+                fresh => if not is_data { fail refused(0, "in a script a value stands only where an expression does, such as behind a `=`") },
+                in_text => { fail refused(0, "a value brings its own quotes, so write it without any") },
+                in_template | in_line | in_block | in_regex | in_class => { fail refused(0, "no value can stand in a remark, a pattern or a text in backticks of a script") },
+                begins | got | dotted | ended => { fail refused(0, "in a script a value stands only where an expression does, such as behind a `=`") },
+                unsure => { fail refused(0, "what stands before this in the script can be read in two ways, so put the value into a script of its own") },
+            }
+            s.script = got
+            s.in_word = false
+            if is_data { as_data } else { as_script }
+        },
+    }
+}
+
+fn judge_value(s: mut state) -> how fails flaw needs { alloc } {
+    match s.value {
+        words => as_text,
+        number => as_number,
+        closed => { fail refused(0, "no value can stand in this attribute: it is code, or not known here") },
+        address | loaded | several => match s.part {
+            unsure => { fail refused(0, "what stands before this in the address does not say what kind it is") },
+            start => match s.value {
+                address => {
+                    s.part = segment
+                    as_address
+                },
+                words | loaded | several | number | closed => { fail refused(0, "this address has to begin in the template, with a `/` or its host") },
+            },
+            host => {
+                if s.value == loaded { fail refused(0, "from which host this is loaded has to stand in the template") }
+                as_part
+            },
+            segment | behind => as_part,
+        },
+    }
+}
+
+// Where both ways through a branch lead to, or nothing if a place behind them could be in either.
+fn joined(a: state, b: state) -> option[state] needs {} {
+    if a == b { return some(a) }
+    var s = a
+    var t = b
+    if (s.at == in_tag or s.at == after_value) and (t.at == in_tag or t.at == after_value) {
+        s.at = after_value
+        t.at = after_value
+    }
+    if s.at == in_value and t.at == in_value and s.part != t.part {
+        s.part = if (s.part == segment or s.part == behind) and (t.part == segment or t.part == behind) { segment } else { unsure }
+        t.part = s.part
+    }
+    if s.at == in_script and t.at == in_script {
+        s.script = if s.script == t.script and s.quote == t.quote { s.script } else if is_code(s.script) and is_code(t.script) { ended } else { unsure }
+        s.in_word = s.in_word or t.in_word
+        s.before = if s.before == t.before { s.before } else { ended }
+        t.script = s.script
+        t.in_word = s.in_word
+        t.before = s.before
+        if s.script == unsure { s.quote = 0 }
+        t.quote = s.quote
+    }
+    if s == t { some(s) } else { none }
+}
+
+fn is_code(s: script) -> bool needs {} {
+    match s {
+        fresh | begins | wants | may_want | got | dotted | ended => true,
+        in_text | in_template | in_line | in_block | in_regex | in_class | unsure => false,
+    }
+}
+
+const PARTED: string = "the ways through this end in different places, so nobody knows where what follows stands"
+
+fn settle(nodes: mut vec[node], s: mut state, pages: slice[page], left: mut i64) fails template_err needs { alloc } {
+    for mut n in nodes {
+        let of = n.of
+        let at = n.at
+        left -= 1 + match n.is { said(text) => len(text), _ => 0 }
+        if left < 0 { fail misread_in(pages[of], at, "the templates are too large") }
+        match mut n.is {
+            said(text) => scan(text, mut s) catch why { match why { refused(k, what) => { fail misread_in(pages[of], at + k, what) } } },
+            place(_, _, how) => { how = judge(mut s, how) catch why { match why { refused(_, what) => { fail misread_in(pages[of], at, what) } } } },
+            put(_) => if s != START { fail misread_in(pages[of], at, "a template can be included between tags only, and this is {where_of(s)}") },
+            hole(_, inner) | row(inner) => try settle(mut inner, mut s, pages, mut left),
+            branch(_, then, other) => {
+                var t = s
+                try settle(mut then, mut s, pages, mut left)
+                try settle(mut other, mut t, pages, mut left)
+                s = match joined(s, t) { some(x) => x, none => { fail misread_in(pages[of], at, PARTED) } }
+            },
+            loop(_, _, each, middle, nobody) => {
+                let first = s
+                var begin = s
+                // What comes round again may begin elsewhere than the first time, and after that nowhere new.
+                for _ in 0..4 {
+                    s = begin
+                    try settle(mut each, mut s, pages, mut left)
+                    var round = s
+                    try settle(mut middle, mut round, pages, mut left)
+                    let all_rounds = match joined(begin, round) { some(x) => x, none => { fail misread_in(pages[of], at, PARTED) } }
+                    if all_rounds == begin { break }
+                    begin = all_rounds
+                }
+                var t = first
+                try settle(mut nobody, mut t, pages, mut left)
+                s = match joined(s, t) { some(x) => x, none => { fail misread_in(pages[of], at, PARTED) } }
+            },
+        }
+    }
+}
+
+// In plain text nothing is to be known.
+fn settle_plain(nodes: mut vec[node], pages: slice[page]) fails template_err needs { alloc } {
+    for mut n in nodes {
+        let of = n.of
+        let at = n.at
+        match mut n.is {
+            place(_, _, how) => {
+                if how == as_asked_unsafe { fail misread_in(pages[of], at, "`unsafe` is for HTML") }
+                how = if how == as_asked_lines { as_it_is } else { as_line }
+            },
+            hole(_, inner) | row(inner) => try settle_plain(mut inner, pages),
+            branch(_, a, b) => {
+                try settle_plain(mut a, pages)
+                try settle_plain(mut b, pages)
+            },
+            loop(_, _, a, b, c) => {
+                try settle_plain(mut a, pages)
+                try settle_plain(mut b, pages)
+                try settle_plain(mut c, pages)
+            },
+            said(_) | put(_) => { },
+        }
+    }
+}
+
+const CUT: string = "a tag, or its name, cannot be cut here"
+
+// Whether this is there, which is given in small letters.
+fn starts_at(v: str, i: i64, what: str) -> bool needs {}
+    requires i >= 0 and i <= len(v)
+{
+    if len(what) > len(v) - i { return false }
+    for k in 0..len(what) { if small(v[i + k]) != what[k] { return false } }
+    true
+}
+
+fn small(b: u8) -> u8 needs {} { if b >= 'A' and b <= 'Z' { b + 32 } else { b } }
+
+// Whether a text can be cut here.
+fn is_edge(v: str, at: i64) -> bool needs {} { at >= 0 and at <= len(v) and (at == len(v) or v[at] & 0xc0 != 0x80) }
+
+fn past_blanks(v: str, from: i64) -> i64 needs {}
+    requires from >= 0
+{
+    var i = from
+    while i < len(v) and is_blank(v[i]) { i += 1 }
+    i
+}
+
+fn past_tag_name(v: str, from: i64) -> i64 needs {}
+    requires from >= 0
+{
+    var i = from
+    while i < len(v) and (is_letter(v[i]) or is_digit(v[i]) or v[i] == '-' or v[i] == ':' or v[i] == '_') { i += 1 }
+    i
+}
+
+fn find_from(v: str, from: i64, what: str) -> option[i64] needs {}
+    requires is_edge(v, from)
+{
+    match find(v[from..len(v)], what) { some(k) => some(from + k), none => none }
+}
+
+// Goes on over a text of the template.
+fn scan(v: str, s: mut state) fails flaw needs { alloc } {
+    var i = 0
+    while i < len(v) {
+        i = match s.at {
+            between => try scan_between(v, i, mut s),
+            in_tag | after_value => try scan_tag(v, i, mut s),
+            in_value => try scan_value(v, i, mut s),
+            in_title | in_raw => try scan_raw(v, i, mut s),
+            in_script => try scan_script(v, i, mut s),
+            in_comment => try scan_comment(v, i, mut s),
+        }
+    }
+}
+
+fn scan_between(v: str, from: i64, s: mut state) -> i64 fails flaw needs { alloc }
+    requires is_edge(v, from)
+{
+    let i = match find_from(v, from, "<") { some(k) => k, none => { return len(v) } }
+    if starts_at(v, i, "<!--") {
+        if i + 4 == len(v) or v[i + 4] == '-' and i + 5 == len(v) { fail refused(i, "the beginning of a comment cannot be cut here") }
+        if starts_at(v, i + 4, ">") or starts_at(v, i + 4, "->") { fail refused(i, "a browser ends this comment at once") }
+        s.at = in_comment
+        return i + 4
+    }
+    if starts_at(v, i, "<!doctype") {
+        match find_from(v, i, ">") { some(k) => { return k + 1 }, none => { fail refused(i, CUT) } }
+    }
+    let is_end = starts_at(v, i, "</")
+    let name = if is_end { i + 2 } else { i + 1 }
+    if name >= len(v) or not is_letter(v[name]) { fail refused(i, "no tag begins like this; as a sign it is `&lt;`") }
+    let to = past_tag_name(v, name)
+    if is_end {
+        let last = past_blanks(v, to)
+        if last == len(v) { fail refused(i, CUT) }
+        if v[last] != '>' { fail refused(last, "`>` has to be here") }
+        return last + 1
+    }
+    if to < len(v) and not is_blank(v[to]) and v[to] != '/' and v[to] != '>' { fail refused(to, "this is no name of a tag") }
+    s.element = -1
+    let tag = ascii_lower(v[name..to])
+    for k in 0..len(ELEMENTS) { if ELEMENTS[k] == tag { s.element = k } }
+    if s.element == PLAINTEXT { fail refused(i, "nothing ends a `plaintext`") }
+    s.at = after_value
+    to
+}
+
+fn end_tag(s: mut state) needs {} {
+    let element = s.element
+    let language = s.language
+    s = START
+    if element < 0 or element >= RAW { return }
+    s.element = element
+    s.language = language
+    s.at = if element == 0 { in_script } else if element <= 2 { in_title } else { in_raw }
+}
+
+fn scan_tag(v: str, from: i64, s: mut state) -> i64 fails flaw needs { alloc }
+    requires is_edge(v, from) and s.element < len(ELEMENTS)
+{
+    let i = past_blanks(v, from)
+    if i > from { s.at = in_tag }
+    if i == len(v) { return i }
+    if v[i] == '>' {
+        end_tag(mut s)
+        return i + 1
+    }
+    if v[i] == '/' {
+        if not starts_at(v, i, "/>") { fail refused(i, "`/>` has to be here") }
+        if s.element >= 0 and s.element < RAW { fail refused(i, "only in pictures `/>` ends a tag like this, so give it an end of its own") }
+        s = START
+        return i + 2
+    }
+    if s.at == after_value { fail refused(i, "a blank has to be here") }
+    var to = i
+    while to < len(v) and not is_blank(v[to]) and not is_some(bytes.find_byte(bytes("/>=\"'<`"), v[to])) { to += 1 }
+    if to == i { fail refused(i, "the name of an attribute has to be here") }
+    let name = ascii_lower(v[i..to])
+    if ELEMENTS[max(s.element, 0)] == "meta" {
+        let now = if name == "http-equiv" { acts } else if has_word(" name property itemprop ", name) { known } else { s.use }
+        if s.use != nothing and now != s.use { fail refused(i, "a `meta` with `http-equiv` has no name besides") }
+        s.use = now
+    }
+    let is = past_blanks(v, to)
+    if is == len(v) or v[is] != '=' {
+        if s.element == 0 and name == "type" { s.language = unknown }
+        s.at = if to == len(v) { after_value } else { in_tag }
+        return to
+    }
+    let begin = past_blanks(v, is + 1)
+    if begin == len(v) { fail refused(i, "the value of an attribute has to stand in quotes") }
+    if v[begin] == '"' or v[begin] == '\'' {
+        s.at = in_value
+        s.quote = v[begin]
+        s.value = worth_of(s.element, name, s.use)
+        s.part = start
+        if ELEMENTS[max(s.element, 0)] == "link" and name == "rel" and s.use == nothing {
+            let end = bytes.find_byte(bytes(v)[begin + 1..len(v)], s.quote)
+            s.use = match end { some(k) => if has_word(QUIET, ascii_lower(v[begin + 1..begin + 1 + k])) { known } else { acts }, none => acts }
+        }
+        if s.element == 0 and name == "type" {
+            let end = bytes.find_byte(bytes(v)[begin + 1..len(v)], s.quote)
+            s.language = match end { some(k) => language_of(v[begin + 1..begin + 1 + k]), none => unknown }
+        }
+        return begin + 1
+    }
+    var end = begin
+    while end < len(v) and not is_blank(v[end]) and v[end] != '>' {
+        if is_some(bytes.find_byte(bytes("\"'=<`"), v[end])) { fail refused(end, "a value with this sign has to stand in quotes") }
+        end += 1
+    }
+    if end == begin { fail refused(i, "the value of an attribute has to stand in quotes") }
+    if s.element == 0 and name == "type" { s.language = language_of(v[begin..end]) }
+    s.at = after_value
+    end
+}
+
+// Of a script, by its `type`.
+fn language_of(kind: str) -> language needs { alloc } {
+    match ascii_lower(kind) {
+        "" | "module" | "text/javascript" | "application/javascript" => js,
+        "application/json" | "application/ld+json" => data,
+        _ => unknown,
+    }
+}
+
+fn scan_value(v: str, from: i64, s: mut state) -> i64 fails flaw needs { alloc }
+    requires is_edge(v, from)
+{
+    let to = match bytes.find_byte(bytes(v)[from..len(v)], s.quote) { some(k) => from + k, none => len(v) }
+    let is_address = s.value == address or s.value == loaded
+    let had = s.part
+    if s.value == several {
+        // Each blank or comma may begin another one.
+        var i = from
+        for k in from..to {
+            if is_blank(v[k]) or v[k] == ',' {
+                s.part = start
+                i = k + 1
+            }
+        }
+        s.part = part_after(s.part, v[i..to])
+    } else if is_address {
+        s.part = part_after(s.part, v[from..to])
+    }
+    if had == segment and s.part == unsure { fail refused(from, "this would make the kind of the address of what stands before it") }
+    if to == len(v) { return to }
+    s.at = after_value
+    s.quote = 0
+    s.value = words
+    s.part = start
+    to + 1
+}
+
+// How far an address is behind this text.
+fn part_after(before: part, s: str) -> part needs { alloc }
+    example part_after(start, "/a") == behind and part_after(start, "a") == segment and part_after(start, " ") == start and part_after(start, "java") == segment
+    example part_after(start, "https://") == host and part_after(start, "https://a/") == behind and part_after(start, "//a") == host and part_after(start, "?") == behind
+    example part_after(start, "javascript:f(") == unsure and part_after(segment, ":") == unsure and part_after(start, "javascript&colon;") == unsure
+{
+    if before == unsure or before == behind { return before }
+    let from = if before == start { past_blanks(s, 0) } else { 0 }
+    let v = s[from..len(s)]
+    if v == "" { return before }
+    if before == host { return part_in_host(v) }
+    // A browser takes a `\` for a `/`.
+    if contains(v, "\\") { return unsure }
+    if before == start and starts_with(v, "//") { return part_in_host(v[2..len(v)]) }
+    let i = match bytes.find_any(bytes(v), bytes(":/?#&")) { some(k) => k, none => { return segment } }
+    if v[i] == '&' { return unsure }
+    if v[i] != ':' { return behind }
+    let scheme = ascii_lower(v[0..i])
+    if before != start or not has_word(SCHEMES, scheme) { return unsure }
+    if scheme != "http" and scheme != "https" { return behind }
+    if starts_with(v[i + 1..len(v)], "//") { part_in_host(v[i + 3..len(v)]) } else { unsure }
+}
+
+fn part_in_host(v: str) -> part needs { alloc } {
+    if contains(v, "\\") or contains(v, "&") and not is_some(bytes.find_any(bytes(v), bytes("/?#"))) { unsure } else if is_some(bytes.find_any(bytes(v), bytes("/?#"))) { behind } else { host }
+}
+
+// Where the end tag of what is no HTML begins and what is behind it, or -1 for both.
+type closing = copy struct { from: i64, to: i64 }
+
+// Fails if what may be the beginning of that tag is cut.
+fn find_closing(v: str, from: i64, element: i64) -> closing fails flaw needs { alloc }
+    requires is_edge(v, from) and element >= 0 and element < RAW
+{
+    let tag = "</{ELEMENTS[element]}"
+    var i = from
+    while true {
+        i = match find_from(v, i, "<") { some(k) => k, none => { return closing(from: -1, to: -1) } }
+        let end = i + len(tag)
+        if end >= len(v) and text.same_letters(v[i..len(v)], tag[0..len(v) - i]) { fail refused(i, "this could begin the end of `{ELEMENTS[element]}`, so nothing can follow it here but a blank or the rest") }
+        if starts_at(v, i, tag) and (is_blank(v[end]) or v[end] == '/' or v[end] == '>') {
+            let last = past_blanks(v, end)
+            if last == len(v) or v[last] != '>' { fail refused(i, "`>` has to be here") }
+            return closing(from: i, to: last + 1)
+        }
+        if element == 1 or element == 2 { fail refused(i, "there are no tags in `{ELEMENTS[element]}`; as a sign it is `&lt;`") }
+        i += 1
+    }
+}
+
+fn scan_raw(v: str, from: i64, s: mut state) -> i64 fails flaw needs { alloc }
+    requires is_edge(v, from) and s.element >= 0 and s.element < RAW
+{
+    let end = try find_closing(v, from, s.element)
+    if end.from < 0 { return len(v) }
+    s = START
+    end.to
+}
+
+fn scan_comment(v: str, from: i64, s: mut state) -> i64 fails flaw needs { alloc }
+    requires is_edge(v, from) and from < len(v)
+{
+    let end = match find_from(v, from, "--") {
+        some(k) => k,
+        none => {
+            if v[len(v) - 1] == '-' { fail refused(len(v) - 1, "this could begin the end of the comment") }
+            return len(v)
+        },
+    }
+    if not starts_at(v, end, "-->") { fail refused(end, "`--` in a comment has to be its end, `-->`") }
+    s = START
+    end + 3
+}
+
+// ---- Scripts
+//
+// Only as much of the language as is needed to tell where an expression comes. What could be read in two ways makes all of the
+// script behind it `unsure`, and no value stands there.
+
+const HIDDEN: string = "with `<!--` in it a browser may not see the end of a script"
+
+fn scan_script(v: str, from: i64, s: mut state) -> i64 fails flaw needs { alloc }
+    requires is_edge(v, from)
+{
+    let end = try find_closing(v, from, 0)
+    let code = v[from..if end.from < 0 { len(v) } else { end.from }]
+    match find(code, "<!--") { some(k) => { fail refused(from + k, HIDDEN) }, none => { } }
+    if starts_with(code, "!--") or end.from < 0 and (ends_with(code, "<!") or ends_with(code, "<!-")) { fail refused(from, HIDDEN) }
+    if end.from >= 0 {
+        s = START
+        return end.to
+    }
+    // Two parts of the template may make one word, or one sign of two.
+    if code != "" and s.in_word and is_in_word(code[0]) { s.script = unsure }
+    s.in_word = false
+    var i = 0
+    while i < len(code) { i = scan_code(code, i, mut s) }
+    len(v)
+}
+
+fn is_in_word(b: u8) -> bool needs {} { is_letter(b) or is_digit(b) or b == '_' or b == '$' }
+
+// Goes on over one sign or word of a script.
+fn scan_code(v: str, i: i64, s: mut state) -> i64 needs { alloc }
+    requires i >= 0 and i < len(v)
+{
+    let b = v[i]
+    let is_last = i + 1 == len(v)
+    match s.script {
+        unsure => { return len(v) },
+        in_text | in_template | in_regex | in_class => {
+            if b == '\\' {
+                if is_last { s.script = unsure }
+                return i + 2
+            }
+            if s.script == in_text {
+                if b == s.quote {
+                    s.script = got
+                    s.quote = 0
+                } else if b == '\n' or b == '\r' {
+                    s.script = unsure
+                }
+            } else if s.script == in_template {
+                // What is between the braces is a script again, and that may have such a text in it.
+                if b == '$' and (is_last or v[i + 1] == '\{') { s.script = unsure } else if b == '`' { s.script = got }
+            } else if b == '\n' or b == '\r' {
+                s.script = unsure
+            } else if b == '[' {
+                s.script = in_class
+            } else if b == ']' {
+                s.script = in_regex
+            } else if b == '/' and s.script == in_regex {
+                s.script = got
+                s.in_word = is_last
+            }
+            return i + 1
+        },
+        // These two signs also end a line there: U+2028 and U+2029.
+        in_line => {
+            if b == '\n' or b == '\r' { s.script = s.before } else if b == 0xe2 { s.script = unsure }
+            return i + 1
+        },
+        in_block => {
+            if starts_at(v, i, "*/") {
+                s.script = s.before
+                return i + 2
+            }
+            if b == '*' and is_last { s.script = unsure }
+            return i + 1
+        },
+        fresh | begins | wants | may_want | got | dotted | ended => { },
+    }
+    if is_blank(b) { return i + 1 }
+    if is_in_word(b) {
+        var to = i
+        while to < len(v) and is_in_word(v[to]) { to += 1 }
+        s.script = if s.script == dotted { got } else { after_word(v[i..to]) }
+        s.in_word = to == len(v)
+        return to
+    }
+    if b == '/' {
+        if starts_at(v, i, "//") or starts_at(v, i, "/*") {
+            s.before = s.script
+            s.script = if v[i + 1] == '/' { in_line } else { in_block }
+            return i + 2
+        }
+        s.script = if is_last { unsure } else {
+            match s.script {
+                fresh | begins | wants => in_regex,
+                got => wants,
+                may_want | dotted | ended | unsure | in_text | in_template | in_line | in_block | in_regex | in_class => unsure,
+            }
+        }
+        return i + 1
+    }
+    if starts_at(v, i, "...") {
+        s.script = wants
+        return i + 3
+    }
+    if starts_at(v, i, "++") or starts_at(v, i, "--") {
+        s.script = if starts_at(v, i, "-->") { unsure } else { ended }
+        return i + 2
+    }
+    s.script = match b {
+        '"' | '\'' => {
+            s.quote = b
+            in_text
+        },
+        '`' => in_template,
+        ';' | '\{' => begins,
+        ')' | '}' => ended,
+        ']' => got,
+        '.' => dotted,
+        '=' | '(' | '[' | ',' | ':' | '?' | '&' | '|' | '+' | '-' | '*' | '%' | '<' | '>' | '!' | '~' | '^' => wants,
+        // `@` and `#` begin names, a `\` may write any sign, and the rest is not of ASCII.
+        _ => unsure,
+    }
+    i + 1
+}
+
+fn after_word(word: str) -> script needs {} {
+    match word {
+        "return" | "typeof" | "case" | "in" | "void" | "throw" | "delete" | "instanceof" | "new" | "default" | "extends" => wants,
+        "of" | "await" | "yield" => may_want,
+        "else" | "do" => begins,
+        _ => got,
+    }
+}
+
+// ---- Filling
+
+// What a name stands for that is no member of the values: the places on the way there from the top.
+type binding = struct { name: string, way: vec[i64] }
+
+// What the templates are filled with, and how deep they are in each other.
+type filler = struct { names: vec[binding], depth: i64, out: string }
+
+// The template with this name, with the values in its places. A name means the item of the innermost loop that is called so, and
+// otherwise a member of `values`.
+pub fn fill(t: template, name: str, values: json) -> string fails template_err needs { alloc } {
+    let i = with k = lookup(t.names, name) { k } else { fail no_template(copy name) }
+    var f = filler(names: [], depth: 0, out: "")
+    try put_nodes(t, t.pages[i].nodes, values, mut f)
+    replace(mut f.out, "")
+}
+
+fn spot_of(t: template, n: node) -> spot needs { alloc } { spot_in(t.pages[n.of].name, t.pages[n.of].text, n.at) }
+
+fn put_nodes(t: template, nodes: slice[node], values: json, f: mut filler) fails template_err needs { alloc } {
+    for n in nodes {
+        match n.is {
+            said(s) => append(mut f.out, s),
+            place(way, instead, how) => with v = value_at(values, f.names, way) {
+                if not has_something(v) and is_some(instead) { try put_value(t, n, way, text(unwrap_or(copy instead, "")), how, mut f.out) } else { try put_value(t, n, way, v, how, mut f.out) }
+            } else {
+                match instead {
+                    some(s) => try put_value(t, n, way, text(copy s), how, mut f.out),
+                    none => { fail absent(spot_of(t, n), join(way, ".")) },
+                }
+            },
+            branch(q, then, other) => try put_nodes(t, if try holds(t, n, q, values, f.names) { then } else { other }, values, mut f),
+            loop(name, way, each, middle, nobody) => {
+                let size = try length_at(t, n, way, values, f.names)
+                if size == 0 { try put_nodes(t, nobody, values, mut f) }
+                var places = place_of(values, f.names, way)
+                push(mut places, 0)
+                push(mut f.names, binding(name: copy name, way: move places))
+                for i in 0..size {
+                    if i > 0 { try put_nodes(t, middle, values, mut f) }
+                    let last = len(f.names) - 1
+                    f.names[last].way[len(f.names[last].way) - 1] = i
+                    try put_nodes(t, each, values, mut f)
+                }
+                _ = pop(mut f.names)
+            },
+            put(k) => {
+                if f.depth == DEEPEST { fail too_deep(spot_of(t, n)) }
+                f.depth += 1
+                try put_nodes(t, t.pages[k].nodes, values, mut f)
+                f.depth -= 1
+            },
+            hole(_, inner) | row(inner) => try put_nodes(t, inner, values, mut f),
+        }
+    }
+}
+
+// Which binding a name means, or -1.
+fn bound(names: slice[binding], name: str) -> i64 needs {} {
+    var i = len(names) - 1
+    while i >= 0 and names[i].name != name { i -= 1 }
+    i
+}
+
+fn value_at(values: json, names: slice[binding], way: slice[string]) -> json? from values needs {}
+    requires len(way) > 0
+{
+    let i = bound(names, way[0])
+    if i < 0 { member_at(values, way) } else { member_at(json_at(values, names[i].way), way[1..len(way)]) }
+}
+
+fn member_at(v: json, way: slice[string]) -> json? from v needs {} {
+    if len(way) == 0 { return some(v) }
+    with x = json.member_called(v, way[0]) { return member_at(x, way[1..len(way)]) } else { }
+    none
+}
+
+// What is there by its places in lists and objects, which `place_of` has found.
+fn json_at(v: json, way: slice[i64]) -> json from v needs {} {
+    if len(way) == 0 { return v }
+    match v {
+        list(items) => if way[0] >= 0 and way[0] < len(items) { json_at(items[way[0]], way[1..len(way)]) } else { v },
+        object(members) => if way[0] >= 0 and way[0] < len(members) { json_at(members[way[0]].value, way[1..len(way)]) } else { v },
+        null | truth(_) | number(_) | text(_) => v,
+    }
+}
+
+// The places on the way to what `value_at` finds.
+fn place_of(values: json, names: slice[binding], way: slice[string]) -> vec[i64] needs { alloc }
+    requires len(way) > 0
+{
+    let i = bound(names, way[0])
+    var places: vec[i64] = if i < 0 { [] } else { copy names[i].way }
+    for name in way[if i < 0 { 0 } else { 1 }..len(way)] { push(mut places, member_place(json_at(values, places), name)) }
+    places
+}
+
+fn member_place(v: json, name: str) -> i64 needs {} {
+    match v {
+        object(members) => { for i in 0..len(members) { if members[i].name == name { return i } } },
+        null | truth(_) | number(_) | text(_) | list(_) => { },
+    }
+    0
+}
+
+fn has_something(v: json) -> bool needs {} {
+    match v {
+        null => false,
+        text(s) => s != "",
+        list(items) => len(items) > 0,
+        truth(_) | number(_) | object(_) => true,
+    }
+}
+
+fn not_so(t: template, n: node, way: slice[string], wanted: str, v: json) -> template_err needs { alloc } {
+    match v {
+        null => absent(spot_of(t, n), join(way, ".")),
+        truth(_) | number(_) | text(_) | list(_) | object(_) => misshapen(spot_of(t, n), join(way, "."), "expected {wanted}, and this is {json.kind(v)}"),
+    }
+}
+
+fn holds(t: template, n: node, q: question, values: json, names: slice[binding]) -> bool fails template_err needs { alloc } {
+    with v = value_at(values, names, q.way) {
+        let is = match q.asks {
+            has => has_something(v),
+            is_so => match v { truth(b) => b, _ => { fail not_so(t, n, q.way, "true or false", v) } },
+            equals(s) => match v { text(x) => x == s, _ => { fail not_so(t, n, q.way, "a text", v) } },
+        }
+        is != q.is_not
+    } else {
+        if q.asks != has { fail absent(spot_of(t, n), join(q.way, ".")) }
+        q.is_not
+    }
+}
+
+fn length_at(t: template, n: node, way: slice[string], values: json, names: slice[binding]) -> i64 fails template_err needs { alloc } {
+    with v = value_at(values, names, way) {
+        match v { list(items) => len(items), _ => { fail not_so(t, n, way, "a list", v) } }
+    } else {
+        fail absent(spot_of(t, n), join(way, "."))
+    }
+}
+
+fn put_value(t: template, n: node, way: slice[string], v: json, how: how, out: mut string) fails template_err needs { alloc } {
+    match how {
+        as_script | as_data => {
+            match v { null => { fail not_so(t, n, way, "a value", v) }, _ => { } }
+            put_data(json.written(v, compact) catch e { fail misshapen(spot_of(t, n), join(way, "."), "{e}") }, how == as_script, mut out)
+            return
+        },
+        as_text | as_part | as_address | as_number | as_line | as_it_is | as_asked | as_asked_unsafe | as_asked_lines => { },
+    }
+    let s = match v {
+        text(s) => copy s,
+        number(x) => copy json.digits(x),
+        truth(b) => "{b}",
+        null | list(_) | object(_) => { fail not_so(t, n, way, "a text", v) },
+    }
+    match how {
+        as_text => put_escaped(s, mut out),
+        as_part => append(mut out, url.encode(s)),
+        as_address => put_escaped(address_of(s), mut out),
+        as_number => match v { number(_) => append(mut out, s), _ => { fail not_so(t, n, way, "a number", v) } },
+        as_line => {
+            if has_line_end(s) { fail misshapen(spot_of(t, n), join(way, "."), "it has more than one line, for which the place has to say `lines`") }
+            append(mut out, s)
+        },
+        as_it_is | as_script | as_data | as_asked | as_asked_unsafe | as_asked_lines => append(mut out, s),
+    }
+}
+
+fn put_escaped(s: str, out: mut string) needs { alloc } {
+    var from = 0
+    for i in 0..len(s) {
+        let as_sign = match s[i] {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&#34;",
+            '\'' => "&#39;",
+            0 => "\u{fffd}",
+            _ => continue,
+        }
+        append(mut out, s[from..i])
+        append(mut out, as_sign)
+        from = i + 1
+    }
+    append(mut out, s[from..len(s)])
+}
+
+// A whole address from elsewhere. What is there instead of one that is not `http`, `https`, `mailto` or part of this site leads
+// nowhere.
+const NOWHERE: string = "about:invalid"
+
+fn address_of(s: str) -> string needs { alloc }
+    example address_of("/a b?c=ü&d#e") == "/a%20b?c=%C3%BC&d#e" and address_of("HTTPS://a.b") == "HTTPS://a.b" and address_of("a/b:c") == "a/b:c"
+    example address_of("javascript:f()") == NOWHERE and address_of(" java\nscript:f()") == NOWHERE and address_of("data:text/html,x") == NOWHERE
+    example address_of("\\\\a.b") == "%5C%5Ca.b" and address_of("a\"b") == "a%22b"
+{
+    match bytes.find_any(bytes(s), bytes(":/?#")) {
+        some(i) => if s[i] == ':' and not has_word(" http https mailto ", ascii_lower(s[0..i])) { return NOWHERE },
+        none => { },
+    }
+    var out = ""
+    var from = 0
+    for i in 0..len(s) {
+        let b = s[i]
+        if is_letter(b) or is_digit(b) or is_some(bytes.find_byte(bytes("-._~:/?#[]@!$&'()*+,;=%"), b)) { continue }
+        if i > from { append(mut out, s[from..i]) }
+        append(mut out, "%{text.pad_start(ascii_upper(numbers.in_base(u64(b), 16)), 2, "0")}")
+        from = i + 1
+    }
+    if from < len(s) { append(mut out, s[from..len(s)]) }
+    out
+}
+
+// JSON for a script. None of these signs is in it but within texts, so no tag and no comment can begin. A blank on each side keeps
+// a number from what is beside it.
+fn put_data(s: str, is_script: bool, out: mut string) needs { alloc } {
+    var data = copy s
+    // As it is this name would change what kind of object it is in, and in brackets it is one like others.
+    if is_script { for sign in ["\{", ","] { data = replace_all(data, "{sign}\"__proto__\":", "{sign}[\"__proto__\"]:") } }
+    let is_quoted = starts_with(data, "\"")
+    if not is_quoted { append(mut out, " ") }
+    var from = 0
+    for i in 0..len(data) {
+        // U+2028 and U+2029 end a line in old browsers.
+        let is_end = data[i] == 0xe2 and data[i + 1] == 0x80 and (data[i + 2] == 0xa8 or data[i + 2] == 0xa9)
+        let as_sign = match data[i] {
+            '<' => "\\u003c",
+            '>' => "\\u003e",
+            '&' => "\\u0026",
+            _ => if is_end { if data[i + 2] == 0xa8 { "\\u2028" } else { "\\u2029" } } else { continue },
+        }
+        append(mut out, data[from..i])
+        append(mut out, as_sign)
+        from = if is_end { i + 3 } else { i + 1 }
+    }
+    append(mut out, data[from..len(data)])
+    if not is_quoted { append(mut out, " ") }
+}
+
+// All that some reader takes for the end of a line.
+fn has_line_end(s: str) -> bool needs {}
+    example has_line_end("a\nb") and has_line_end("a\u{2028}") and has_line_end("\u{85}") and not has_line_end("a\tü")
+{
+    for c in utf8.chars(s) { if c >= 0x0a and c <= 0x0d or c == 0x85 or c == 0x2028 or c == 0x2029 { return true } }
+    false
+}

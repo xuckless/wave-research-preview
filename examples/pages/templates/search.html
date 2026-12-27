@@ -1,0 +1,6 @@
+{{inside layout}}
+{{fill title}}{{if has asked}}{{asked}} - {{end}}Search{{end}}
+{{fill main}}<form action="/search"><input name="q" value="{{asked}}" {{if not has asked}}autofocus{{end}}></form>
+{{for r in found}}<p><a href="/notes/{{r.id}}">{{r.title}}</a></p>
+{{else}}<p>Nothing is about {{asked or "nothing"}}.</p>
+{{end}}{{if has next}}<a href="?q={{asked}}&amp;from={{next}}">More</a>{{end}}{{end}}
