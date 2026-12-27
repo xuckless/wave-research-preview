@@ -60,9 +60,9 @@ typedef struct { void *data; int64_t len, cap; } wave_list;
 #define INLINE __attribute__((always_inline))
 #ifdef WAVE_MEASURED
 /// `wave facts` looks for the place of each trap in what Clang leaves, so none may be built into the function that traps.
-#define COLD __attribute__((noreturn, noinline, cold, used))
+#define COLD __attribute__((noinline, cold, used))
 #else
-#define COLD __attribute__((noreturn, noinline, cold))
+#define COLD __attribute__((noinline, cold))
 #endif
 /// A C function under the name it has there.
 #define C_NAME(name) __asm__(C_NAME_OF(__USER_LABEL_PREFIX__) name)
