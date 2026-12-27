@@ -1,4 +1,5 @@
 // The check of bodies: every definition of every part, in the order they are written.
+import clauses
 import context
 import doing
 import facts
@@ -69,6 +70,8 @@ pub fn check(p: program) -> checked needs { alloc } {
     var c = context.new(move w)
     var defs: vec[done] = []
     for part in 0..len(p.parts) {
+        c.declares_c = false
+        for item in p.parts[part].tree.items { if item.kind is i_extern(_, _) { c.declares_c = true } }
         for item in p.parts[part].tree.items {
             c.part = part
             _ = replace(mut c.todo, "")
@@ -77,7 +80,13 @@ pub fn check(p: program) -> checked needs { alloc } {
             var printed = true
             match item.kind {
                 i_type(t) => {
-                    if len(t.invariants) == 0 { printed = false } else { context.missing(mut c, "invariant") }
+                    if len(t.invariants) == 0 { printed = false }
+                    for x in t.invariants {
+                        let value = clauses.type_rule(p, mut c, t, x)
+                        var one = bare(low_invariant, replace(mut c.body, hir.new()))
+                        one.fallback = some(value)
+                        push(mut made, move one)
+                    }
                 },
                 i_const(name, _, value) => constant(p, mut c, name, value, mut made),
                 i_fn(f) => function(p, mut c, "{program.module_of(p, part)}", f, mut made),
@@ -263,7 +272,6 @@ fn lower(p: program, c: mut context.cx, module: move string, f: tree.fn_def, id:
     mine.failing = move failing
     if yields { mine.yields = some(ret) }
     context.open(mut c, given, move mine)
-    _ = replace(mut c.fails_like, copy likes)
     c.params = len(f.head.params)
     c.in_function = true
     for i, x in f.head.params {
@@ -277,8 +285,9 @@ fn lower(p: program, c: mut context.cx, module: move string, f: tree.fn_def, id:
         }
         _ = context.declare(mut c, program.text(p, c.part, x.name), x.name.at, ty, origin)
     }
-    if len(f.clauses) > 0 { context.missing(mut c, "contract") }
     let result = context.hidden(mut c, "result", f.head.name.at, ret, hir.origin.o_ref(false))
+    var stated = clauses.clauses(p, mut c, f, id, result)
+    _ = replace(mut c.fails_like, copy likes)
     if f.fallback is some(_) { context.missing(mut c, "c") }
     let nothing = c.usual.unit
     let b = bodies.block(p, mut c, f.body, some(if yields { nothing } else { ret }))
@@ -302,6 +311,11 @@ fn lower(p: program, c: mut context.cx, module: move string, f: tree.fn_def, id:
     let called = world.key(module, program.text(p, c.part, f.head.name))
     var one = bare(low_fn(move called), replace(mut c.body, hir.new()))
     one.result = result
+    append_moved(mut one.pre, replace(mut stated.pre, []))
+    append_moved(mut one.post, replace(mut stated.post, []))
+    append_moved(mut one.audit_pre, replace(mut stated.audit_pre, []))
+    append_moved(mut one.audit_post, replace(mut stated.audit_post, []))
+    for x in stated.examples { push(mut one.examples, shown_case(trapping: x.trapping, value: x.value)) }
     one.block = some(b)
     push(mut made, move one)
     if len(module) == 0 and program.text(p, c.part, f.head.name) == "main" {

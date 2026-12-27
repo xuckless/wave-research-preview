@@ -307,6 +307,9 @@ fn bare(
     if n == "lock" {
         if context.find(c, n) is none { if not lookup.has_fn(c, here, n) { return context.bad(mut c, "E0308", at) } }
     }
+    var after = false
+    if c.moved_in is some(_) { after = true }
+    if n == "old" and len(args) == 1 and not own and after { return old(p, mut c, args[0].value, want, at) }
     if n == "some" and len(args) == 1 {
         if want is some(w) { if context.is_a(c, w, "maybe") { return some_ref(p, mut c, args[0], w, at) } }
     }
@@ -319,6 +322,22 @@ fn bare(
         ct_none => { },
     }
     namespaces.by_argument(p, mut c, n, head_at, move types, args, want, at, marks)
+}
+
+// `old(x)` is evaluated on entry, where parameters are whole and nothing else exists.
+fn old(p: program, c: mut context.cx, x: tree.expr_id, want: option[kinds.ty_id], at: span) -> hir.ex_id needs { alloc } {
+    var later: vec[vec[context.binding]] = []
+    while len(c.scopes) > 1 { insert_at(mut later, 0, pop(mut c.scopes)) }
+    var gone: vec[i64] = []
+    if c.moved_in is some(m) { _ = replace(mut gone, copy m) }
+    c.moved_in = none
+    let e = infer.expr(p, mut c, x, want)
+    c.moved_in = some(move gone)
+    append_moved(mut c.scopes, move later)
+    let ty = context.ty_of(c, e)
+    let text = context.is_a(c, ty, "str") or context.is_a(c, ty, "slice")
+    if not facts.copyable(mut c.w, ty, c.generics) and not text { return context.bad(mut c, "E0204", at) }
+    context.add(mut c, at, ty, x_old(e))
 }
 
 fn some_ref(p: program, c: mut context.cx, a: tree.arg, want: kinds.ty_id, at: span) -> hir.ex_id needs { alloc } {

@@ -79,6 +79,22 @@ fn no_bad(text: str) -> bool {
     true
 }
 
+// An expression as it is printed, without the places, so that equal text means equal code.
+pub fn without_places(k: kinds, b: hir.body, e: hir.ex_id) -> string needs { alloc } {
+    var p = printer(out: "")
+    ex(mut p, k, b, 0, e)
+    var out = ""
+    for word in split(p.out, " ") {
+        let parts = collect(split(word, ".."))
+        if len(parts) == 2 {
+            if parse_i64(trim(parts[0])) is some(_) { continue }
+        }
+        append(mut out, word)
+        append(mut out, " ")
+    }
+    out
+}
+
 fn definition(p: mut printer, k: kinds, d: check.lowered) needs { alloc } {
     match d.kind {
         low_fn(name) => {

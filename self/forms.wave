@@ -122,8 +122,8 @@ fn either(p: program, c: mut context.cx, value: hir.ex_id, body: tree.block_id, 
     context.push_scope(mut c)
     // A word of the language, so no program has this name.
     let local = context.declare(mut c, "else", inner_at, inner, held.origin)
-    push(mut c.named, local)
     let read = context.add(mut c, inner_at, inner, x_local(local))
+    push(mut c.named, read)
     bodies.settle(mut c, read, want)
     context.pop_scope(mut c)
     let first = context.ty_of(c, read)
@@ -306,7 +306,7 @@ pub fn array_of(p: program, c: mut context.cx, items: slice[tree.expr_id], want:
 pub fn quant(p: program, c: mut context.cx, every: bool, bind: tree.name, range: tree.expr_id, body: tree.expr_id, at: span) -> hir.ex_id needs { alloc } {
     let boolean = c.usual.boolean
     // Only an `audit` clause walks a range.
-    context.say(mut c, "E0607", at)
+    if not c.in_audit { context.say(mut c, "E0607", at) }
     let over = infer.expr(p, mut c, range, none)
     let of = context.ty_of(c, over)
     var ty = c.usual.never
