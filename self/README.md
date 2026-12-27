@@ -2,9 +2,8 @@
 
 So far it lexes, parses, formats, loads a program of several files, collects its names, types and signatures, and checks
 bodies, with generic calls, methods, closures, function values, contracts and invariants, nurseries, channels, `par for`,
-isolates and the files that constants hold, and computes constants. Ownership and the flow of effects come next, then the C
-backend. The compiler in Rust stays the one that people use, and the judge of
-this one.
+isolates and the files that constants hold, checks ownership and flow, and computes constants. The C backend comes next. The
+compiler in Rust stays the one that people use, and the judge of this one.
 
 ## Layout
 
@@ -40,6 +39,9 @@ Each file imports only files above it, but for `statements`, `expressions` and `
 | `fits.wave` | What a `lock` block, an item of a `par for` and the work of an isolate may do, as one table |
 | `embedded.wave` | The files that constants hold, read when a program is loaded |
 | `walk.wave` | What lies directly inside each part of the typed tree |
+| `place.wave`, `walker.wave` | A place, what refers to it and what holds it; the state of the walk of ownership |
+| `owning.wave`, `leaving.wave`, `flow.wave` | What each expression does with its parts; the ways out of a scope and where paths meet; the pass |
+| `verdict.wave` | What `self check` says of a program |
 | `eval.wave`, `places.wave`, `running.wave` | Computes constants by walking the typed tree; one way in, `eval.compute` |
 | `value.wave`, `arithmetic.wave`, `floats.wave` | What a constant can be, and the operators with what traps in them |
 | `sizes.wave`, `growth.wave` | The limits on the size of types and on copies of generic functions, said of a program as a whole |
@@ -79,7 +81,7 @@ that no file needs any more fails it: programs that use dependencies of a packag
 place, or the codes and places of the mistakes. What `self/` does not check yet has a reason, and each reason a row of
 `UNBUILT`, with the folders where it must not come up. `WHOLE` names the folders whose files the Rust compiler refuses
 only when it looks at the program as a whole.
-The test prints its counts where `--nocapture` is given. On 2026-12-27, 9,348 definitions were checked and agreed, and
+The test prints its counts where `--nocapture` is given. On 2026-12-27, 9,455 definitions were checked and agreed, and
 808 were not checked, since they need C. The values of 14 more are not computed: a number of a C type 12, a library
 function 2.
 
@@ -101,7 +103,44 @@ target/self verify FILE...
 needs a build with `--audit`, and in any other it says that nothing is checked, and fails. The judge builds it so.
 
 Not compared: the words of a message, its hints and its fixes. Those of `self/` are often shorter, and it has no fixes.
-Not done: dependencies of packages, `wave.toml` itself, everything about C, and the remarks.
+`tools/roots.py SECONDS SEED --check "PATH/self check"` has `proofs/Roots.lean` judge the check of ownership here, as it
+judges the Rust one. In a run of 45 seconds on 2026-12-27, from seed 20261227, no difference between
+them was left without a rule that explains it, in 1,253 programs.
+
+Not done: dependencies of packages, `wave.toml` itself, everything about C, and the remarks except `unsaid`.
+
+## Where step 2c stands
+
+Part 1, the typed tree without C, is done. Part 2, ownership and flow, says its rules and is not finished.
+
+**The design.** `flow.wave` walks each definition that `check.wave` lowered, once for the body and once for each clause
+and example, and changes no tree. `place.wave` has places, roots and holds; `walker.wave` the state (one `option` of what
+has happened, none where a point is not reached) and what touches one place; `owning.wave` one row for each kind of
+expression and statement; `leaving.wave` every way out of a scope, with its deferred statements, and where paths meet. The
+tree is lent beside the `mut` walker. Rules about views go by the type of a value, and a view that holds nothing and could
+is said as `traced`, an internal error, in every build. The findings, and what each arm drops, are kept on each definition
+and printed by `self typed` as `flow` and `drops` lines, which the judge compares with `wave dump --typed`.
+
+**Said:** `E0206`, `E0207`, `E0208`, `E0214`, `E0303`, `E0304`, `E0306`, `E0307`, `E0312`, `E0402`, `E0403`, `E0405`,
+`E0407`, `E0408`, `E0605`, `E0606`, `E0704`, `E0708`, `E0710` and the remark `unsaid`. **Not said:** that a call of C which
+waits holds a linear `cptr` as if it changed it (`held_by_c` in `src/flow.rs`), since nothing of C is checked here yet.
+Findings have no words, hints or fixes.
+
+**Holes closed.** Every row of `SPEC.md`, "Holes closed since 0.2 was published", that flow decides had a program in
+`tests/reject` already, so none was added. The judge compares all of them but those that need C (`c_held_*.wave`,
+`c_option_held.wave`).
+
+**Left to do.**
+
+- Agreement with Lean over 5,000 programs:
+  `tools/roots.py 230 1 --check "PATH/self check"`. It waited its turn and never began.
+- `place_of`, `exact`, `operands` in `owning.wave` and `fields_of`, `has_element`, `unsaid` in `flow.wave` match kinds with
+  `_`, which `AGENTS.md` does not allow. One exhaustive function in `place.wave` that says how an expression reaches a place
+  would serve them all.
+- No mistake has been planted in this pass to see that the judge or Lean finds it.
+- One number for the limits of constants: nothing new was found beyond `FOUND.md`, "Constants: where the two count
+  differently". `SPEC.md` gives the calls and the memory, and no count of steps or of nesting. No proposal has been made.
+- The times under "How fast" were not measured again.
 
 ## How fast
 

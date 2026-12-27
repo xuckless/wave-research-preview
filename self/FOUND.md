@@ -154,6 +154,13 @@ by printing the tree and reading the lines back (`dump.nested`). Each later pass
 
 ## Clumsy
 
+- **Words of the language, in the walk of ownership**: `access`, `all`, `changes`, `fails` and `nursery`, each the obvious
+  name of a field or a type there. About 40 places were renamed after they were written.
+- **`is` again**: `let gone = state.moved[i] is some(_)` is not accepted, so 30 places say `is_some` or need an `if`. A test
+  of a variant that is not an option has no such function and takes three lines.
+- **The state of a walk is one struct that is passed `mut`, and the tree beside it**, so that the tree is lent while the
+  state changes. With the tree inside the struct every look at a node would need a copy. It costs one more argument in
+  about 45 functions.
 - **A table of texts cannot be handed to a function**: `slice[str]` is `E0201`, so the five lists of effects in
   `fits.wave` are one table of `row[str]`, with the place in each row. Five parameters became one column, about 10 lines
   more. A generic struct was needed for that, since a struct with a `str` in it is not `copy`.

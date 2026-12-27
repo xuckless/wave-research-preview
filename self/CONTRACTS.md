@@ -17,6 +17,7 @@ tests, and in a `wave build --audit`, where `self verify` runs the passes on eve
 | `collect.resolved`: where nothing was refused, every name in a field, signature or constant is a type that there is | 2b looks up a type that is not there | That each name went through `world.whole` and was found, or a mistake was said |
 | `typedump.tree_text`: a definition that is neither refused nor unbuilt has no `bad` expression | 2c and the backend meet an expression that stands for nothing | That every `bad` is made with a mistake said, or a reason why it is not built |
 | `load.one_each`: a module is one part | Two files define under one name, and a private name is taken for its neighbour's | That `found` has every file that was read |
+| `owning.traced`: a view that the walk of ownership finds to refer into nothing is of a kind that has no roots. It is said as an internal error, in every build | A rule about views is missing, and a program that reads freed memory is accepted | Induction over the kinds of expression, with what each takes its roots from |
 | `fmt.same_meaning`: the same tree and comments, and a second time changes nothing | `fmt` changes what a program does | A relation between two runs of the parser. The hardest of the list |
 | `arithmetic.binary`: a number that an operator gives is one of its type | A constant holds what its type cannot, and the C backend writes it down as it is | The bit operations keep the sign that is carried through 64 bits; a case for each operator |
 
