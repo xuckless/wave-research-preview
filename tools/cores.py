@@ -184,7 +184,7 @@ class Run:
             elif kind == "continue":
                 raise Next
             elif kind == "fail":
-                raise Failed(f"odd({self.ex(s[1], here)})")
+                raise Failed(f'odd("{self.ex(s[1], here)}")')
             elif kind == "par":
                 self.each(self.items(s[1], s[2], here), s[3], s[4])
             else:
@@ -199,7 +199,7 @@ class Run:
                 self.mix ^= x
 
     def told(self, at, v, c):
-        cells = ", ".join(f'cell(n: {n}, name: {name}, at: [{", ".join(map(str, a))}])' for n, name, a in c)
+        cells = ", ".join(f'cell(n: {n}, name: "{name}", at: [{", ".join(map(str, a))}])' for n, name, a in c)
         self.out += [f"{at}: [{', '.join(map(str, v))}]", f"{at}: [{cells}]", f"{at}: {self.sum} {self.most} {self.bits} {self.mix}"]
 
 

@@ -1051,6 +1051,32 @@ static bool string_from_code(uint32_t c, string *out) {
 // ---- show
 
 static void show_big(string *out, big n) { string_c(out, DECIMAL(n)); }
+/// A text that is a part of a value, in quotes. Nothing in it can end the text or the line, or change a terminal.
+static void show_quoted(string *out, str s) {
+  // The first and the last of each group beyond ASCII that is written by its number, as `text.is_unseen` has them.
+  static const uint32_t unseen[] = {0x80, 0xa0, 0xad, 0xad, 0x34f, 0x34f, 0x61c, 0x61c, 0x115f, 0x1160, 0x1680, 0x1680,
+    0x17b4, 0x17b5, 0x180b, 0x180f, 0x2000, 0x200f, 0x2028, 0x202f, 0x205f, 0x206f, 0x2800, 0x2800, 0x3000, 0x3000,
+    0x3164, 0x3164, 0xfeff, 0xfeff, 0xffa0, 0xffa0, 0xfff0, 0xfffb, 0x1bca0, 0x1bca3, 0x1d173, 0x1d17a, 0xe0000, 0xe0fff};
+  int64_t from = 0;
+  string_c(out, "\"");
+  for (int64_t at = 0, next; at < s.len; at = next) {
+    uint32_t c = s.data[at];
+    int more = c < 0xc0 ? 0 : c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+    if (more) c &= 0x3fu >> more;
+    for (next = at + 1; more && next < s.len; more--) c = c << 6 | (s.data[next++] & 0x3f);
+    bool odd = c < 0x20 || c == 0x7f || c == '"' || c == '\\';
+    for (size_t i = 0; !odd && i < sizeof unseen / sizeof *unseen; i += 2) odd = c >= unseen[i] && c <= unseen[i + 1];
+    if (!odd) continue;
+    string_add(out, s.data + from, at - from);
+    from = next;
+    char number[16];
+    if (c != '\n' && c != '\r' && c != '\t' && c != '"' && c != '\\') snprintf(number, sizeof number, "\\u{%02x}", (unsigned)c);
+    else snprintf(number, sizeof number, "\\%c", c == '\n' ? 'n' : c == '\r' ? 'r' : c == '\t' ? 't' : (char)c);
+    string_c(out, number);
+  }
+  string_add(out, s.data + from, s.len - from);
+  string_c(out, "\"");
+}
 /// The eight digits of a number below 10^8, the first of them in the lowest byte: halves, then pairs, then single ones,
 /// all at once.
 static inline uint64_t wave_eight_digits(uint64_t n) {

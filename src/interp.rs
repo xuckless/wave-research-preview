@@ -10,6 +10,7 @@ use crate::memory::held;
 use crate::size::Sizes;
 use crate::source::{apart, by_name};
 use crate::table::Table;
+use crate::unseen;
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -1360,7 +1361,11 @@ impl<'a> Interp<'a> {
         for (i, (label, step, ty)) in parts.into_iter().enumerate() {
             out.push_str(if i > 0 { ", " } else { "" });
             out.push_str(&label);
-            let text = self.spelled_at(p.then(step), &ty, at)?;
+            let part = p.then(step);
+            let text = match self.quoted(&Value::Ref(part.clone())) {
+                Some(text) => text,
+                None => self.spelled_at(part, &ty, at)?,
+            };
             out.push_str(&text);
         }
         Ok(out + after)
@@ -1368,7 +1373,7 @@ impl<'a> Interp<'a> {
 
     /// The parts of a value, whatever the program says of its look: what a failure shows runs nothing.
     pub fn show(&self, v: &Value) -> String {
-        let all = |vs: &[Value]| vs.iter().map(|v| self.show(v)).collect::<Vec<_>>().join(", ");
+        let all = |vs: &[Value]| vs.iter().map(|v| self.part(v)).collect::<Vec<_>>().join(", ");
         let look = match v {
             Value::Ref(p) => self.look(p),
             v => plain(v),
@@ -1387,7 +1392,7 @@ impl<'a> Interp<'a> {
                 Value::Handle(i, g) => format!("handle {i}.{g}"),
                 Value::Struct(n, vs) => {
                     let Some(ShapeTy::Struct(fields)) = self.w.types.get(&**n).map(|t| &t.shape) else { unreachable!() };
-                    let fields: Vec<String> = fields.iter().zip(vs).map(|(f, v)| format!("{}: {}", f.0, self.show(v))).collect();
+                    let fields: Vec<String> = fields.iter().zip(vs).map(|(f, v)| format!("{}: {}", f.0, self.part(v))).collect();
                     format!("{}({})", self.w.outside(n), fields.join(", "))
                 }
                 Value::Variant(n, i, vs) => {
@@ -1398,6 +1403,24 @@ impl<'a> Interp<'a> {
                 Value::File(_) | Value::Signal(_) | Value::Numbers(_) | Value::Atomic(_) | Value::End(_) | Value::List(_) | Value::Buf(..) | Value::Str(_) | Value::Map(_) | Value::Pool(_) | Value::Range(..) | Value::Ref(_) | Value::Two(_)
                 | Value::Nothing | Value::Fn(_) | Value::Closure(..) => "…".into(),
             },
+        }
+    }
+
+    /// A value as it stands in another: a text in quotes, so that it cannot be taken for what is around it.
+    fn part(&self, v: &Value) -> String {
+        self.quoted(v).unwrap_or_else(|| self.show(v))
+    }
+
+    /// `v` in quotes, if it is a text.
+    fn quoted(&self, v: &Value) -> Option<String> {
+        let look = match v {
+            Value::Ref(p) => self.follow(p),
+            v => plain(v),
+        };
+        match look {
+            Look::Text(s) => Some(unseen::quoted(s)),
+            Look::Value(v @ Value::Ref(_)) => self.quoted(v),
+            _ => None,
         }
     }
 

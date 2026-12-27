@@ -1,21 +1,30 @@
 // Shapes that are easy to get wrong when types are laid out.
 type point[t] = struct { x: t, y: t } derives eq, show
-type empty = struct { } derives eq, show, order, hash
+type empty = struct {} derives eq, show, order, hash
 type big = struct { a: array[array[i64, 3], 2], o: option[array[string, 2]] } derives eq, show
-interface scale { fn scaled(s: self, by: i64) -> self
-    fn joined(a: self, b: move self) -> self }
-impl scale for point[i64] { fn scaled(s: point[i64], by: i64) -> point[i64] { point(x: s.x * by, y: s.y) }
-    fn joined(a: point[i64], b: move point[i64]) -> point[i64] { move b } }
+interface scale {
+    fn scaled(s: self, by: i64) -> self
+    fn joined(a: self, b: move self) -> self
+}
+impl scale for point[i64] {
+    fn scaled(s: point[i64], by: i64) -> point[i64] { point(x: s.x * by, y: s.y) }
+    fn joined(a: point[i64], b: move point[i64]) -> point[i64] { move b }
+}
 fn twice[s: scale](x: s) -> s { joined(x, scaled(x, 2)) }
-fn check(f: fn(i64) -> bool, n: i64) -> i64 needs { f }
-{ if f(n) { n } else { 0 } }
+fn check(f: fn(i64) -> bool, n: i64) -> i64 needs { f } { if f(n) { n } else { 0 } }
 fn positive(n: i64) -> bool { n > 0 }
 fn at(b: big, i: i64, j: i64) -> i64 { b.a[i][j] }
-fn set(b: mut big, i: i64) { b.a[i][i] = 7
-    b.a[i][0..2][1] += 1 }
-fn lots(a: i64) -> i64 { let x = { let y = a * 2
-        y + 1 }
-    x }
+fn set(b: mut big, i: i64) {
+    b.a[i][i] = 7
+    b.a[i][0..2][1] += 1
+}
+fn lots(a: i64) -> i64 {
+    let x = {
+        let y = a * 2
+        y + 1
+    }
+    x
+}
 fn none_left(n: i64) -> i64 { while true { if n > 0 { return n } else { return 0 } } }
 fn text(s: str) -> option[string] needs { alloc } { some(copy s[1..len(s)]) }
 test "odd" {
@@ -25,7 +34,7 @@ test "odd" {
     var b = big(a: [[1, 2, 3], [4, 5, 6]], o: some(["p", "q"]))
     set(mut b, 1)
     assert at(b, 1, 1) == 8 and at(b, 1, 0) == 4
-    assert "{b}" == "big(a: [[1, 2, 3], [4, 8, 6]], o: some([p, q]))"
+    assert "{b}" == r#"big(a: [[1, 2, 3], [4, 8, 6]], o: some(["p", "q"]))"#
     let c = copy b
     assert c == b and lots(4) == 9 and none_left(3) == 3
     assert text("héy") == some("éy")
@@ -34,8 +43,12 @@ test "odd" {
     for x in e { assert false }
 }
 interface count { fn parts(s: self) -> i64 }
-impl[a, b] count for both[a, b] { fn parts(s: both[a, b]) -> i64 { let r = result_of(s.right)
-        r + 1 } }
+impl[a, b] count for both[a, b] {
+    fn parts(s: both[a, b]) -> i64 {
+        let r = result_of(s.right)
+        r + 1
+    }
+}
 type both[a, b] = struct { left: a, right: b }
 fn result_of[t](x: t) -> i64 { 1 }
 fn all_parts[s: count](x: s) -> i64 { parts(x) }

@@ -383,7 +383,7 @@ fn depth(t: tree) -> i64
 
 ### How a value looks
 
-`"{x}"` shows a value by its parts where its type `derives show`: `point(x: 1, y: 2)`. A type of another file has its module in front, `shapes.point(x: 1, y: 2)`, and so it has in every file, its own included. A type of the program may say something else instead, through the one interface of the library that takes an `impl`:
+`"{x}"` shows a value by its parts where its type `derives show`: `point(x: 1, y: 2)`. A text that is a part stands in quotes, as in `note(from: "eve", body: "a\nb")`, so that one from a stranger can forge no line and no part. Written as escapes are `"`, `\`, the ends of lines, tabs and all other control signs, blanks that are no plain one, and signs that nobody sees or that turn the direction of a text: `\n`, `\r`, `\t`, `\"`, `\\` and `\u{1b}`, the characters for which `text.is_unseen` holds. A text by itself, also in a `box`, is as it is. What an own `show` appends is as it wrote it. A type of another file has its module in front, `shapes.point(x: 1, y: 2)`, and so it has in every file, its own included. A type of the program may say something else instead, through the one interface of the library that takes an `impl`:
 
 ```lang
 interface show {

@@ -80,8 +80,8 @@ test "methods that lend, fail, take and are handed functions" {
         let less = catch step(mut p, none_at_all, mut out)
         append(mut said, "{less} ")
     }
-    assert said == "ok(stepped) ok(stepped) ok(2) err(late(b)) ok(stepped) ok(stepped) "
-    assert "{out}" == "[35, 35, b, 35, 35]"
+    assert said == r#"ok("stepped") ok("stepped") ok("2") err(late("b")) ok("stepped") ok("stepped") "#
+    assert "{out}" == r#"["35", "35", "b", "35", "35"]"#
     let k = 3
     var sum = 0
     for p in list { sum += each(p, fn(x: i64) { x * k }) + value(p) }

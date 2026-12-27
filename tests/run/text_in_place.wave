@@ -186,7 +186,7 @@ test "values of every kind" {
     assert s == ">12 1.5 true 18446744073709551615 12;"
     s = ""
     values(mut s, point(x: 1, at: [2, 3, 4]), inside(box at(5, "six")), collect(split("7,8", ",")), some("nine"))
-    assert s == "point(x: 1, at: [2, 3, 4])inside(at(5, six))[7, 8]some(nine)"
+    assert s == r#"point(x: 1, at: [2, 3, 4])inside(at(5, "six"))["7", "8"]some("nine")"#
     s = "é"
     views(mut s, "ab", "cdef")
     assert s == "éabdccdef"
@@ -250,13 +250,13 @@ test "pieces that look at the text or change each other" {
     s = ""
     made_then_captured(mut s)
     made_then_opened(mut s)
-    assert s == "abcdefghijklmnopqrstuvwxyz027some(abcdefghijklmnopqrstuvwxyz29)28"
+    assert s == r#"abcdefghijklmnopqrstuvwxyz027some("abcdefghijklmnopqrstuvwxyz29")28"#
     s = ""
     made_then_moved_on(mut s)
     assert s == "point(x: 1, at: [1, 2, 3])2point(x: 1, at: [2, 2, 3])"
     var p = page_of("a")
     made_from_field(mut p)
-    assert p.lines[0] == "asecond[a, second]"
+    assert p.lines[0] == r#"asecond["a", "second"]"#
 }
 
 test "the place comes after the pieces" {

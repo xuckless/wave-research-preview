@@ -819,6 +819,16 @@ impl<'a> Emit<'a> {
         format!("{show}(out, &{place}{passed}); ")
     }
 
+    /// As `show_of`, for a value that stands in another: a text goes in quotes.
+    fn show_part(&mut self, ty: &Ty, place: &str, shown: Shown) -> String {
+        match self.shape(ty) {
+            Shape::Text if ty.is("str") => format!("show_quoted(out, {place}); "),
+            Shape::Text => format!("show_quoted(out, str_of({place})); "),
+            Shape::Box(inner) => self.show_part(&inner, &format!("*{place}"), shown),
+            _ => self.show_of(ty, place, shown),
+        }
+    }
+
     /// Text around the parts, with commas between.
     fn show_parts(&mut self, before: &str, parts: Vec<(String, Ty, String)>, after: &str, shown: Shown) -> String {
         let mut out = format!("string_c(out, {}); ", quoted(before));
@@ -827,14 +837,14 @@ impl<'a> Emit<'a> {
             if !label.is_empty() {
                 out.push_str(&format!("string_c(out, {}); ", quoted(&label)));
             }
-            out.push_str(&self.show_of(ty, place, shown));
+            out.push_str(&self.show_part(ty, place, shown));
         }
         out + &format!("string_c(out, {});", quoted(after))
     }
 
     fn show_body(&mut self, ty: &Ty, shown: Shown) -> String {
         let list = |cx: &mut Self, elem: &Ty, at: &str, len: &str| {
-            let each = cx.show_of(elem, &format!("x->{at}[i]"), shown);
+            let each = cx.show_part(elem, &format!("x->{at}[i]"), shown);
             format!("string_c(out, \"[\"); for (int64_t i = 0; i < {len}; i++) {{ if (i) string_c(out, \", \"); {each} }} string_c(out, \"]\");")
         };
         match self.shape(ty) {

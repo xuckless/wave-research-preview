@@ -53,7 +53,7 @@ test "pieces that are kept are their own" {
     var line = "one two"
     let kept = collect(words(line))
     append(mut line, " three")
-    assert "{kept}" == "[one, two]" and len(collect(words("  "))) == 0
+    assert "{kept}" == r#"["one", "two"]"# and len(collect(words("  "))) == 0
 }
 
 test "lines" {

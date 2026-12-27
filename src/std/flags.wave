@@ -498,13 +498,13 @@ fn came(p: program, line: str) -> string needs { alloc } {
 }
 
 test "the ways to write the same" {
-    let same = "ignore-case=0[] .=0[] jobs=4[4] show=0[lines] out=0[none.txt] TEXT=0[a] PATH=0[b, c] "
+    let same = r#"ignore-case=0[] .=0[] jobs=4["4"] show=0["lines"] out=0["none.txt"] TEXT=0["a"] PATH=0["b", "c"] "#
     for line in ["-j4 -onone.txt a b c", "-j 4 -o none.txt a b c", "a --jobs 4 b --out=none.txt c", "a b c --jobs=4 --out none.txt", "--out none.txt -j4 -- a b c"] {
         assert came(finder(), line) == same
     }
-    assert came(finder(), "-.ij2 --show=names -- -i -- -j") == "ignore-case=0[] .=0[] jobs=2[2] show=0[names] out=0[] TEXT=0[-i] PATH=0[--, -j] "
+    assert came(finder(), "-.ij2 --show=names -- -i -- -j") == r#"ignore-case=0[""] .=0[""] jobs=2["2"] show=0["names"] out=0[] TEXT=0["-i"] PATH=0["--", "-j"] "#
     // What stands behind an option that takes a value is that value, whatever it looks like.
-    assert came(finder(), "-o -i - -5") == "ignore-case=0[] .=0[] jobs=4[] show=0[lines] out=0[-i] TEXT=0[-] PATH=0[-5] "
+    assert came(finder(), "-o -i - -5") == r#"ignore-case=0[] .=0[] jobs=4[] show=0["lines"] out=0["-i"] TEXT=0["-"] PATH=0["-5"] "#
 }
 
 test "mistakes" {

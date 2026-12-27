@@ -1,0 +1,51 @@
+import term
+import text
+
+type note = struct { from: string, body: string } derives show
+
+type said = enum { nothing, word(string), words(vec[string]) } derives show
+
+type boxed = struct { inner: box[string], maybe: option[string] } derives show
+
+type raw = struct { s: string } derives show
+
+test "a text in a value is quoted, so it cannot forge a line" {
+    let n = note(from: "eve", body: "hi\nERROR disk gone")
+    assert "{n}" == r#"note(from: "eve", body: "hi\nERROR disk gone")"#
+    assert "{said.word("a \"b\" \\ \t\r")}" == r#"word("a \"b\" \\ \t\r")"#
+    assert "{said.words(["a, b", ""])}" == r#"words(["a, b", ""])"#
+    assert "{boxed(inner: box "x", maybe: some("y"))}" == r#"boxed(inner: "x", maybe: some("y"))"#
+    assert "{raw(s: "\{} \u{0}\u{1b}\u{9b}\u{202e} é")}" == r#"raw(s: "{} \u{00}\u{1b}\u{9b}\u{202e} é")"#
+}
+
+test "a text by itself is as it is" {
+    let s = "two\nlines \"here\""
+    let b: box[string] = box "a\"b"
+    assert "{s}" == s
+    assert "{b}" == "a\"b"
+}
+
+// The show and the library hold the same characters for unseen. A brace is written as it is, not as in a program.
+test "the same characters as text.quoted" {
+    let ends: array[u32, 3] = [0x3200, 0xfe00, 0x10000]
+    var wrong = 0
+    for code in 0..ends[0] { if code != '{' and differs(u32(code)) { wrong += 1 } }
+    for code in ends[1]..ends[2] { if differs(u32(code)) { wrong += 1 } }
+    for code in [0x1bc9f, 0x1bca0, 0x1bca3, 0x1bca4, 0x1d172, 0x1d173, 0x1d17a, 0x1d17b, 0xdffff, 0xe0000, 0xe0fff, 0xe1000] {
+        if differs(u32(code)) { wrong += 1 }
+    }
+    assert wrong == 0
+}
+
+fn differs(code: u32) -> bool needs { alloc } {
+    // Numbers that no character has are passed over.
+    let s = string.from_code(code) else { return false }
+    "{raw(s: "{s}")}" != "raw(s: {text.quoted(s)})"
+}
+
+fn main() needs { alloc, io.term } {
+    term.print("{note(from: "eve", body: "x\nnote(from: \"root\")")}")
+    let names = ["a", "b c"]
+    term.print("{names}")
+    term.print("plain\ttext")
+}
