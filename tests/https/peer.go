@@ -16,10 +16,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -250,14 +252,26 @@ var does = map[string]func(client) string{
 		conn.NetConn().Close()
 		return "cut; " + c.still()
 	},
-	// A record that nobody made: nothing comes back for as long as `tls` pauses, and the others are served meanwhile.
+	// A record that nobody made: nothing comes back for as long as `tls` pauses, and the others are served meanwhile. It is
+	// asked on several connections at once, since a pause of its own is drawn for each.
 	"junk": func(c client) string {
-		conn := c.secure()
-		conn.NetConn().Write([]byte("\x17\x03\x03\x00\x20" + strings.Repeat("j", 32)))
-		start := time.Now()
-		other := c.still()
-		_, how := end(conn)
-		return other + "; " + how + "; " + took(start, 9, 31)
+		answers := make(chan string)
+		const connections = 8
+		for range connections {
+			go func() {
+				conn := c.secure()
+				conn.NetConn().Write([]byte("\x17\x03\x03\x00\x20" + strings.Repeat("j", 32)))
+				start := time.Now()
+				other := c.still()
+				_, how := end(conn)
+				answers <- other + "; " + how + "; " + took(start, 9, 31)
+			}()
+		}
+		all := map[string]bool{}
+		for range connections {
+			all[<-answers] = true
+		}
+		return strings.Join(slices.Sorted(maps.Keys(all)), " | ")
 	},
 	"no_tls": func(c client) string {
 		conn := c.plain()

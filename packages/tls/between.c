@@ -11,6 +11,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* TLS 1.2 and 1.3 with forward secrecy alone. It is named by its day, so that a new version of s2n-tls changes nothing unseen. */
 #define POLICY "20251014"
@@ -114,6 +115,16 @@ void wave_tls_let_go(struct wave_tls_setup *setup) {
     free(setup);
 }
 
+/* The pause after a failure is timed here and slept by `clock.sleep`. So both read one clock: s2n-tls would take the one that
+ * runs at the pace of the hardware, which over a pause of seconds falls behind the one of the sleep, and `end` then comes
+ * a moment too early and says nothing. */
+static int monotonic(void *unused, uint64_t *nanoseconds) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
+    *nanoseconds = (uint64_t)now.tv_sec * 1000000000 + (uint64_t)now.tv_nsec;
+    return 0;
+}
+
 struct wave_tls_setup *wave_tls_new_setup(void) {
     if (!ready()) return NULL;
     struct wave_tls_setup *setup = calloc(1, sizeof *setup);
@@ -121,7 +132,9 @@ struct wave_tls_setup *wave_tls_new_setup(void) {
     atomic_init(&setup->users, 1);
     /* This one trusts nobody yet. */
     setup->config = s2n_config_new_minimal();
-    if (setup->config && !s2n_config_set_cipher_preferences(setup->config, POLICY) && !s2n_config_set_recv_multi_record(setup->config, true)) return setup;
+    if (setup->config && !s2n_config_set_cipher_preferences(setup->config, POLICY) && !s2n_config_set_recv_multi_record(setup->config, true) &&
+        !s2n_config_set_monotonic_clock(setup->config, monotonic, NULL))
+        return setup;
     wave_tls_let_go(setup);
     return NULL;
 }
