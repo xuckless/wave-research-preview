@@ -2890,7 +2890,7 @@ impl Cx<'_> {
         // So does a plain number, unless the function here says which number it takes. 
         let number = args.first().filter(|_| of.and_then(|s| s.params.first()).is_none_or(|p| !is_number(&p.2))).and_then(|a| plain(&a.value));
         let waiting = waiting.or(number.clone());
-        let first = args.first().filter(|a| !matches!(a.value.kind, ExprKind::Closure { .. })).filter(|_| waiting.is_none()).map(|a| {
+        let first = args.first().filter(|a| self.turn_of(&a.value) != Turn::Closures).filter(|_| waiting.is_none()).map(|a| {
             self.for_c = of.is_some_and(|s| gives_to_c(s, 0)) && named(&a.value);
             let own = of.and_then(|s| outline(&s.params.first()?.2.with(&fresh(s))));
             self.expr(&a.value, own.as_ref())
@@ -3048,6 +3048,8 @@ impl Cx<'_> {
             ExprKind::Array(items) if items.is_empty() => Turn::Empty,
             ExprKind::Array(_) => Turn::Literals,
             ExprKind::Closure { .. } => Turn::Closures,
+            // What is asked outside of an isolate is a closure too, and its type may name what the others decide.
+            ExprKind::Call(callee, _) if matches!(&callee.kind, ExprKind::Field(module, name) if name.text == "outside" && matches!(&module.kind, ExprKind::Name(m) if m == "isolate")) => Turn::Closures,
             _ if loose(e) => Turn::Literals,
             _ => Turn::First,
         }
@@ -3148,7 +3150,7 @@ impl Cx<'_> {
                 }
                 let open = sig.params[i].2.with(&fresh).with(&solved);
                 let param = open.with(&learned);
-                let hint = if matches!(a.value.kind, ExprKind::Closure { .. }) { param } else { param.with(&asked) };
+                let hint = if turn == Turn::Closures { param } else { param.with(&asked) };
                 self.for_c = named(&a.value) && (gives_to_c(sig, i) || i == 1 && makes_hook(&make, name));
                 let hint = if let Ty::Fn(_) = hint { Some(hint) } else { outline(&hint).filter(|t| *t != Ty::Never) };
                 let mut e = self.expr(&a.value, hint.as_ref());

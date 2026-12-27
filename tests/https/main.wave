@@ -1,0 +1,88 @@
+// The package `https` over real connections, against Go. `https.py` asks it.
+//
+//     talks server CHAIN KEY HEAD_MS SESSIONS CORES     serves until it is asked to end
+//     talks client ROOTS MILLISECONDS METHOD URL BODY   asks once, and says what came of it
+import clock
+import fs
+import http
+import https
+import net
+import term
+import tls
+
+type settings = struct { greeting: string }
+
+// Each path does one thing that a server has to come through.
+fn answer(m: http.message, s: settings) -> http.reply needs { suspend, io.clock, io.term, alloc } {
+    match http.path(m.head) {
+        "/" => http.text(200, s.greeting),
+        "/echo" => http.reply(status: 200, fields: [], body: copy m.body),
+        // Without a body this divides by zero.
+        "/trap" => http.text(200, "{1 / len(m.body)}"),
+        "/memory" => http.text(200, repeat("x", 16 << 20)),
+        "/work" => {
+            var i = 0
+            while len(s.greeting) > 0 { i = (i + 1) % 7 }
+            http.text(200, "{i}")
+        },
+        "/field" => http.reply(status: 200, fields: [http.field(name: "x", value: "a\r\nb")], body: []),
+        "/slow" => {
+            // Whoever asks the server to end waits for this line: the request is in.
+            term.print("slow")
+            await clock.sleep(ms(1500))
+            http.text(200, "slow")
+        },
+        "/large" => http.text(200, repeat("x", 1 << 20)),
+        _ => http.text(404, "nothing here\n"),
+    }
+}
+
+fn read(path: str) -> vec[u8] fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await fs.read(mut f, 1 << 20)
+}
+
+fn number(text: str) -> i64 { unwrap_or(parse_i64(text), 0) }
+
+fn is_server(args: slice[string]) fails fs_err | net_err | tls.setup_err needs { suspend, par, io.fs.read, io.net.listen, io.clock, io.proc, io.rand, io.term, alloc } {
+    let chain = try await read(args[2])
+    let key = try await read(args[3])
+    var most = http.server_defaults()
+    most.head = ms(number(args[4]))
+    most.idle = ms(number(args[4]))
+    // Longer than any answer takes on a busy machine. A connection that rests is closed only when it is over.
+    most.grace = sec(60)
+    most.sessions = number(args[5])
+    most.cores = number(args[6])
+    most.memory = mb(8)
+    // Enough for any answer on a busy machine. `/never` takes all of it.
+    most.work = sec(5)
+    var l = try await net.listen("127.0.0.1:0")
+    term.print("port {net.port(l)}")
+    try await https.serve(move l, most, chain, key, settings(greeting: "hello"), answer)
+    term.print("ended")
+}
+
+fn is_client(args: slice[string]) fails fs_err | tls.setup_err needs { suspend, io.fs.read, io.net.connect, io.clock, io.rand, io.term, alloc } {
+    var t = try tls.new_trust(try await read(args[2]), ["http/1.1"])
+    defer tls.close_trust(move t)
+    var most = http.client_defaults()
+    most.time = ms(number(args[3]))
+    most.message.body = 4 << 20
+    match catch await https.ask(t, args[4], args[5], [], bytes(args[6]), most) {
+        ok(m) => {
+            let text = unwrap_or(string.from_bytes(copy m.body), "no text")
+            term.print("{m.head.status} {len(m.body)} {text[0..min(len(text), 20)]}")
+        },
+        err(e) => term.print("err {e}"),
+    }
+}
+
+pub fn main(args: vec[string]) needs { suspend, par, io.fs.read, io.env, io.net, io.clock, io.proc, io.rand, io.term, alloc } {
+    match copy args[1] {
+        "server" => await is_server(args) catch e { term.print("no server: {e}") },
+        "client" => await is_client(args) catch e { term.print("no client: {e}") },
+        _ => term.print("server or client"),
+    }
+}
