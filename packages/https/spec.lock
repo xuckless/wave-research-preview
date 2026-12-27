@@ -1,0 +1,46 @@
+What this package promises to others. `wave accept` writes it, and `wave check` compares.
+
+https.ask
+    is fn(trust: tls@0.1.trust, method: str, address: str, fields: slice[http.field], body: slice[u8], most: http.client_limits) -> http.message
+    fails net_err
+    fails http.http_err
+    fails url.url_err
+    fails timed_out
+    fails tls@0.1.tls_err
+    fails tls@0.1.setup_err
+    needs suspend
+    needs io.net.connect
+    needs io.clock
+    needs io.rand
+    needs alloc
+    needs C, for which the package answers
+
+https.get
+    is fn(trust: tls@0.1.trust, address: str, most: http.client_limits) -> http.message
+    fails net_err
+    fails http.http_err
+    fails url.url_err
+    fails timed_out
+    fails tls@0.1.tls_err
+    fails tls@0.1.setup_err
+    needs suspend
+    needs io.net.connect
+    needs io.clock
+    needs io.rand
+    needs alloc
+    needs C, for which the package answers
+
+https.serve
+    is fn[s: isolate.value](l: move net.listener, most: http.server_limits, chain: slice[u8], key: slice[u8], settings: s, answer: fnptr(http.message, s) -> http.reply needs { suspend, io, par, alloc }) -> unit
+    fails net_err
+    fails tls@0.1.setup_err
+    needs suspend
+    needs await answer
+    needs par
+    needs io.net.listen
+    needs io.clock
+    needs io.proc
+    needs io.rand
+    needs alloc
+    needs C, for which the package answers
+    requires most.sessions > 0 and most.cores > 0
