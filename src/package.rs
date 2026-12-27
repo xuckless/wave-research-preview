@@ -10,6 +10,10 @@ use crate::types::{has, library_modules};
 use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
 
+/// How deep calls may go where `calls` says nothing, and the most that it may say.
+pub const CALLS: usize = 10_000;
+const MOST_CALLS: u64 = 1_000_000;
+
 /// The file that a program starts in.
 pub const MAIN: &str = "main";
 
@@ -54,6 +58,8 @@ pub struct About {
     pub needs: Vec<String>,
     /// What others can import, as they write it. The front is among them.
     pub public: Vec<String>,
+    /// How deep calls may go. Only that of the program itself counts.
+    pub calls: usize,
     /// The packages that may answer for their C in this program. Only that of the program itself counts.
     pub trust: Vec<(String, Span)>,
     /// Versions that nobody should use any more, and why where somebody can be harmed by them.
@@ -188,8 +194,14 @@ fn about(s: &Section, folder: &Path, diags: &mut Vec<Diag>) -> Option<About> {
         }
         withdrawn.extend(Version::read(text).map(|v| (v, why)));
     }
+    let calls = s.number("calls").map_or(CALLS, |(n, at)| {
+        if !(1..=MOST_CALLS).contains(&n) {
+            diags.push(Diag::new("E0810", at, format!("`calls` is how deep calls may go, from 1 to {MOST_CALLS}")));
+        }
+        n as usize
+    });
     let trust = s.list("trust").unwrap_or_default().to_vec();
-    (diags.len() == before).then(|| About { at: s.at, name: name.unwrap().0.into(), version: read.unwrap(), needs, public, trust, withdrawn })
+    (diags.len() == before).then(|| About { at: s.at, name: name.unwrap().0.into(), version: read.unwrap(), needs, public, calls, trust, withdrawn })
 }
 
 /// The effects that `needs` lists, where it has to be.

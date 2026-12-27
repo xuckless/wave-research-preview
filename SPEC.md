@@ -265,7 +265,7 @@ fn build() -> store[node_id, node] needs { alloc } {
 
 A trap is a detected bug: an index out of bounds, integer overflow, division by zero, a stale handle without `else`, a lossy checked conversion, a failed contract, overlapping places without `else`, memory or stack exhaustion, a deadlock, or cleanup that overruns its deadline.
 
-The stack holds 10,000 calls and no more than 1 GiB; the values of the interpreter are larger, so there it may be full sooner than in the compiled program. Each example, test and constant that `check` runs may hold 512 MiB, and the variable `WAVE_MEMORY` gives another number of MiB.
+The stack holds 10,000 calls and no more than 1 GiB. Another number of calls, at most 1,000,000, stands in `wave.toml` as `calls = 50_000` under `[package]` of the program's own package; what a dependency says there does not count, and a file without `wave.toml` has 10,000. It holds alike interpreted, compiled, on helper threads and in isolates, and the trap for so many calls names the setting. The limit in bytes does not move with it, so calls with large frames fill the stack sooner, and no more memory is reserved: only what the calls have touched is real. The values and the own calls of the interpreter are larger, so there it may be full sooner than in the compiled program. Each example, test and constant that `check` runs may hold 512 MiB, and the variable `WAVE_MEMORY` gives another number of MiB.
 
 A shift by the width of the type or more also traps, and so does dividing the smallest integer by -1.
 
@@ -1597,7 +1597,7 @@ png/
   examples/        programs that use the package as any other user would
 ```
 
-- **`[package]` says** the `name`, the `version` with three numbers, the `toolchain`, which is the version of `wave` that it is written for, and `needs`, the ceiling. All four have to be there. An older `wave` refuses it, and a newer one takes it, since versions add. The name follows the rules for a module's, and none is called `main`.
+- **`[package]` says** the `name`, the `version` with three numbers, the `toolchain`, which is the version of `wave` that it is written for, and `needs`, the ceiling. All four have to be there. `calls` may say how deep calls go in this program, see What traps. An older `wave` refuses it, and a newer one takes it, since versions add. The name follows the rules for a module's, and none is called `main`.
 - **The ceiling** holds for every function, private ones too, and for every `extern`. What is above it is `E0550`, with the calls that lead there. Tests have no ceiling, since they run without the world, and neither have examples, which nobody gets with the package. `io` allows all that begins so.
 - **The front** is the module with the package's name. A program has `main.wave`. A package may have both, and then it is a tool that can also be imported.
 - **Three kinds of import look the same.** `import fs` is the library, `import chunk` a file of the package, `import png` a dependency. If one name could mean two of them, it is an error, and the file or the dependency is renamed. No order decides (`E0902`).

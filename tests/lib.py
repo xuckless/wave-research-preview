@@ -53,7 +53,7 @@ SPOILED = "86:5: trap: 5 + 9223372036854775807 does not fit in `i64`\n"
 # What a case prints, what it says when it traps, and how it ends if not with that. The others print nothing and end well.
 # Where C gets a number for each trap the case itself looks at what happened.
 SAYS = {
-    "kit trap_deep": ("", f"131:4: trap: {FULL}`deeper`\n"), "kit trap_deep_small": ("", f"131:4: trap: {FULL}`deeper`\n"), "kit trap_deep_wide": ("", f"136:4: trap: {FULL}`wide`\n"),
+    "kit trap_deep": ("", "131:4: trap: the stack is full: 10000 calls deep, in `deeper`; `calls` in wave.toml sets how many\n"), "kit trap_deep_small": ("", f"131:4: trap: {FULL}`deeper`\n"), "kit trap_deep_wide": ("", f"136:4: trap: {FULL}`wide`\n"),
     "kit trap_deep_same": ("", f"trap: {FULL}a value that is nested too deep\n"),
     "kit trap_overflow": ("", "12:44: trap: 9223372036854775807 + 1 does not fit in `i64`\n"),
     "kit trap_requires": ("", REQUIRES), "kit trap_line_held": ("", REQUIRES), "kit hook_gone": ("", REQUIRES),

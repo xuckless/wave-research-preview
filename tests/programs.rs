@@ -1582,7 +1582,7 @@ fn programs_as_shipped_print_the_same() {
 /// What `tests/run/module_traps` says on the way out when it is given a word, each `@` followed by a place in `geo/steps.wave`.
 const PLACES: &[(&str, &str)] = &[
     ("over", "@:7:5: 200\n@:4:24: trap: 200 + 100 does not fit in `u8`\n"),
-    ("down", "@:17:4: trap: the stack is full: 10000 calls deep, in `deeper`\n"),
+    ("down", "@:17:4: trap: the stack is full: 10000 calls deep, in `deeper`; `calls` in wave.toml sets how many\n"),
     ("contract", "@:12:14: trap: this `requires` of `half` is false: the sides are 3 and 3\n"),
     ("here", "#:9:29: trap: 4 + 9223372036854775807 does not fit in `i64`\n"),
     // A zero byte would end the text that C prints.
@@ -2493,8 +2493,8 @@ const STUCK: &[(&str, &str)] = &[
     ("loop", "133:5: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in a nursery for its tasks at 133:5\n  task 1, spawned at 133:5, waits in `recv` at 133:52; senders are held by the main task\n  task 2, spawned at 133:5, waits in `recv` at 133:52; senders are held by the main task\n  task 3, spawned at 133:5, waits in `recv` at 133:52; senders are held by the main task\n  task 4, spawned at 133:5, waits in `recv` at 133:52; senders are held by the main task\n"),
     ("cleanup", "85:15: trap: this nursery was cancelled, and its cleanup took more than five seconds\n  the main task, waits in `clock.sleep` at 88:23\n"),
     ("trap", "69:28: trap: 1 / 0 divides by zero\n    in `deep`\n    in `main`\n"),
-    ("calls", "80:4: trap: the stack is full: 10000 calls deep, in `down`\n"),
-    ("edge", "72:4: trap: the stack is full: 10000 calls deep, in `deeper`\n"),
+    ("calls", "80:4: trap: the stack is full: 10000 calls deep, in `down`; `calls` in wave.toml sets how many\n"),
+    ("edge", "72:4: trap: the stack is full: 10000 calls deep, in `deeper`; `calls` in wave.toml sets how many\n"),
     ("deep", "112:53: trap: the stacks are full: the tasks that wait are more than 30000 calls deep together\n"),
     ("many", "120:56: trap: too many tasks wait at once: the interpreter has threads for 500\n"),
     ("room", "115:32: trap: a channel has room for at least one item, not for 0\n    in `main`\n"),

@@ -7,6 +7,7 @@ use crate::ast::{BinOp, FnKind, Mode, Span, Wait};
 use crate::check::{impl_types, peel};
 use crate::hir::*;
 use crate::interp::{Files, Interp, Value};
+use crate::package::CALLS;
 use crate::size::Sizes;
 use crate::source::apart;
 use crate::types::{Class, DOWN, FLOAT, FnTy, INTS, ShapeTy, Sig, Ty, WAITS, World, impl_module, int_range, is_float, passed, pauses, unit, varies, width};
@@ -470,6 +471,9 @@ pub fn emit<'a>(w: &'a World, p: &'a Program, root: Root<'a>, lowering: Lowering
         Root::Tests => "#define WAVE_TESTS\n#define WAVE_CHECKED\n".into(),
         Root::Measured(_) => "#define WAVE_MEASURED\n".into(),
     };
+    // The one setting of the program that the C has to know. Without it, the runtime has its own.
+    let calls = w.source.project.calls;
+    let defines = if calls == CALLS { defines } else { format!("#define MAX_CALLS {calls}\n{defines}") };
     let library = matches!(root, Root::Library(_));
     let paths: Vec<String> = w.source.parts.iter().map(|p| quoted(&p.path)).collect();
     let paths = format!("static const char *const paths[] = {{{}}};\n", paths.join(", "));
