@@ -75,19 +75,22 @@ with an internal error where a view holds nothing though a part of it holds some
 - `Range`, `Binary`, `Join`, `Neg`, `Not`, `BitNot`, `Convert`, `Truncate`, `Box`, `Dyn`, `Copy`, `Spawn`, `Quant`,
   `Return`, `Fail`, `Break`, `Continue`: never a view. The compiler stops if one is.
 
+## Decided by the owner, and built
+
+- An invariant broken inside a struct, an `option`, a variant or an array that a public function hands back or has as
+  `mut`: was not looked at. A trap now; what lies on the heap with `--audit` alone. 2026-12-27.
+- The same for a generic public function, interpreted: expected the trap that compiled code gives, got none. Mended with
+  the same change. 2026-12-27.
+- A value behind a `mutex` or a `dyn`, broken by a public function that only reads them: not looked at, and SPEC says so
+  now. 2026-12-27, not tried beyond that.
+
 ## Open, for the owner to decide
 
-1. SPEC says an invariant "is checked when a public function of the module builds the type, returns it, or finishes with
-   mut access to it". Only a parameter or result that is the type itself is looked at. Accepted, and no trap:
-   `pub fn mk() -> holder { holder(a: acc(n: -5)) }` and `pub fn f(v: mut vec[acc]) { v[0].n = -1 }`.
-   Choices: (a) look through structs, enums and arrays, which takes constant time, and leave lists to audit builds;
-   (b) look through lists too; (c) refuse such signatures; (d) say in SPEC that only the type itself is checked.
-   Recommended: (a), with (d) said for lists.
-2. SPEC says "on success, failure and cancellation". A cancelled function checks nothing, in the interpreter and in C
+1. SPEC says "on success, failure and cancellation". A cancelled function checks nothing, in the interpreter and in C
    ("a call that was cut off promises nothing" in src/emit.rs): `pub fn f(a: mut acc)` that sets `a.n = -1`, awaits, and
    sets it back leaves -1 to its caller when a `within` ends it. Choices: trap on cancel as SPEC says, or take
    "cancellation" out of SPEC. Recommended: check, as SPEC says.
-3. SPEC says references are never "placed in a container, used as a type argument". The library does both:
+2. SPEC says references are never "placed in a container, used as a type argument". The library does both:
    `for group in [places[0..n], options[0..m]]` in std/flags.wave, `catch` of a text lent in std/json.wave. Since 769e6ef9
    these are held like the views in them. Choices: say so in SPEC, or refuse them and change the library.
    Recommended: say so.

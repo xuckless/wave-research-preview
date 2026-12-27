@@ -1287,21 +1287,48 @@ impl<'a> Emit<'a> {
             let (v, written) = (&self.bodies[0].vars[&i], f.sig.params[i].2.to_string());
             match &p.1 {
                 Ty::Named(n, of) if n == "option" && f.sig.kind == FnKind::C && !of[0].is("cptr") => (format!("({v}->tag ? &{v}->as.v1._0 : 0)"), of[0].clone(), written, "true"),
+                // A slice that may be changed is put together from its two parts, so it is no pointer.
+                ty if ty.is("slice") => (format!("(&{v})"), ty.clone(), written, "true"),
                 ty => (format!("({v})"), ty.clone(), written, "true"),
             }
         });
         let returned = (result, peel_maybe(&sig.ret).unwrap_or(&sig.ret).clone(), f.sig.ret.to_string(), if fails { "!ret.failed" } else { "true" });
         for (place, ty, written, when) in changed.chain([returned]).collect::<Vec<_>>() {
-            for (which, (of, _, clause)) in self.p.invariants.iter().enumerate().filter(|(_, i)| ty.is(&i.0) && f.guards(self.w, &i.0)) {
-                let key = format!("invariant {which} {ty:?}");
-                let name = known(&hint(&format!("invariant_{of}")), &key);
-                if self.instances.insert(key, name.clone()).is_none() {
-                    self.jobs.push_back(Job::Invariant { name: name.clone(), which, ty: ty.clone() });
-                }
-                let message = format!("`{}` left a `{written}` that breaks this invariant", f.name);
-                self.line(format!("if (UNLIKELY({when} && {place} && !{name}({place}, {}))) trap_false({}, {});", self.passed("depth + 1"), quoted(&message), self.at(clause.at)));
+            if !f.guarded(self.w, self.p, &ty, self.audit).is_empty() {
+                let check = self.invariants_of(f, &ty);
+                let message = quoted(&format!("`{}` left a `{written}` that breaks this invariant", f.name));
+                self.line(format!("if ({when} && {place}) {check}({place}, {message}, {});", self.passed("depth + 1")));
             }
         }
+    }
+
+    /// The function that traps with its message where an invariant is false that `f` answers for, in a `ty` or in what
+    /// that holds.
+    fn invariants_of(&mut self, f: &Func, ty: &Ty) -> String {
+        let key = format!("invariants {} {ty:?}", self.w.source.module(f.at));
+        if let Some(name) = self.instances.get(&key) {
+            return name.clone();
+        }
+        let name = known("invariants", &key);
+        self.instances.insert(key, name.clone());
+        let head = format!("static void {name}(const {} *x, const char *message, {})", self.c(ty), self.context());
+        let body = self.writing(&name, None, |cx| cx.invariants_body(f, ty));
+        let down = self.goes_down(ty);
+        self.function(&name, &head, &format!("(void)x; (void)message; (void)depth;\n{down}{body}\n"));
+        name
+    }
+
+    fn invariants_body(&mut self, f: &Func, ty: &Ty) -> String {
+        let (mut out, passed) = (String::new(), self.passed("depth"));
+        for (which, (of, _, clause)) in self.p.invariants.iter().enumerate().filter(|(_, i)| ty.is(&i.0) && f.guards(self.w, &i.0)) {
+            let key = format!("invariant {which} {ty:?}");
+            let name = known(&hint(&format!("invariant_{of}")), &key);
+            if self.instances.insert(key, name.clone()).is_none() {
+                self.jobs.push_back(Job::Invariant { name: name.clone(), which, ty: ty.clone() });
+            }
+            out.push_str(&format!("if (UNLIKELY(!{name}(x, {passed}))) trap_false(message, {});\n", self.at(clause.at)));
+        }
+        out + &self.held_invariants(f, ty)
     }
 
     fn clauses(&mut self, clauses: &[&'a Ex], word: &str, name: &str) {

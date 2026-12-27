@@ -463,7 +463,8 @@ fn function<'a>(p: &'a Program, module: &str, name: &str) -> Option<&'a Func> {
 /// comes with the locals it speaks of.
 fn clauses<'a>(w: &World, p: &'a Program, f: &'a Func) -> Vec<(&'a Ex, &'a [Local])> {
     let handed = f.sig.params.iter().filter(|p| p.1 == Mode::Mut).map(|p| &p.2).chain([&f.sig.ret]);
-    let kept = |i: &&(String, Vec<Local>, Ex)| f.guards(w, &i.0) && handed.clone().any(|ty| ty.is(&i.0));
+    let checked: Vec<Ty> = handed.flat_map(|ty| f.guarded(w, p, ty, false)).collect();
+    let kept = |i: &&(String, Vec<Local>, Ex)| checked.iter().any(|ty| ty.is(&i.0));
     let own = f.requires.iter().chain(&f.ensures).map(|c| (c, &f.locals[..]));
     own.chain(p.invariants.iter().filter(kept).map(|i| (&i.2, &i.1[..]))).collect()
 }

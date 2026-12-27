@@ -1,0 +1,111 @@
+// An invariant is checked in whatever a public function hands back or had `mut` access to.
+import term
+
+pub type acc = struct { n: i64 }
+    invariant n >= 0
+
+pub type bank = struct { open: acc, closed: option[acc] }
+
+pub type slot = enum { empty, held(acc) }
+
+fn spoil(a: mut acc) { a.n = -1 }
+
+pub fn in_field() -> bank
+    traps in_field()
+{ bank(open: acc(n: -1), closed: none) }
+pub fn in_option() -> option[acc]
+    traps in_option()
+{ some(acc(n: -2)) }
+pub fn in_variant() -> slot
+    traps in_variant()
+{ held(acc(n: -3)) }
+pub fn in_array() -> array[acc, 2]
+    traps in_array()
+{ [acc(n: 1), acc(n: -4)] }
+pub fn in_both() -> option[array[bank, 1]]
+    traps in_both()
+{ some([bank(open: acc(n: 1), closed: some(acc(n: -5)))]) }
+pub fn fine() -> array[bank, 2]
+    example fine()[1].open.n == 2
+{
+    [bank(open: acc(n: 0), closed: some(acc(n: 7))), bank(open: acc(n: 2), closed: none)]
+}
+
+pub fn lent_field(b: mut bank)
+    traps through_field()
+{ spoil(mut b.open) }
+pub fn lent_array(v: mut array[acc, 3])
+    traps through_array()
+{ spoil(mut v[2]) }
+pub fn lent_slot(s: mut slot)
+    traps through_slot()
+{ s = held(acc(n: -6)) }
+pub fn lent_any[t](x: mut t, how: fn(mut t))
+    traps through_generic()
+{ how(mut x) }
+
+// What lies on the heap is looked into with `--audit` alone, as tests are.
+pub fn in_vec() -> vec[acc] needs { alloc }
+    traps in_vec()
+{
+    var v = vec.new[acc]()
+    push(mut v, acc(n: -7))
+    v
+}
+pub fn in_box() -> option[box[acc]] needs { alloc }
+    traps in_box()
+{ some(box acc(n: -8)) }
+pub fn in_map() -> map[i64, bank] needs { alloc }
+    traps in_map()
+{
+    var m = map.new[i64, bank]()
+    insert(mut m, 1, bank(open: acc(n: -9), closed: none))
+    m
+}
+pub fn lent_slice(v: mut slice[acc])
+    traps through_slice()
+{ spoil(mut v[0]) }
+pub fn lent_vec(v: mut vec[acc])
+    traps through_vec()
+{ spoil(mut v[0]) }
+
+fn through_field() {
+    var b = bank(open: acc(n: 1), closed: none)
+    lent_field(mut b)
+}
+fn through_array() {
+    var v = [acc(n: 1), acc(n: 1), acc(n: 1)]
+    lent_array(mut v)
+}
+fn through_slot() {
+    var s = slot.empty
+    lent_slot(mut s)
+}
+fn through_generic() {
+    var a = acc(n: 1)
+    lent_any(mut a, spoil)
+}
+fn through_slice() {
+    var v = [acc(n: 1), acc(n: 1)]
+    lent_slice(mut v[0..])
+}
+fn through_vec() needs { alloc } {
+    var v = vec.new[acc]()
+    push(mut v, acc(n: 1))
+    lent_vec(mut v)
+}
+
+// A release build does not look into the heap, so this goes on.
+fn main() needs { io.term, alloc } {
+    let banks = fine()
+    term.print("{banks[1].open.n}")
+    term.print("{len(in_vec())}")
+    term.print("{is_some(in_box())}")
+    term.print("{len(in_map())}")
+    var v = [acc(n: 1), acc(n: 1)]
+    lent_slice(mut v[0..])
+    var w = vec.new[acc]()
+    push(mut w, acc(n: 1))
+    lent_vec(mut w)
+    term.print("{v[0].n} {w[0].n}")
+}
