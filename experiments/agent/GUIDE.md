@@ -105,6 +105,8 @@ test "values" {
   `f64(x)`, `u8(x)`. Integers trap on overflow, and `i64(x)` of a number with a fraction traps: `i64(math.floor(x))` or `math.round`.
   Floats compare with `==` and `<`, but a type that holds one cannot derive `eq`.
 - `string` owns its text and `str` is a view of one. `s[i]` is a byte (`u8`), `s[a..b]` a view, `'a'` a byte.
+- A constant may be a table of texts, `const KEYWORDS: array[str, 3] = ["if", "else", "for"]`, or a file of the package, taken when the program is
+  checked: `import embed`, then `const PAGE: str = embed.text("pages/index.html")`, or `embed.bytes(…)` for a `slice[u8]`.
 - `[a, b]` is an array, which cannot grow, unless a `vec` is wanted: `var v: vec[i64] = [a, b]`.
 - `vec[t]` grows, `slice[t]` is a view of one, `map[k, v]` keeps the order of insertion. `option[t]` is `some(x)` or `none`.
 - A range has both its ends: `s[1..len(s)]`, `s[0..n]`.
@@ -198,6 +200,21 @@ test "views" {
 While `w` is there, `s` can be read and not changed. `w` is there until its block ends. Views cannot be stored in a struct,
 an enum or a vec: store a `copy`.
 
+`from` can name a field instead. Then only that field is held, and the others may change meanwhile:
+
+```wave
+type parser = struct { text: string, at: i64 }
+
+fn rest(p: parser) -> str from p.text needs {} { p.text[p.at..len(p.text)] }
+
+test "only the text is held" {
+    var p = parser(text: "ab", at: 0)
+    let r = rest(p)
+    p.at += 1
+    assert r == "ab"
+}
+```
+
 `with` opens a place for the length of a block:
 
 ```wave
@@ -214,7 +231,8 @@ fn count_of(m: map[string, i64], key: str) -> i64 needs {} {
 }
 ```
 
-`lookup` may find nothing, so only `with … else` opens it. An `option`, as `find` gives, is opened with `match`. The two are different in a
+`lookup` may find nothing, so only `with … else` opens it. An `option`, as `find` gives, is opened with `match`, or with
+`else` where only the value matters: `find(s, ",") else { len(s) }`. The two are different in a
 signature: `-> json? from v` lends a part of `v` or nothing, and `-> option[json]` gives away a value of its own or nothing.
 
 ```wave
@@ -559,7 +577,7 @@ library, such as `store`.
 | any | `replace(mut place, new)` puts a new value there and gives back the old one |
 | `math` | `math.sqrt(x)`, `math.floor(x)`, `math.round(x)`, `math.pow(x, y)` |
 | `term` | `term.print(s)` writes a line, `term.print_error(s)`, `term.read_line() -> option[string]` |
-| `fs` | `fs.open(path)`, `fs.read_all(mut f)`, `fs.close(move f)`, `fs.size(path) -> i64`, `fs.list(path)`, a `vec` of entries with a `name` and a `kind`. All but `close` fail with `fs_err` |
+| `fs` | `fs.open(path)`, `fs.read_all(mut f)`, `fs.close(move f)`, `fs.size(path) -> i64`, `fs.real_path(path)`, where a path really leads, `fs.list(path)`, a `vec` of entries with a `name` and a `kind`. All but `close` fail with `fs_err` |
 | `channel` | `channel.new[t](room)`, taken apart by `let channel(tx, rx) = …` into a `channel.sender[t]` and a `channel.receiver[t]`; `recv(rx) -> option[t]`, `for await x in rx`, `poll(rx)`, `send(tx, move x)` (fails with `channel.closed`), `offer(tx, move x) -> bool`, and for connections `with slot = try await reserve(tx) { put(move slot, move c) }`; `drain(move rx, f)` hands what is left to `f`, which connections in a channel need |
 | `signal` | `signal.new()`, `notify(s)`, `wait(s)`; its type is `signal` |
 | `atomic` | `atomic.new(0)`, `load(a)`, `store(a, x)`; `add(a, x)` and `max(a, x)` give back what was there before; its type is `atomic[i64]` |

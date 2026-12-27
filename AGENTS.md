@@ -17,6 +17,10 @@ Wave (working name) is a programming language for agents to write and people to 
 | `src/io.h`, `src/driver.rs` | Real sockets, and calls that block on helper threads, for programs whose tasks use `net`, `fs` or C that waits. Both stand on `vendor/libratev`, which is never changed here |
 | `src/interp/os_unix.rs`, `src/interp/os_windows.rs` | All that the interpreter asks of the system beyond Rust's library: waiting, pipes, signals, children, files |
 | `src/system.rs`, `src/paths.rs`, `src/entropy.rs` | What is refused on Windows, by name; paths with `/` everywhere; random bytes of the system. `.github/workflows/windows.yml` names the tests that run there |
+| `src/isolate.h`, `src/away.h`, `src/stay.h` | How a program goes into an isolate and out again; `await isolate.run` on helper threads; work of an isolate that waits. The memory of one is in `src/alloc.h` |
+| `src/across.h` | `await par for` on several threads. `tests/c/across.py` holds a model of it |
+| `src/proc.h`, `src/interp/proc.rs` | Children of `proc`, compiled and interpreted |
+| `src/embed.rs` | The files that constants hold: `embed.text` and `embed.bytes` |
 | `src/par.h`, `src/check/par.rs`, `src/interp/par.rs`, `src/emit/par.rs` | `par for`: how threads share out its items, what a body may not do, and how its items take turns in the interpreter. `tests/par.py` tests it |
 | `src/emit/pieces.rs`, `src/cache.rs`, `src/record.rs` | Cuts the C of a long program into pieces, and keeps their object files; whether the C of a package is still what its object was made of |
 | `src/crew.rs` | Examples, tests and made-up inputs on several cores, with everything they say in order |
@@ -30,12 +34,13 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tests/` | `run/` must pass, `tasks/` must pass too, and those with a `main` do the same compiled, `reject/` must fail with the code named in its first line, `unbuilt/` is correct but not compiled yet, `ask/` is what `context` and `facts` are asked about; `c/` is linked with real C; `settings/` holds one `wave.toml` each, and `lib/` the C that they name; `headers/` is compared with `real.h`; `packages/` holds packages, whose `wave.toml` names the code in its first line: `cases/` are checked, `built/` have C, each of `settings/` stands alone among those of `around/`, and `jq/` is the JSON tool as a package and a program; `net/` is run by `tests/net.py` against real sockets and a driver that answers at random; `lib/` are libraries and their callers in C and Rust, for `tests/lib.py`, and `lib/refused/` those that are not built. A program of several files is a folder, and its root has the folder's name: `run/modules/modules.wave`; `tls/` is the package `tls` beside `openssl`, `https/` the package `https` beside Go, `websockets/` the module `websocket` beside node and bun |
 | `packages/` | Packages around C that are no part of the library. The C is never changed here: `ORIGIN` in each says where it is from, and `packages/fetch.py` compares it and takes a newer release. `packages/tls.py` says which files of its two libraries `tls` needs, and writes what goes around them. `tests/brotli/brotli.py` tests `brotli` |
 | `examples/` | Programs written from the spec |
-| `self/` | A compiler of Wave in Wave, so far lexer, parser and formatter. `src/dump.rs` prints the same as `self/dump.wave`, and a test in `tests/programs.rs` compares them |
+| `self/` | A compiler of Wave in Wave. `self/README.md` says how far it is, and what is next. `src/dump.rs`, `src/collected.rs` and `src/typed.rs` print the same as `dump.wave`, `namedump.wave` and `typedump.wave` there, and a test in `tests/programs.rs` compares them. So a new rule of the checker may need its counterpart there. `self/tables.wave` is written by `wave dump --tables`: change the tables in `src/` |
 | `tools/parse.py` | Second parser for the same grammar. Both must agree |
 | `tools/holes.py` | Random programs that borrow, move and exit. An internal error is a hole in the checker. One in three is read again with its declarations in another order, which must change nothing. `tools/tasks.py` is its part for nurseries, with a model that plays them through |
 | `tools/tasks.py`, `tools/turns.py` | Programs with tasks for `holes.py` and `fuzz.py`: one plays through every order, the other knows what each seed must print |
 | `tools/paths.py` | Functions that lend by a path of fields, for `holes.py`, and callers that change the value by other paths |
 | `tools/patterns.py` | Programs for `holes.py` that change what was matched in the arm, and check what the names of the pattern say, interpreted and compiled |
+| `tools/views.py` | Programs for `holes.py` that put views into lists, caught values and written types, then change what was viewed |
 | `tools/frames.py` | Programs for `fuzz.py` that give functions that wait to each other. A checked build stops when a frame comes from the heap and no signature says `alloc` |
 | `tools/loops.py` | Loops for `fuzz.py` at both ends of each width of number, and `while` loops with steps as large as fit |
 | `tools/choices.py` | Hides a function that does what it may not in choices inside of choices, beside a harmless twin that must be accepted |
@@ -47,7 +52,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `tools/mangle.py` | Damages our programs and gives them to every command. None may crash. Every second one is changed so that it may still run, and then does the same interpreted and compiled |
 | `tools/cache.py`, `.cargo/config.toml` | Keep what is built here out of the user's cache. A script that runs `wave build` imports the first |
 | `proofs/` | Lean proofs of the core rules |
-| `experiments/`, `EVIDENCE.md` | Measurements behind the design |
+| `experiments/`, `EVIDENCE.md` | Measurements behind the design. `agent/GUIDE.md` is what an agent reads that writes Wave, and tests hold it to the library. `attack/TRIED.md` lists what was tried against the compiler: read it before you try more, and add to it. `stays-up/` runs servers for days |
 
 ## Commands
 
@@ -108,7 +113,7 @@ python3 tools/holes.py 10            # so do `choices` and `mangle`, each for SE
 - Never lock in a bug. If an expectation looks odd, fix the code.
 - Say plainly what is proved, what is tested and what is neither.
 - No test passes or fails by how fast something was. A time limit only guards against hanging, and is generous.
-- A generator of random programs stays while it finds bugs, and is run for a few seconds.
+- A generator is judged by planted mistakes of its kind, at the edges of what it is for, and not by whether it ever found anything. In the tests it runs for a few seconds.
 
 ## Commits
 
