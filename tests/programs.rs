@@ -2221,6 +2221,13 @@ fn messages_of_http_mean_one_thing() {
     print!("{text}");
 }
 
+/// `https` and the WebSocket servers on four cores, under the thread sanitizer.
+#[test]
+fn tls_and_websockets_use_several_cores() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/https/cores.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
 /// A server on four cores gives a connection to the one with the fewest, and mistakes and its end reach whom they should.
 #[test]
 fn a_server_uses_several_cores() {

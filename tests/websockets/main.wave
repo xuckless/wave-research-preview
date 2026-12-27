@@ -1,7 +1,7 @@
 // `websocket` over real connections, against clients and servers that are not it. `sockets.py` asks it.
 //
-//     sockets server GRACE_MS IDLE_MS             serves until it is asked to end
-//     sockets secure CHAIN KEY GRACE_MS IDLE_MS    the same with TLS
+//     sockets server GRACE_MS IDLE_MS [CORES]             serves until it is asked to end
+//     sockets secure CHAIN KEY GRACE_MS IDLE_MS [CORES]    the same with TLS
 //     sockets client URL ROOTS SAYS...            says each once the one before was answered, then closes; with none it listens
 import fs
 import http
@@ -51,7 +51,8 @@ fn is_server(args: slice[string]) fails net_err | fs_err | tls.setup_err needs {
         key = try await read(args[3])
     }
     let at = if secure { 4 } else { 2 }
-    let most = limits(args[at], args[at + 1])
+    var most = limits(args[at], args[at + 1])
+    if len(args) > at + 2 { most.cores = number(args[at + 2]) }
     var l = try await net.listen("127.0.0.1:0")
     term.print("port {net.port(l)}")
     if secure {

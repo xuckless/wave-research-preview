@@ -2,7 +2,7 @@
 // then closes. One task, the room, knows who is there, so nothing is shared. It never waits for a member: each has a channel
 // with room for a few lines, and one for whom a line finds no room there is let go, as is one who is gone.
 //
-// Usage: room [ADDRESS]
+// Usage: room [-c CORES] [ADDRESS]
 import channel
 import clock
 import flags
@@ -61,16 +61,19 @@ fn page(m: http.message, _s: i64) -> http.reply needs { alloc } {
     if websocket.asks_for_one(m.head) { websocket.accept(m.head) } else { http.text(200, "a chat: connect with a WebSocket\n") }
 }
 
-fn serves(l: move net.listener, waiting: i64) fails net_err needs { suspend, par, io.net.listen, io.clock, io.proc, alloc } {
+fn serves(l: move net.listener, waiting: i64, cores: i64) fails net_err needs { suspend, par, io.net.listen, io.clock, io.proc, alloc } {
+    var most = http.server_defaults()
+    most.cores = cores
     let channel(events, heard_by_room) = channel.new[websocket.event[string, string]](64)
     await nursery n {
         spawn(n, fn[move heard_by_room] { await keep(move heard_by_room) })
-        try await websocket.serve_room(move l, http.server_defaults(), websocket.defaults(), move events, waiting, 0, page, talk)
+        try await websocket.serve_room(move l, most, websocket.defaults(), move events, waiting, 0, page, talk)
     } catch e { fail move e }
 }
 
 fn program() -> flags.program needs { alloc } {
     flags.program(name: "room", version: "", about: "A chat over WebSockets.", more: "", rows: [
+        number("-c --cores N", "how many cores answer", 1, 256, 1),
         maybe("ADDRESS", "where to listen, such as 127.0.0.1:8080; without one, any port that is free on this computer"),
     ])
 }
@@ -83,7 +86,7 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, par, io.net.listen, io.clo
         return 1
     }
     term.print("port {net.port(l)}")
-    await serves(move l, most_waiting) catch e {
+    await serves(move l, most_waiting, flags.number_of(asked, "cores")) catch e {
         term.print_error("server failed: {e}")
         return 1
     }
@@ -142,7 +145,7 @@ fn come_and_go() -> vec[string] fails net_err needs { suspend, par, io.net, io.c
     var got: vec[string] = []
     let channel(heard, visitor) = channel.new[string](1)
     await nursery n within sec(100) {
-        spawn(n, fn[move l] { try await serves(move l, 8) })
+        spawn(n, fn[move l] { try await serves(move l, 8, 1) })
         var c = try await net.connect("127.0.0.1:80")
         defer await net.close(move c)
         var a = new_member()
@@ -189,7 +192,7 @@ fn halfway() -> vec[string] fails net_err needs { suspend, par, io.net, io.clock
     let l = try await net.listen("127.0.0.1:80")
     var got: vec[string] = []
     await nursery n within sec(100) {
-        spawn(n, fn[move l] { try await serves(move l, 8) })
+        spawn(n, fn[move l] { try await serves(move l, 8, 1) })
         var c = try await net.connect("127.0.0.1:80")
         defer await net.close(move c)
         var a = new_member()
@@ -224,7 +227,7 @@ fn past_a_slow_one(count: i64) -> string fails net_err needs { suspend, par, io.
     let l = try await net.listen("127.0.0.1:80")
     var said = ""
     await nursery n within sec(1000) {
-        spawn(n, fn[move l] { try await serves(move l, 4) })
+        spawn(n, fn[move l] { try await serves(move l, 4, 1) })
         var c = try await net.connect("127.0.0.1:80")
         defer await net.close(move c)
         var a = new_member()
@@ -391,7 +394,7 @@ fn late() -> vec[string] fails net_err needs { suspend, par, io.net, io.clock, i
     let l = try await net.listen("127.0.0.1:80")
     var got: vec[string] = []
     await nursery n within sec(1000) {
-        spawn(n, fn[move l] { try await serves(move l, 8) })
+        spawn(n, fn[move l] { try await serves(move l, 8, 1) })
         var c = try await net.connect("127.0.0.1:80")
         defer await net.close(move c)
         var a = new_member()
@@ -431,7 +434,7 @@ fn at_the_end() -> string fails net_err needs { suspend, par, io.net, io.clock, 
             let heard = await hears(mut c, mut a)
             said = "{heard} {(clock.now() - start) / 1_000_000_000}"
         })
-        try await serves(move l, 8)
+        try await serves(move l, 8, 1)
     } catch _ { }
     said
 }
