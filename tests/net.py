@@ -421,8 +421,9 @@ def alone(command, name):
 def leased(command):
     """A file server that has a lease on a file gives it back a little after it is asked. Until then `open` waits."""
     import fcntl
-    folder, asked = tempfile.mkdtemp(dir=os.environ.get("TMPDIR")), threading.Event()
-    before = signal.signal(signal.SIGIO, lambda *_: asked.set())
+    folder, asked = tempfile.mkdtemp(dir=os.environ.get("TMPDIR")), []
+    # An `Event` would deadlock: its lock may be held by the very thread that the signal stops.
+    before = signal.signal(signal.SIGIO, lambda *_: asked.append(True))
     try:
         with open(os.path.join(folder, "leased"), "w+") as f:
             f.write("x" * 1000)
@@ -431,7 +432,10 @@ def leased(command):
                 asked.clear()
                 fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_WRLCK)
                 with subprocess.Popen([*command, how], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=folder, preexec_fn=alarm.after(LONGEST)) as p:
-                    there = asked.wait(PATIENCE)
+                    end = time.monotonic() + PATIENCE
+                    while not asked and time.monotonic() < end:
+                        time.sleep(0.01)
+                    there = bool(asked)
                     time.sleep(0.1)
                     fcntl.fcntl(f, fcntl.F_SETLEASE, fcntl.F_UNLCK)
                     said = p.communicate(timeout=PATIENCE)[0]

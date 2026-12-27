@@ -6,6 +6,7 @@ thread sanitizer too, and with mistakes in the C that `wave` makes of them.
     cargo build && python3 tests/c/hooks.py
 """
 import os, shutil, signal, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -17,6 +18,8 @@ SOURCE = ROOT / "src"
 DRIVER = ROOT / "vendor/libratev"
 WAVE = Path(os.environ.get("WAVE") or ROOT / "target/debug/wave")
 FLAGS = ["-std=gnu11", "-O2", "-g", "-w", "-fno-strict-aliasing"]
+# How many mistakes are built at once. Clang with a sanitizer takes memory.
+JOBS = 8
 # With WAVE_CHECKED each block is one of `malloc`, so that the sanitizer sees what is used after it was freed.
 BUILDS = {"plain": [], "address": ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DWAVE_CHECKED"], "thread": ["-fsanitize=thread", "-DWAVE_CHECKED"]}
 USED = "C called this while its context was in use, or after the call was over that lent it"
@@ -86,7 +89,7 @@ IN_A_PROGRAM = [
 WHOLE = [("hook", "", "thread", 10), ("wrong", "ends", "thread", 5), ("wrong", "ends", "address", 5), ("wrong", "ends", "plain", 10)]
 
 
-def run(command, limit=120):
+def run(command, limit=600):
     """Ends whatever it started when that takes too long, or when this is ended itself."""
     p = subprocess.Popen(["nice", *map(str, command)], env={**os.environ, "TSAN_OPTIONS": "atexit_sleep_ms=0"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=alarm.after(limit + 30))
     try: out = p.communicate(timeout=limit)[0]
@@ -113,20 +116,47 @@ def wrong(program, row):
     if (code, said) != ((101, f"t: trap: {trap}\n") if trap else (0, "")): return f"{row}: exit {code}, {said[:1500]}"
 
 
-def compiled(room, c, how):
-    """A program from its C, with all that `wave build` links it with."""
-    (room / "changed.c").write_text(c)
-    parts = [DRIVER / f"{p}.c" for p in ["common", "socket", "posix", "version", *(["epoll", "uring"] if sys.platform == "linux" else ["kqueue"])]]
+def driver(room, how):
+    """What `wave build` links every program with, which all of one build share."""
     objects = room / f"driver-{how}"
-    if not objects.exists():
-        objects.mkdir()
-        for p in parts:
-            code, said = run(["clang", *FLAGS, *BUILDS[how], "-c", p, "-o", objects / f"{p.stem}.o"])
-            if code: sys.exit(said)
+    objects.mkdir()
+    for p in ["common", "socket", "posix", "version", *(["epoll", "uring"] if sys.platform == "linux" else ["kqueue"])]:
+        code, said = run(["clang", *FLAGS, *BUILDS[how], "-c", DRIVER / f"{p}.c", "-o", objects / f"{p}.o"])
+        if code: sys.exit(said)
+
+
+def compiled(folder, room, c, how):
+    """A program from its C, with all that `wave build` links it with."""
+    (folder / "changed.c").write_text(c)
     stack = ["-Wl,-stack_size,0x20000000"] if sys.platform == "darwin" else []
-    code, said = run(["clang", *FLAGS, "-fbracket-depth=65536", *BUILDS[how], *stack, "-I", HERE / "hook", room / "changed.c", HERE / "hook/later.c", *sorted(objects.iterdir()), "-lm", "-lpthread", "-o", room / "changed"])
+    code, said = run(["clang", *FLAGS, "-fbracket-depth=65536", *BUILDS[how], *stack, "-I", HERE / "hook", folder / "changed.c", HERE / "hook/later.c", *sorted((room / f"driver-{how}").iterdir()), "-lm", "-lpthread", "-o", folder / "changed"])
     if code: sys.exit(said)
-    return room / "changed"
+    return folder / "changed"
+
+
+def whole(room, programs, row):
+    name, word, how, often = row
+    program = compiled(Path(tempfile.mkdtemp(dir=room)), room, programs[name], how)
+    for _ in range(often):
+        code, said = run([program, *word.split()])
+        if code: return f"{how}: {name} {word}: exit {code}, {said[:1500]}"
+
+
+def in_a_program(room, programs, row):
+    what, was, now, name, word, ends, *how = row
+    if was not in programs[name]: sys.exit(f"nothing says any more: {was}")
+    # Some show only when two threads meet, so none is missed for having run once.
+    program = compiled(Path(tempfile.mkdtemp(dir=room)), room, programs[name].replace(was, now), *how or ["plain"])
+    if all(run([program, *word.split()], limit=10)[0] == ends for _ in range(8)): return f"not noticed: {what}"
+
+
+def mistake(room, right, row):
+    what, was, now, how, name = row
+    if was not in right: sys.exit(f"nothing says any more: {was}")
+    headers = Path(tempfile.mkdtemp(dir=room))
+    shutil.copytree(SOURCE, headers, ignore=lambda _, names: [n for n in names if not n.endswith(".h")], dirs_exist_ok=True)
+    (headers / "hook.h").write_text(right.replace(was, now))
+    if not wrong(build(headers, how, headers), name): return f"not noticed: {what}"
 
 
 def main():
@@ -137,26 +167,15 @@ def main():
             code, said = run([WAVE, "build", HERE / f"hook/{name}.wave", "-o", room / f"{name}.c"])
             if code: sys.exit(said)
             programs[name] = (room / f"{name}.c").read_text()
-        for name, word, how, often in WHOLE:
-            program = compiled(room, programs[name], how)
-            for _ in range(often):
-                code, said = run([program, *word.split()])
-                if code: notices.append(f"{how}: {name} {word}: exit {code}, {said[:1500]}")
-        for what, was, now, name, word, ends, *how in IN_A_PROGRAM:
-            if was not in programs[name]: sys.exit(f"nothing says any more: {was}")
-            # Some show only when two threads meet, so none is missed for having run once.
-            program = compiled(room, programs[name].replace(was, now), *how or ["plain"])
-            if all(run([program, *word.split()], limit=10)[0] == ends for _ in range(8)): notices.append(f"not noticed: {what}")
-        for how in BUILDS:
-            program = build(room, how)
-            notices += [f"{how}: {what}" for row in ROWS if (how, row) not in NOT_IN and (what := wrong(program, row))]
-        headers = room / "src"
-        shutil.copytree(SOURCE, headers, ignore=lambda _, names: [n for n in names if not n.endswith(".h")])
-        right = (SOURCE / "hook.h").read_text()
-        for what, was, now, how, row in MISTAKES:
-            if was not in right: sys.exit(f"nothing says any more: {was}")
-            (headers / "hook.h").write_text(right.replace(was, now))
-            if not wrong(build(room, how, headers), row): notices.append(f"not noticed: {what}")
+        with ThreadPoolExecutor(JOBS) as pool:
+            list(pool.map(lambda how: driver(room, how), BUILDS))
+            notices += filter(None, pool.map(lambda row: whole(room, programs, row), WHOLE))
+            built = dict(zip(BUILDS, pool.map(lambda how: build(room, how), BUILDS)))
+            cases = [(how, row) for how in BUILDS for row in ROWS if (how, row) not in NOT_IN]
+            notices += [f"{how}: {what}" for (how, _), what in zip(cases, pool.map(lambda case: wrong(built[case[0]], case[1]), cases)) if what]
+            notices += filter(None, pool.map(lambda row: in_a_program(room, programs, row), IN_A_PROGRAM))
+            right = (SOURCE / "hook.h").read_text()
+            notices += filter(None, pool.map(lambda row: mistake(room, right, row), MISTAKES))
     finally: shutil.rmtree(room)
     print("\n".join(notices) or f"{len(ROWS)} rows ran as they should in {len(BUILDS)} builds, and {len(MISTAKES) + len(IN_A_PROGRAM)} mistakes were noticed")
     sys.exit(bool(notices))

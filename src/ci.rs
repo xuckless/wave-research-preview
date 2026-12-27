@@ -540,7 +540,7 @@ fn placed(file: &str) -> String {
 mod tests {
     use super::{Finding, Stand, command, ended_within, stands};
     use std::process::Command;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     #[test]
     fn nothing_in_a_finding_is_a_command() {
@@ -558,15 +558,14 @@ mod tests {
 
     #[test]
     fn what_ends_takes_along_all_that_it_started() {
-        for (script, limit) in [("sleep 60 & sleep 60", Duration::from_millis(100)), ("sleep 60 & exit 3", Duration::from_secs(50))] {
-            // All of them hold the pipe, so it ends with the last.
+        for (script, limit) in [("(sleep 60; echo) & sleep 60", Duration::from_millis(100)), ("(sleep 60; echo) & exit 3", Duration::from_secs(50))] {
+            // All of them hold the pipe, so it ends with the last, and one that was left behind writes into it first.
             let (mut hears, says) = std::io::pipe().unwrap();
             let mut command = Command::new("sh");
             command.args(["-c", script]).stdout(says);
-            let (start, ended) = (Instant::now(), ended_within(&mut command, limit).unwrap());
+            let ended = ended_within(&mut command, limit).unwrap();
             drop(command);
             assert_eq!(std::io::Read::read(&mut hears, &mut [0]).unwrap(), 0);
-            assert!(start.elapsed() < Duration::from_secs(50));
             assert_eq!(ended.and_then(|e| e.code()), script.ends_with('3').then_some(3));
         }
     }

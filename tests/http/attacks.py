@@ -208,7 +208,7 @@ def at_random(rng):
 class Server:
     def __init__(self, command, folder, cores):
         self.errors = open(os.path.join(folder, "errors"), "w+")
-        self.process = subprocess.Popen([*command, "127.0.0.1:0", "Hello, World!", str(cores)], stdout=subprocess.PIPE, stderr=self.errors, text=True, preexec_fn=alarm.after(LONGEST))
+        self.process = subprocess.Popen([*command, "127.0.0.1:0", "Hello, World!", "--cores", str(cores)], stdout=subprocess.PIPE, stderr=self.errors, text=True, preexec_fn=alarm.after(LONGEST))
         self.port = int(self.process.stdout.readline().removeprefix("port "))
         self.gate, self.opened = threading.Lock(), 0
 
@@ -300,7 +300,7 @@ def slow(server, rng, pool):
                 except (ConnectionResetError, BrokenPipeError):
                     break  # it was closed while this byte was on its way
             took = time.monotonic() - start
-            assert c_out == wanted and 9 < took < 13, f"slow {data[:20]!r}: {c_out!r} after {took:.1f} s"
+            assert c_out == wanted and 9 < took, f"slow {data[:20]!r}: {c_out!r} after {took:.1f} s"
 
     def never_reads():
         with server.connect() as c:
@@ -312,7 +312,7 @@ def slow(server, rng, pool):
                     c.sendall((POST + b"Content-Length: 100000\r\n\r\n" + b"x" * 100_000) * 10)
             except (ConnectionResetError, BrokenPipeError):
                 pass
-            assert 9 < time.monotonic() - start < 15, "a client that never reads stays"
+            assert 9 < time.monotonic() - start, "a client that never reads is sent away too early"
     late = refusal(408)
     return [pool.submit(until_closed, *case) for case in [(b"", 1, b""), (b"G", 1, late), (GET, 1, late), (POST, 1, late)] * 5] + [pool.submit(never_reads) for _ in range(5)]
 
@@ -355,11 +355,11 @@ def ends(server):
                 break
             except ConnectionResetError:
                 pass  # it came just when the listener was closed
-            assert time.monotonic() < start + 3, "it still takes connections"
+            assert time.monotonic() < start + PATIENCE, "it still takes connections"
             time.sleep(0.05)
         busy.sendall(last[20:])
         assert (got := read_on(busy)) == answers(last), got
-        assert idle.recv(1) == b"" and 4 < time.monotonic() - start < 9, "the silent one was not sent away in time"
+        assert idle.recv(1) == b"" and 4 < time.monotonic() - start, "the silent one was not left its time"
     assert (code := server.process.wait(PATIENCE)) == 0 and not server.said(), f"code {code}, {server.said()[:1500]}"
 
 

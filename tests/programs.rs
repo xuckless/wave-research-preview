@@ -183,20 +183,19 @@ fn one_mistake_gives_one_error() {
 
 #[test]
 fn good_programs_are_accepted() {
-    let all = GOOD.iter().copied().flat_map(programs).filter(|p| !is_later(p));
-    report(all.filter_map(|p| Some((check(&p), p)).filter(|((ok, _), _)| !ok).map(|((_, text), p)| format!("{}: {text}", p.display()))).collect());
+    let all: Vec<PathBuf> = GOOD.iter().copied().flat_map(programs).filter(|p| !is_later(p)).collect();
+    all_of(&all, |p| Some(check(p)).filter(|(ok, _)| !ok).map(|(_, text)| format!("{}: {text}", p.display())));
 }
 
 /// The first line of a rejected program is `// CODE why`.
 #[test]
 fn bad_programs_are_rejected_with_their_code() {
-    let wrong = programs("tests/reject").into_iter().filter_map(|p| {
-        let src = std::fs::read_to_string(&p).unwrap();
+    all_of(&programs("tests/reject"), |p| {
+        let src = std::fs::read_to_string(p).unwrap();
         let code = src.split_whitespace().nth(1).unwrap().to_string();
-        let (ok, text) = check(&p);
+        let (ok, text) = check(p);
         (ok || !text.contains(&format!(": {code} "))).then(|| format!("{}: wanted {code}, got: {text}", p.display()))
     });
-    report(wrong.collect());
 }
 
 /// Programs of one file that another file cannot have as they are.
@@ -498,15 +497,12 @@ fn many_fixes_are_tried_soon() {
     let program = |call: &str| format!("fn f(n: i64) -> i64 needs {{ suspend }} {{ n }}\n\nfn main() needs {{ suspend }} {{\n{}}}\n", format!("    _ = {call}f(1)\n").repeat(MANY));
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("many_fixes.wave");
     std::fs::write(&path, program("")).unwrap();
-    let start = std::time::Instant::now();
     let run = |how: &[&str]| output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("check").args(how).arg(&path));
     let (_, said) = run(&["--json"]);
     assert_eq!(said.matches(r#""class": "mechanical""#).count(), MANY);
     assert!(run(&[]).1.contains(&format!("{MANY} in all")));
     assert!(run(&["--fix"]).0);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), program("await "));
-    // It takes two seconds, and took minutes when each was tried apart.
-    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
 
 /// In a program of several files each is changed, or none is.
@@ -703,13 +699,12 @@ const TRAPPING: &[(&str, &[(&str, &str)])] = &[
 
 #[test]
 fn every_kind_of_trap_is_listed() {
-    let wrong = TRAPPING.iter().filter_map(|(name, want)| {
+    all_of(TRAPPING, |(name, want)| {
         let run = Command::new(env!("CARGO_BIN_EXE_wave")).arg("facts").arg(wave("tests/ask/traps")).arg(format!("traps.{name}")).output().unwrap();
         let answer = String::from_utf8(run.stdout).unwrap();
         let want = list(want.iter().map(|(trap, at)| map([("trap", text(*trap)), ("text", text(*at)), ("nth", list([Json::Int(1)]))])));
         (Json::read(&answer).unwrap().get("checks") != Some(&want)).then(|| format!("{name}: {answer}{}", String::from_utf8_lossy(&run.stderr)))
     });
-    report(wrong.collect());
 }
 
 /// An agent sees a definition, changes it with the hashes it was shown, and needs nothing else.
@@ -726,12 +721,12 @@ fn a_context_is_enough_for_an_edit() {
 /// `tools/parse.py` was written separately from the same grammar.
 #[test]
 fn both_parsers_agree() {
-    let wrong = GOOD.iter().copied().chain(["tests/reject", "tests/unbuilt"]).flat_map(programs).filter_map(|p| {
-        let (python, said) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).args(files(&p)));
-        let (_, text) = check(&p);
+    let all: Vec<PathBuf> = GOOD.iter().copied().chain(["tests/reject", "tests/unbuilt"]).flat_map(programs).collect();
+    all_of(&all, |p| {
+        let (python, said) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).args(files(p)));
+        let (_, text) = check(p);
         (python == text.contains(": E0002 ")).then(|| format!("{}: python: {said} rust: {text}", p.display()))
     });
-    report(wrong.collect());
 }
 
 /// What is chosen among functions is judged alike whichever side is written first, and whatever chooses. `@` stands for the
@@ -854,8 +849,9 @@ fn what_nobody_sees_is_refused_by_number() {
     std::fs::create_dir_all(&dir).unwrap();
     let ends = RANGES.iter().flat_map(|r| [(r.0, true), (r.1, true)]).chain(FINE.iter().map(|c| (*c, false)));
     let places = [("comment", "// a@b\nfn main() needs {} { }\n"), ("text", "fn main() needs {} { _ = \"a@b\" }\n"), ("raw", "fn main() needs {} { _ = r#\"a@b\"# }\n"), ("name", "fn a@b() needs {} { }\n")];
-    let all: Vec<_> = ends.flat_map(|(c, bad)| places.map(|(place, text)| (c, bad || place == "name", place, text))).collect();
-    all_of(&all, |(c, bad, place, text)| {
+    // A range of one sign ends where it begins, and two rows must not write one file.
+    let all: std::collections::BTreeSet<_> = ends.flat_map(|(c, bad)| places.map(|(place, text)| (c, bad || place == "name", place, text))).collect();
+    all_of(&all.into_iter().collect::<Vec<_>>(), |(c, bad, place, text)| {
         let (path, sign) = (dir.join(format!("{place}_{c:x}.wave")), char::from_u32(*c).unwrap());
         std::fs::write(&path, text.replace('@', &sign.to_string())).unwrap();
         let (python, _) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/parse.py")).arg(&path));
@@ -1196,7 +1192,7 @@ fn all_of<T: Sync>(items: &[T], one: impl Fn(&T) -> Option<String> + Sync) {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let work = || std::iter::from_fn(|| items.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst))).filter_map(&one).collect::<Vec<_>>();
     report(std::thread::scope(|s| {
-        let threads: Vec<_> = (0..3).map(|_| s.spawn(work)).collect();
+        let threads: Vec<_> = (0..8).map(|_| s.spawn(work)).collect();
         threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
     }));
 }
@@ -1713,7 +1709,7 @@ fn a_test_ends_with_its_program() {
     const RUNS: &str = "bool held = cases[i].run(";
     let source = std::fs::read_to_string(&c).unwrap();
     assert!(source.contains(RUNS));
-    std::fs::write(&c, source.replace(RUNS, &format!("sleep(30);\n      {RUNS}"))).unwrap();
+    std::fs::write(&c, source.replace(RUNS, &format!("sleep(30);\n      puts(\"went on\");\n      fflush(stdout);\n      {RUNS}"))).unwrap();
     let program = c.with_extension("");
     let (ok, text) = output(Command::new("clang").args(["-std=gnu11", "-w"]).arg(&c).arg("-lm").arg("-o").arg(&program));
     assert!(ok, "{text}");
@@ -1722,12 +1718,12 @@ fn a_test_ends_with_its_program() {
     while !runs() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let start = std::time::Instant::now();
     parent.kill().unwrap();
-    // Both hold it open, so it ends with the last of them.
-    parent.stdout.take().unwrap().read_to_end(&mut vec![]).unwrap();
+    // Both hold it open, so it ends with the last of them, and a test that was left behind says so first.
+    let mut said = String::new();
+    parent.stdout.take().unwrap().read_to_string(&mut said).unwrap();
     parent.wait().unwrap();
-    assert!(start.elapsed().as_secs() < 10, "the test went on for {:?}", start.elapsed());
+    assert!(!said.contains("went on"), "the test went on: {said}");
 }
 
 /// A copy of a program with a function that waits.

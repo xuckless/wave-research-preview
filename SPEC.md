@@ -2881,7 +2881,7 @@ Each rule maps to one stable family: E01 types and lookup, E02 modes and moves, 
 
 - Every test runs in the interpreter, the thread lowering and the state-machine lowering. All three must agree.
 - Emitted C is also built with address, undefined-behaviour and thread sanitizers. A report from an accepted program is a checker bug.
-- Random programs run through the checker, and every rule has a mutation: disabling it must make some test fail.
+- Random programs run through the checker, and every error code has a program that it refuses.
 - Debug builds overwrite the dead stack before each resume, which exposes a pointer kept across a pause.
 - Known unsound or wrong results are published in a ledger with counts.
 

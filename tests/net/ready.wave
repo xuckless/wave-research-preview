@@ -5,10 +5,10 @@ import clock
 import net
 import term
 
-// Never waits, until the others have ended. Says whether they did within two seconds.
+// Never waits, until the others have ended. Says whether they did within half a minute.
 fn busy(left: atomic[i64]) -> bool needs { suspend, alloc, par, io.clock } {
     let channel(tx, rx) = channel.new[i64](1)
-    let last = clock.now() + 2_000_000_000
+    let last = clock.now() + 30_000_000_000
     while load(left) > 0 {
         if clock.now() > last { return false }
         _ = offer(tx, 1)

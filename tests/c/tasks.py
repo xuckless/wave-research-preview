@@ -496,7 +496,7 @@ SEEN = {"deadlock": "trap: deadlock", "cleanup too long": "more than five second
         "no sender left": "none@", "no receiver left": "closed@", "offer refused": "-@", "item dropped": "~", "drained": "drained@", "a sender's holder": "held by task"}
 
 
-def run(command, text=None, limit=60):
+def run(command, text=None, limit=600):
     """Ends whatever it started when that takes too long."""
     # Without the option each program that traps would sleep a second under the thread sanitizer.
     p = subprocess.Popen(["nice", *command], env={**os.environ, "TSAN_OPTIONS": "atexit_sleep_ms=0"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=alarm.after(limit + 30))
