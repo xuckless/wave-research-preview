@@ -82,8 +82,9 @@ with an internal error where a view holds nothing though a part of it holds some
 
 ## Decided by the owner, and built
 
-- An invariant broken inside a struct, an `option`, a variant or an array that a public function hands back or has as
-  `mut`: was not looked at. A trap now; what lies on the heap with `--audit` alone. 2026-12-27.
+- An invariant broken inside a struct, an `option` or a variant that a public function hands back or has as `mut`:
+  was not looked at. A trap now; the items of arrays, lists, maps and pools, and a `box`, with `--audit` alone.
+  2026-12-27.
 - The same for a generic public function, interpreted: expected the trap that compiled code gives, got none. Mended with
   the same change. 2026-12-27.
 - A value behind a `mutex` or a `dyn`, broken by a public function that only reads them: not looked at, and SPEC says so

@@ -7,15 +7,15 @@ import term
 type cell_id = id
 type span = struct { low: i64, high: i64 }
     invariant low <= high
-type held = struct { spans: array[span, 2] }
+type held = struct { one: span, two: option[span] }
 
 const LIMIT: i64 = 10
 
 pub fn swapped(p: mut span) { p.low = p.high + 1 }
-pub fn second(h: mut held) { turn(mut h.spans[1]) }
+pub fn second(h: mut held) { turn(mut h.one) }
 fn turn(p: mut span) { p.low = p.high + 1 }
 pub fn backwards(a: i64) -> span { span(low: a, high: a - 1) }
-pub fn boxed_in(a: i64) -> option[array[span, 1]] { some([backwards_one(a)]) }
+pub fn boxed_in(a: i64) -> option[held] { some(held(one: span(low: 0, high: 0), two: some(backwards_one(a)))) }
 fn backwards_one(a: i64) -> span { span(low: a, high: a - 1) }
 
 // Broken for one input only, or `check` would find it by trying some.
@@ -275,7 +275,7 @@ fn check_all(name: str, n: i64) -> i64 needs { alloc } {
         with mut low = low_of(mut p) { low = 3 }
     }
     if name == "invariant_nested" {
-        var h = held(spans: [span(low: 1, high: 2), span(low: 1, high: 2)])
+        var h = held(one: span(low: 1, high: 2), two: none)
         second(mut h)
     }
     if name == "invariant_within" { if is_some(boxed_in(n)) { return 1 } }

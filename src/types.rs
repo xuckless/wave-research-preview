@@ -314,10 +314,10 @@ pub enum Meaning {
     Value,
 }
 
-/// The types of the library that keep values of their type arguments: which arguments, and whether on the heap. A slice
-/// lends what a list or an array has.
+/// The types of the library that keep values of their type arguments: which arguments, and whether only a build with
+/// `--audit` looks into them, since there may be any number.
 const KEEPERS: &[(&str, &[usize], bool)] = &[
-    ("array", &[0], false),
+    ("array", &[0], true),
     ("box", &[0], true),
     ("vec", &[0], true),
     ("buf", &[0], true),
@@ -1776,15 +1776,15 @@ impl World {
         self.may_keep_texts(name) && self.class(ty) == Class::View && args.iter().all(|a| self.class(a) != Class::View || self.is_text(a))
     }
 
-    /// The types of the values that a value of `ty` holds. One of the library's that keeps them on the heap holds them
-    /// only where `heap` says so.
-    pub fn contents(&self, ty: &Ty, heap: bool) -> Vec<Ty> {
+    /// The types of the values that a value of `ty` holds. One of the library's that may hold any number of them holds
+    /// them only where `all` says so.
+    pub fn contents(&self, ty: &Ty, all: bool) -> Vec<Ty> {
         let Ty::Named(name, args) = ty else { return Vec::new() };
         if name == "one_of" {
             return args.clone();
         }
         if let Some((_, kept, far)) = KEEPERS.iter().find(|k| k.0 == name) {
-            return if heap || !far { kept.iter().map(|i| args[*i].clone()).collect() } else { Vec::new() };
+            return if all || !far { kept.iter().map(|i| args[*i].clone()).collect() } else { Vec::new() };
         }
         let fields = self.fields(ty).into_iter().flatten().map(|f| f.1);
         fields.chain(self.variants(ty).into_iter().flat_map(|v| v.3)).collect()

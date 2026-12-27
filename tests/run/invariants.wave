@@ -19,12 +19,6 @@ pub fn in_option() -> option[acc]
 pub fn in_variant() -> slot
     traps in_variant()
 { held(acc(n: -3)) }
-pub fn in_array() -> array[acc, 2]
-    traps in_array()
-{ [acc(n: 1), acc(n: -4)] }
-pub fn in_both() -> option[array[bank, 1]]
-    traps in_both()
-{ some([bank(open: acc(n: 1), closed: some(acc(n: -5)))]) }
 pub fn fine() -> array[bank, 2]
     example fine()[1].open.n == 2
 {
@@ -34,9 +28,6 @@ pub fn fine() -> array[bank, 2]
 pub fn lent_field(b: mut bank)
     traps through_field()
 { spoil(mut b.open) }
-pub fn lent_array(v: mut array[acc, 3])
-    traps through_array()
-{ spoil(mut v[2]) }
 pub fn lent_slot(s: mut slot)
     traps through_slot()
 { s = held(acc(n: -6)) }
@@ -44,7 +35,16 @@ pub fn lent_any[t](x: mut t, how: fn(mut t))
     traps through_generic()
 { how(mut x) }
 
-// What lies on the heap is looked into with `--audit` alone, as tests are.
+// The items of a list or an array, and what a `box` holds, are looked into with `--audit` alone, as tests do.
+pub fn in_array() -> array[acc, 2]
+    traps in_array()
+{ [acc(n: 1), acc(n: -4)] }
+pub fn in_both() -> option[array[bank, 1]]
+    traps in_both()
+{ some([bank(open: acc(n: 1), closed: some(acc(n: -5)))]) }
+pub fn lent_array(v: mut array[acc, 3])
+    traps through_array()
+{ spoil(mut v[2]) }
 pub fn in_vec() -> vec[acc] needs { alloc }
     traps in_vec()
 {
@@ -95,10 +95,14 @@ fn through_vec() needs { alloc } {
     lent_vec(mut v)
 }
 
-// A release build does not look into the heap, so this goes on.
+// A release build looks into none of these, so this goes on.
 fn main() needs { io.term, alloc } {
     let banks = fine()
     term.print("{banks[1].open.n}")
+    term.print("{in_array()[1].n} {is_some(in_both())}")
+    var x = [acc(n: 1), acc(n: 1), acc(n: 1)]
+    lent_array(mut x)
+    term.print("{x[2].n}")
     term.print("{len(in_vec())}")
     term.print("{is_some(in_box())}")
     term.print("{len(in_map())}")
