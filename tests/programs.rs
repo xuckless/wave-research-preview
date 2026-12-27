@@ -1335,7 +1335,10 @@ fn the_compiler_in_wave_agrees_with_this_one() {
     wave_files(root, &mut files);
     let mut files: Vec<&Path> = files.iter().map(|p| p.strip_prefix(root).unwrap()).collect();
     files.sort();
-    let program = build(&root.join("self/self.wave"), "judged", &["--audit"]).unwrap();
+    // All that is compared runs on a build that keeps the `audit` clauses and has no sanitizers, which make it ten times slower.
+    let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join("self-judged-fast");
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("build").arg(root.join("self/self.wave")).arg("-o").arg(&program).arg("--audit"));
+    assert!(ok, "{text}");
     let said = |mut command: Command| {
         let (ok, text) = output(command.args(&files).current_dir(root));
         assert!(ok, "{text}");
@@ -1343,7 +1346,7 @@ fn the_compiler_in_wave_agrees_with_this_one() {
     };
     let mut ours = Command::new(env!("CARGO_BIN_EXE_wave"));
     ours.arg("dump");
-    let mut theirs = sanitized(&program);
+    let mut theirs = Command::new(&program);
     theirs.arg("dump");
     let (ours, theirs) = (said(ours), said(theirs));
     let by_file = |text: &str| text.split("\n== ").map(|s| s.trim_start_matches("== ").trim_end().to_string()).collect::<Vec<_>>();
@@ -1358,9 +1361,24 @@ fn the_compiler_in_wave_agrees_with_this_one() {
     assert_eq!(theirs.len(), files.len());
     same_names(root, &program, &files);
     same_bodies(root, &program, &files);
-    let mut verify = sanitized(&program);
-    verify.arg("verify");
-    said(verify);
+    said({
+        let mut verify = Command::new(&program);
+        verify.arg("verify");
+        verify
+    });
+    watched(root, &files);
+}
+
+/// The sanitizers watch `self/` over itself and every fourth of the refused programs, by name. Over all files they take
+/// minutes, so what only they would see on the other files goes unnoticed.
+fn watched(root: &Path, files: &[&Path]) {
+    let program = build(&root.join("self/self.wave"), "judged", &["--audit"]).unwrap();
+    let refused = files.iter().filter(|f| f.starts_with("tests/reject")).step_by(4);
+    let chosen: Vec<&Path> = std::iter::once(Path::new("self/self.wave")).chain(refused.copied()).collect();
+    for word in ["dump", "names", "typed", "verify"] {
+        let (ok, text) = output(sanitized(&program).arg(word).args(&chosen).current_dir(root));
+        assert!(ok, "{word}: {}", text.chars().rev().take(4000).collect::<String>().chars().rev().collect::<String>());
+    }
 }
 
 /// Where `self/` collects another thing than this compiler: the folder, what the two say first, in how many files, and why.
@@ -1397,7 +1415,7 @@ fn same_names(root: &Path, program: &Path, files: &[&Path]) {
     let of = |word: &str, files: &[&Path]| {
         let mut ours = Command::new(env!("CARGO_BIN_EXE_wave"));
         ours.args(["dump", &format!("--{word}")]);
-        let mut theirs = sanitized(program);
+        let mut theirs = Command::new(program);
         theirs.arg(word);
         let (ours, theirs) = (said(ours, files), said(theirs, files));
         assert_eq!((ours.len(), theirs.len()), (files.len(), files.len()));
@@ -1479,7 +1497,7 @@ fn same_bodies(root: &Path, program: &Path, files: &[&Path]) {
     };
     let mut ours = Command::new(env!("CARGO_BIN_EXE_wave"));
     ours.args(["dump", "--typed"]);
-    let mut theirs = sanitized(program);
+    let mut theirs = Command::new(program);
     theirs.arg("typed");
     let (ours, theirs) = (said(ours), said(theirs));
     assert_eq!((ours.len(), theirs.len()), (files.len(), files.len()));

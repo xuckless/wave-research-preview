@@ -60,7 +60,7 @@ looked for there.
 cargo test --test programs -- the_compiler_in_wave
 ```
 
-It builds `self/` once, under the sanitizers and with `--audit`, and for every `.wave` file of the repository compares what `self dump` and
+It builds `self/` with `--audit`, and for every `.wave` file of the repository compares what `self dump` and
 `wave dump` print: the tokens with their values, the tree with every place, the layout, or the code and place of each
 mistake of these passes. Then `self names` and `wave dump --names`: the types with their fields, kinds and derived things,
 signatures, constants, impls and where each name leads, or the stage that refused (`parse`, `scope`, `imports`,
@@ -75,7 +75,10 @@ checked and agreed, and 3,226 were not checked, by the first reason met: a contr
 nursery 340, `par for` 160, `yield` 140, `isolate` 86, an invariant 60, a closure 42, a channel 16, a file that `embed`
 would read 16, `for in move` 9.
 
-Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`). By hand:
+Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`).
+At the end `self/` is built once more, under the sanitizers, and run over `self/self.wave`, which takes in all of `self/`,
+and every fourth file of `tests/reject` by name. So a mistake in memory that only another file would reach, and that
+changes nothing that is printed, goes unnoticed. The whole test takes about a minute on an idle machine. By hand:
 
 ```sh
 cargo run --release -- build --audit self/self.wave -o target/self
