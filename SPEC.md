@@ -3409,6 +3409,28 @@ let v = json.value_of(a)
 - **Against:** two things that are plain today need an answer. Two types are the same when their numbers are, so `array[u8, SLOTS]` and `array[u8, 64]` are one type until `SLOTS` changes, and a mistake then shows far from the constant. And what a `pub` signature promises would change with a constant that is perhaps not `pub`, so `spec.lock` has to hold its value and `publish` has to see the change.
 - **Decided by:** how often `self/` and the ports repeat such a number. So far seldom: the ports write one, once, and of those in `self/` about half stand in `tables.wave`, which is generated.
 
+**A table of texts as an argument.** `fn has(words: slice[str] from const, w: str) -> bool`: a list of views may be handed to a function where it is one that a constant holds.
+
+- **For:** such a table has no root, so nothing has to be held for it, and what is read out of it lives as long as the program. Today `slice[str]` is refused as a parameter (`E0201`), so each function names its table.
+- **Against:** a second place for `from`, on the way in, where it has only stood on the way out, and a list of literals that is written at the call would have to count as a constant or be refused.
+- **Decided by:** a program that is clearly worse without it. So far there are two cases. In `self/fits.wave` five parameters became one table of a generic struct, about ten lines more. In the port of go-junit-report a helper of the tests takes `slice[string]` instead.
+
+**Words that are reserved only where they mean something.** 60 words can be no name anywhere, also of no field and no label. Programs that wanted one:
+
+| Where | Words |
+|---|---|
+| `self/`, a compiler, which has a part of its tree for each | `all`, `any`, `audit`, `changes`, `derives`, `ensures`, `example`, `fails`, `interface`, `needs`, `nursery`, `par`, `requires`, `test`, `traps`, `within`: 16. `failing`, `needed`, `audited` and `derived` stand for four of them |
+| The two ports | `any` for a field, `fail` for a variant: 2 |
+
+What the grammar says of each. This was read and not tried:
+
+- **Free without a third token and without two readings:** `within`, since only it or `{` can follow `nursery n`. `all` and `any`, since a name behind them on the same line begins nothing else. `par`, by the `for` behind it. `test` and `interface`, since no name begins a declaration.
+- **Free only with another rule for lines:** `changes`, `requires`, `ensures`, `example`, `traps`, `audit`, `fails`, `needs`, `derives`. A line that begins with one belongs to the line before, so `changes = 2` on a line of its own would be read as the end of the last statement. And `requires (x)` is a clause or a call.
+- **Not free:** `nursery`, since `nursery[4]` is an element of a list until the name behind the bracket. `fail`, since `fail (x)` is a statement or a call.
+
+- **For:** a word that is reserved everywhere costs every program, and more words will come. **Against:** a reader and an editor can no longer tell by the word alone, and a name such as `all` beside `all x in …` reads badly.
+- **Decided by:** the count in real programs, before the syntax is fixed at the end of 0.7.
+
 ### The evaluation that could kill it
 
 It can run once 0.2 is complete, since the tasks need no concurrency.
