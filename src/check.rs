@@ -3017,6 +3017,13 @@ impl Cx<'_> {
                 self.present(&first.unwrap());
                 Ex { at, ty: Ty::Never, kind: ExKind::Bad }
             }
+            // An array has no room to grow, so what a `vec` alone does is a matter of the type.
+            None if first.as_ref().is_some_and(|f| matches!(peel(&f.ty), Ty::Named(t, _) if t == "array")) && self.w.fns.contains_key(&("vec".into(), n.clone())) => {
+                let first = first.unwrap();
+                let Ty::Named(_, of) = peel(&first.ty) else { unreachable!() };
+                self.fit(&first.ty, &Ty::of("vec", of[0].clone()), first.at);
+                Ex { at, ty: Ty::Never, kind: ExKind::Bad }
+            }
             None => {
                 let bad = self.unknown(n, head.at);
                 if n == "show" {

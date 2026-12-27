@@ -320,6 +320,8 @@ pub struct World {
     /// The enums that have a variant of each name, in the order of their names.
     pub(crate) variants: Table<String, Vec<String>>,
     pub source: Arc<Source>,
+    /// The types of the program that have a name of the library or of the language.
+    refused: Vec<String>,
     /// By full name, which is `geo.shapes.tree` for a type `tree` in `geo/shapes.wave`, and `tree` in the first file.
     /// Everything that the program defines.
     pub items: Table<String, Known>,
@@ -871,6 +873,7 @@ impl World {
                 None => "the language".into(),
             };
             diags.push(Diag::new("E0102", t.name.at, format!("`{name}` is a type of {whose}")));
+            self.refused.push(name.clone());
         }
         for t in &defs {
             let derives = t.derives.iter().map(|d| d.text.clone()).collect();
@@ -886,12 +889,17 @@ impl World {
                 if self.class(&ty) == Class::View {
                     let mut d = Diag::new("E0201", at.at, format!("`{ty}` is a reference and cannot be stored; keep an owned value, an id or a span"));
                     // The owned type that holds the same, where there is one.
-                    let owned = match &ty {
-                        Ty::Named(n, _) if n == "str" => Some("string".to_string()),
-                        Ty::Named(n, args) if n == "slice" => Some(Ty::Named("vec".into(), args.clone()).to_string()),
-                        _ => None,
-                    };
-                    if let Some(owned) = owned {
+                    fn owned(ty: &Ty) -> Option<Ty> {
+                        match ty {
+                            Ty::Named(n, _) if n == "str" => Some(Ty::Named("string".into(), Vec::new())),
+                            Ty::Named(n, args) if n == "slice" => Some(Ty::Named("vec".into(), args.clone())),
+                            Ty::Named(n, args) if n == "option" => Some(Ty::of("option", owned(&args[0])?)),
+                            _ => None,
+                        }
+                    }
+                    // It says more than what was said of the type argument.
+                    diags.retain(|d| d.code != "E0201" || d.at != at.at);
+                    if let Some(owned) = owned(&ty) {
                         d.hint(format!("write `{owned}`, which owns what it holds"));
                     }
                     diags.push(d);
@@ -1364,7 +1372,10 @@ impl World {
                     return Ty::Never;
                 };
                 if arity != args.len() {
-                    diags.push(Diag::new("E0103", t.at, format!("`{name}` takes {arity} type arguments, and here are {}", args.len())));
+                    // Whoever wrote a refused name meant their own type, which has been told.
+                    if !self.refused.contains(&written) {
+                        diags.push(Diag::new("E0103", t.at, format!("`{name}` takes {arity} type arguments, and here are {}", args.len())));
+                    }
                     return Ty::Never;
                 }
                 for (i, (a, t)) in args.iter().zip(given).enumerate() {
@@ -2079,6 +2090,52 @@ mod tests {
             public.filter_map(|i| if let ItemKind::Fn(f) = i.kind { Some((*module, f.head.name.text)) } else { None }).collect::<Vec<_>>()
         };
         declared.chain(WRITTEN.iter().flat_map(in_wave)).collect()
+    }
+
+    /// What the guide shows of the library's functions: each is there, takes as many, gives what is said, and every error that
+    /// it can fail with is named in its row.
+    #[test]
+    fn the_guide_and_the_library_agree() {
+        let (w, _) = collect(Arc::default());
+        let guide = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/experiments/agent/GUIDE.md")).unwrap();
+        let mut wrong = vec![];
+        for row in guide.split("\n## The library").nth(1).unwrap().lines().filter(|l| l.starts_with('|')).skip(2) {
+            for quoted in row.split('`').skip(1).step_by(2) {
+                let Some((called, rest)) = quoted.split_once('(') else { continue };
+                let called = called.split('[').next().unwrap();
+                let (module, name) = called.split_once('.').map_or((None, called), |(m, n)| (Some(m), n));
+                if !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') || w.variants.contains_key(name) {
+                    continue;
+                }
+                let mut depth = 0;
+                let (mut commas, mut end) = (0, rest.len());
+                for (i, c) in rest.char_indices() {
+                    match c {
+                        '(' | '[' | '{' => depth += 1,
+                        ')' if depth == 0 => {
+                            end = i;
+                            break;
+                        }
+                        ')' | ']' | '}' => depth -= 1,
+                        ',' if depth == 0 => commas += 1,
+                        _ => {}
+                    }
+                }
+                // `…` stands for arguments that are left out, and what is given to `…` is not counted.
+                let count = (!rest[..end].contains('…')).then_some(if end == 0 { 0 } else { commas + 1 });
+                let gives = rest[end..].split_once("-> ").map(|g| g.1);
+                let found: Vec<_> = w.fns.iter().filter(|((m, n), _)| n == name && module.is_none_or(|own| own == m)).map(|f| f.1).collect();
+                let fits = |s: &&Arc<Sig>| {
+                    count.is_none_or(|c| c == s.params.len())
+                        && gives.is_none_or(|g| s.ret.to_string().starts_with(g))
+                        && s.fails.iter().all(|e| row.contains(&format!("`{e}`")))
+                };
+                if !found.iter().any(fits) {
+                    wrong.push(quoted.to_string());
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "not as the library has it: {wrong:?}");
     }
 
     #[test]

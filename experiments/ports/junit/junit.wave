@@ -1,0 +1,1114 @@
+// A port of go-junit-report (github.com/jstemmer/go-junit-report): reads what `go test -v` prints and writes a JUnit XML
+// report. MIT, see LICENSE.go-junit-report.
+//
+//     go test -v 2>&1 ./... | junit -set-exit-code > report.xml
+import clock
+import dates
+import env
+import flags
+import fs
+import json
+import math
+import numbers
+import pattern
+import term
+import text
+import utf8
+
+const VERSION: string = "v2.2.0-dev (Wave port)"
+const BILLION: i64 = 1_000_000_000
+// A longer line is cut here, and one longer than `PLAIN_LINE` is never looked at for the marks of `go test`.
+const LONGEST_LINE: i64 = 4_194_304
+const PLAIN_LINE: i64 = 65_536
+
+// ---- what a report is ----
+
+type outcome = copy enum { no_result, passed, failed, was_skipped } derives eq
+
+type testcase = struct { id: i64, name: string, nanos: i64, result: outcome, output: vec[string], parent: bool }
+
+// A build or a run that went wrong. `cause` is what the summary line said beside a build error.
+type failure = struct { name: string, cause: string, output: vec[string] }
+
+type suite = struct {
+    name: string,
+    nanos: i64,
+    stamp: string,
+    coverage: f64,
+    output: vec[string],
+    tests: vec[testcase],
+    build_error: option[failure],
+    run_error: option[failure],
+}
+
+// ---- lines of output, kept by the test that they belong to ----
+
+// `seq` counts all lines of the input, so that lines of two tests can be put back in their order.
+type said = struct { seq: i64, text: string }
+
+// Id 0 is the package itself. Output goes to the `active` id.
+type collector = struct { lines: map[i64, vec[said]], active: i64 }
+
+fn new_collector() -> collector needs { alloc } { collector(lines: map.new[i64, vec[said]](), active: 0) }
+
+fn keep(c: mut collector, seq: i64, text: str) needs { alloc } {
+    let id = c.active
+    with mut v = entry(mut c.lines, id, []) { push(mut v, said(seq: seq, text: "{text}")) }
+}
+
+fn has_output(c: collector, id: i64) -> bool {
+    with v = lookup(c.lines, id) { len(v) > 0 } else { false }
+}
+
+fn texts_of(c: collector, id: i64) -> vec[string] needs { alloc } {
+    var out = vec.new[string]()
+    with v = lookup(c.lines, id) { for l in v { push(mut out, copy l.text) } } else { }
+    out
+}
+
+fn forget(c: mut collector, id: i64) needs { alloc } { _ = remove(mut c.lines, id) }
+
+// The lines of `from` move into `into`, in the order in which they came.
+fn merge(c: mut collector, from: i64, into: i64) needs { alloc } {
+    var all_lines = vec.new[said]()
+    for id in [from, into] {
+        match remove(mut c.lines, id) {
+            some(v) => { for l in v { push(mut all_lines, said(seq: l.seq, text: copy l.text)) } },
+            none => { },
+        }
+    }
+    sort_by(mut all_lines, fn(a: said, b: said) { a.seq < b.seq })
+    insert(mut c.lines, into, move all_lines)
+}
+
+// ---- building the report from events ----
+
+type event = enum {
+    run_test(string),
+    pause_test,
+    cont_test(string),
+    // What stood on the line in front of the `---`, the name, the result and the time.
+    end_test(string, string, outcome, i64),
+    status,
+    // The result, the name of the package, the time, and what stood behind them.
+    summary(outcome, string, i64, string),
+    coverage(f64),
+    run_bench(string),
+    // The name, and how long all the rounds took.
+    bench_result(string, i64),
+    end_bench(string, outcome),
+    build_output(string),
+    plain(string),
+}
+
+// The tests of one package while its lines come. `out` says which collector is its own: 0 is the one that all without a
+// package share.
+type builder = struct { out: i64, tests: vec[testcase], coverage: f64 }
+
+type broken = struct { id: i64, name: string }
+
+type subtests = copy enum { as_others, ignore_parent_results, exclude_parents } derives eq
+
+type build = struct {
+    builders: map[string, builder],
+    outs: vec[collector],
+    errors: vec[broken],
+    done: vec[suite],
+    next_id: i64,
+    seq: i64,
+    default_name: string,
+    mode: subtests,
+    stamp: string,
+}
+
+fn new_build(default_name: str, mode: subtests, stamp: str) -> build needs { alloc } {
+    build(
+        builders: map.new[string, builder](),
+        outs: [new_collector()],
+        errors: [],
+        done: [],
+        next_id: 1,
+        seq: 0,
+        default_name: "{default_name}",
+        mode: mode,
+        stamp: "{stamp}",
+    )
+}
+
+// Takes the builder of a package out, or makes one. It goes back with `put_back`.
+fn take_builder(b: mut build, name: str) -> builder needs { alloc } {
+    match remove(mut b.builders, "{name}") {
+        some(p) => p,
+        none => {
+            var out = 0
+            if len(name) > 0 {
+                out = len(b.outs)
+                push(mut b.outs, new_collector())
+            }
+            builder(out: out, tests: [], coverage: 0.0)
+        },
+    }
+}
+
+fn put_back(b: mut build, name: str, p: move builder) needs { alloc } { insert(mut b.builders, "{name}", move p) }
+
+// The newest test with that name.
+fn find_test(p: builder, name: str) -> option[i64] {
+    var i = len(p.tests)
+    while i > 0 {
+        i -= 1
+        if p.tests[i].name == name { return some(i) }
+    }
+    none
+}
+
+// The newest test whose name is this one without its last `/…`, or without more of them.
+fn find_parent(p: builder, name: str) -> option[i64] {
+    var end = len(name)
+    while true {
+        match text.find_last(name[0..end], "/") {
+            some(i) => { end = i },
+            none => return none,
+        }
+        match find_test(p, name[0..end]) {
+            some(i) => return some(i),
+            none => { },
+        }
+    }
+}
+
+fn create_test(b: mut build, p: mut builder, name: str) -> i64 needs { alloc } {
+    match find_parent(p, name) {
+        some(i) => { p.tests[i].parent = true },
+        none => { },
+    }
+    let id = b.next_id
+    b.next_id += 1
+    b.outs[p.out].active = id
+    push(mut p.tests, testcase(id: id, name: "{name}", nanos: 0, result: no_result, output: [], parent: false))
+    len(p.tests) - 1
+}
+
+fn end_test_of(b: mut build, p: mut builder, name: str, result: outcome, nanos: i64) needs { alloc } {
+    let i = match find_test(p, name) {
+        some(i) => i,
+        // A run without `-v` names a test only when it has ended.
+        none => create_test(mut b, mut p, name),
+    }
+    p.tests[i].result = result
+    p.tests[i].nanos = nanos
+    b.outs[p.out].active = 0
+}
+
+fn bench_of(b: mut build, p: mut builder, name: str, nanos: i64) needs { alloc } {
+    var found = -1
+    match find_test(p, name) {
+        some(i) => { if p.tests[i].result == no_result { found = i } },
+        none => { },
+    }
+    if found < 0 { found = create_test(mut b, mut p, name) }
+    b.outs[p.out].active = p.tests[found].id
+    p.tests[found].result = passed
+    p.tests[found].nanos = nanos
+}
+
+fn process(b: mut build, pkg: str, ev: move event) needs { alloc } {
+    match move ev {
+        plain(line) => {
+            b.seq += 1
+            var out = 0
+            if len(pkg) > 0 {
+                let p = take_builder(mut b, pkg)
+                out = p.out
+                put_back(mut b, pkg, move p)
+            }
+            keep(mut b.outs[out], b.seq, line)
+        },
+        build_output(name) => {
+            let id = b.next_id
+            b.next_id += 1
+            b.outs[0].active = id
+            push(mut b.errors, broken(id: id, name: move name))
+        },
+        summary(result, name, nanos, data) => {
+            let s = create_suite(mut b, pkg, name, result, nanos, data)
+            push(mut b.done, move s)
+        },
+        run_test(name) => {
+            var p = take_builder(mut b, pkg)
+            _ = create_test(mut b, mut p, name)
+            put_back(mut b, pkg, move p)
+        },
+        run_bench(name) => {
+            var p = take_builder(mut b, pkg)
+            _ = create_test(mut b, mut p, name)
+            put_back(mut b, pkg, move p)
+        },
+        pause_test => {
+            let p = take_builder(mut b, pkg)
+            b.outs[p.out].active = 0
+            put_back(mut b, pkg, move p)
+        },
+        status => {
+            let p = take_builder(mut b, pkg)
+            b.outs[p.out].active = 0
+            put_back(mut b, pkg, move p)
+        },
+        cont_test(name) => {
+            let p = take_builder(mut b, pkg)
+            b.outs[p.out].active = match find_test(p, name) {
+                some(i) => p.tests[i].id,
+                none => 0,
+            }
+            put_back(mut b, pkg, move p)
+        },
+        end_test(before, name, result, nanos) => {
+            if len(before) > 0 { process(mut b, pkg, plain(move before)) }
+            var p = take_builder(mut b, pkg)
+            end_test_of(mut b, mut p, name, result, nanos)
+            put_back(mut b, pkg, move p)
+        },
+        end_bench(name, result) => {
+            var p = take_builder(mut b, pkg)
+            end_test_of(mut b, mut p, name, result, 0)
+            put_back(mut b, pkg, move p)
+        },
+        bench_result(name, nanos) => {
+            var p = take_builder(mut b, pkg)
+            bench_of(mut b, mut p, name, nanos)
+            put_back(mut b, pkg, move p)
+        },
+        coverage(pct) => {
+            var p = take_builder(mut b, pkg)
+            p.coverage = pct
+            put_back(mut b, pkg, move p)
+        },
+    }
+}
+
+// The build error that belongs to the package of that name, taken out of the list.
+fn take_broken(b: mut build, name: str) -> option[broken] needs { alloc } {
+    var found = -1
+    for i in 0..len(b.errors) {
+        let n: str = b.errors[i].name
+        if n == name or text.without_end(n, "_test") == name {
+            found = i
+            break
+        }
+    }
+    if found < 0 { none } else { some(remove_at(mut b.errors, found)) }
+}
+
+fn empty_suite(name: str, nanos: i64, stamp: str) -> suite needs { alloc } {
+    suite(name: "{name}", nanos: nanos, stamp: "{stamp}", coverage: 0.0, output: [], tests: [], build_error: none, run_error: none)
+}
+
+// Benchmarks that ran several times under one name become one test: the times are added, one failure fails it, and the
+// output is that of the first run.
+fn group_benchmarks(tests: move vec[testcase]) -> vec[testcase] needs { alloc } {
+    var grouped = vec.new[testcase]()
+    var at = map.new[string, i64]()
+    for t in tests {
+        if starts_with(t.name, "Benchmark") {
+            with i = lookup(at, t.name) {
+                grouped[i].nanos += t.nanos
+                if t.result == failed or grouped[i].result != passed {
+                    if grouped[i].result != failed { grouped[i].result = t.result }
+                }
+                continue
+            } else { }
+            insert(mut at, copy t.name, len(grouped))
+        }
+        push(mut grouped, testcase(id: t.id, name: copy t.name, nanos: t.nanos, result: t.result, output: copy t.output, parent: t.parent))
+    }
+    grouped
+}
+
+// Ends a package: `from` is the name that its lines came under, `name` what it is called from now on.
+fn create_suite(b: mut build, from: str, name: str, result: outcome, nanos: i64, data: str) -> suite needs { alloc } {
+    var s = empty_suite(name, nanos, b.stamp)
+    // A package that did not build has no tests.
+    match take_broken(mut b, name) {
+        some(e) => {
+            s.build_error = some(failure(name: copy e.name, cause: "{data}", output: texts_of(b.outs[0], e.id)))
+            b.outs[0].active = 0
+            return s
+        },
+        none => { },
+    }
+    var p = take_builder(mut b, from)
+    let o = p.out
+    b.outs[o].active = 0
+    let has_own = has_output(b.outs[o], 0)
+    if len(p.tests) == 0 {
+        if has_own {
+            if result == failed {
+                s.run_error = some(failure(name: "{name}", cause: "", output: texts_of(b.outs[o], 0)))
+            } else {
+                s.output = texts_of(b.outs[o], 0)
+            }
+            forget(mut b.outs[o], 0)
+        } else if result == failed {
+            s.run_error = some(failure(name: "{name}", cause: "", output: []))
+        }
+        return s
+    }
+    // The summary says that it failed, but no test did: something else went wrong.
+    var any_failed = false
+    for t in p.tests { if t.result == failed or t.result == no_result { any_failed = true } }
+    if result == failed and not any_failed {
+        s.run_error = some(failure(name: "{name}", cause: "", output: texts_of(b.outs[o], 0)))
+        forget(mut b.outs[o], 0)
+    }
+    var tests = vec.new[testcase]()
+    for i in 0..len(p.tests) {
+        let id = p.tests[i].id
+        var result_of = p.tests[i].result
+        if p.tests[i].parent {
+            match b.mode {
+                ignore_parent_results => { result_of = passed },
+                exclude_parents => {
+                    merge(mut b.outs[o], id, 0)
+                    continue
+                },
+                as_others => { },
+            }
+        }
+        push(mut tests, testcase(
+            id: id, name: copy p.tests[i].name, nanos: p.tests[i].nanos, result: result_of,
+            output: texts_of(b.outs[o], id), parent: p.tests[i].parent,
+        ))
+    }
+    s.tests = group_benchmarks(move tests)
+    s.coverage = p.coverage
+    s.output = texts_of(b.outs[o], 0)
+    forget(mut b.outs[o], 0)
+    s
+}
+
+// Ends what has no summary line: packages with lines, and build errors that no package took.
+fn finish(b: mut build) -> vec[suite] needs { alloc } {
+    var names = vec.new[string]()
+    for name, p in b.builders {
+        if len(p.tests) > 0 or has_output(b.outs[p.out], 0) { push(mut names, copy name) }
+    }
+    let default_name = copy b.default_name
+    for name in names {
+        let s = create_suite(mut b, name, default_name, no_result, 0, "")
+        push(mut b.done, move s)
+    }
+    while len(b.errors) > 0 {
+        let name = copy b.errors[0].name
+        let s = create_suite(mut b, "", name, no_result, 0, "")
+        push(mut b.done, move s)
+    }
+    replace(mut b.done, [])
+}
+
+// ---- reading the lines of `go test` ----
+
+// The patterns of the original, made once.
+type grammar = struct {
+    end_test: pattern,
+    status: pattern,
+    summary: pattern,
+    coverage: pattern,
+    bench_name: pattern,
+    bench_line: pattern,
+    end_bench: pattern,
+}
+
+fn new_grammar() -> grammar fails pattern_err needs { alloc } {
+    grammar(
+        end_test: try pattern.new(r#"((?:    )*)--- (PASS|FAIL|SKIP): ([^ ]+) \((\d+\.\d+)(?: seconds|s)\)"#),
+        status: try pattern.new(r#"^(PASS|FAIL|SKIP)$"#),
+        summary: try pattern.new(r#"^(\?|ok|FAIL)\s+([^ \t]+)(?:\s+(\d+\.\d+)s)?(?:\s+(\(cached\)))?(?:\s+coverage:\s+(?:\[no\sstatements\]|(\d+\.\d+)%\sof\sstatements(?:\sin\s(.+))?))?(?:\s+(\[[^\]]+\]))?$"#),
+        coverage: try pattern.new(r#"^coverage:\s+(\d+|\d+\.\d+)%\s+of\s+statements(?:\sin\s(.+))?$"#),
+        bench_name: try pattern.new(r#"^(Benchmark[^ -]+)$"#),
+        bench_line: try pattern.new(r#"^(Benchmark[^ -]+)(?:-\d+\s+|\s+)(\d+)\s+(\d+|\d+\.\d+)\sns\/op(?:\s+(\d+|\d+\.\d+)\sMB\/s)?(?:\s+(\d+)\sB\/op)?(?:\s+(\d+)\sallocs/op)?"#),
+        end_bench: try pattern.new(r#"^--- (BENCH|FAIL|SKIP): (Benchmark[^ -]+)(?:-\d+)?$"#),
+    )
+}
+
+fn outcome_of(word: str) -> outcome {
+    match word {
+        "PASS" => passed,
+        "BENCH" => passed,
+        "ok" => no_result,
+        "FAIL" => failed,
+        "SKIP" => was_skipped,
+        _ => no_result,
+    }
+}
+
+// `12.345` seconds as nanoseconds, without rounding through a fraction. What is too large counts as nothing.
+fn nanos_of(seconds: str) -> i64 {
+    let dot = match find(seconds, ".") {
+        some(i) => i,
+        none => len(seconds),
+    }
+    let whole = unwrap_or(parse_i64(seconds[0..dot]), 0)
+    if whole > 9_000_000_000 { return 0 }
+    var part = 0
+    var scale = BILLION / 10
+    for i in dot + 1..len(seconds) {
+        part += i64(bytes(seconds)[i] - '0') * scale
+        scale /= 10
+    }
+    whole * BILLION + part
+}
+
+// The events of the lines that begin with `===`.
+fn marked(line: str) -> option[event] needs { alloc } {
+    if starts_with(line, "=== RUN ") { return some(run_test("{trim(line[8..len(line)])}")) }
+    if starts_with(line, "=== PAUSE ") { return some(pause_test) }
+    if starts_with(line, "=== CONT ") { return some(cont_test("{trim(line[9..len(line)])}")) }
+    if starts_with(line, "=== NAME ") { return some(cont_test("{trim(line[9..len(line)])}")) }
+    none
+}
+
+fn classify(g: grammar, line: str) -> event needs { alloc } {
+    if len(line) > PLAIN_LINE { return plain("{line}") }
+    match marked(line) {
+        some(e) => return e,
+        none => { },
+    }
+    match pattern.find(g.end_test, line, 0) {
+        some(m) => return end_test(
+            "{line[0..m.start]}",
+            "{pattern.part_of(g.end_test, m, line, "3")}",
+            outcome_of(pattern.part_of(g.end_test, m, line, "2")),
+            nanos_of(pattern.part_of(g.end_test, m, line, "4")),
+        ),
+        none => { },
+    }
+    if pattern.is_in(g.status, line) { return status }
+    match pattern.find(g.summary, line, 0) {
+        some(m) => {
+            let cached = pattern.part_of(g.summary, m, line, "4")
+            let note = pattern.part_of(g.summary, m, line, "7")
+            let data = "{cached} {note}"
+            return summary(
+                outcome_of(pattern.part_of(g.summary, m, line, "1")),
+                "{pattern.part_of(g.summary, m, line, "2")}",
+                nanos_of(pattern.part_of(g.summary, m, line, "3")),
+                "{trim(data)}",
+            )
+        },
+        none => { },
+    }
+    match pattern.find(g.coverage, line, 0) {
+        some(m) => return coverage(unwrap_or(parse_f64(pattern.part_of(g.coverage, m, line, "1")), 0.0)),
+        none => { },
+    }
+    match pattern.find(g.bench_name, line, 0) {
+        some(m) => return run_bench("{pattern.part_of(g.bench_name, m, line, "1")}"),
+        none => { },
+    }
+    match pattern.find(g.bench_line, line, 0) {
+        some(m) => {
+            let rounds = unwrap_or(parse_f64(pattern.part_of(g.bench_line, m, line, "2")), 0.0)
+            let each = unwrap_or(parse_f64(pattern.part_of(g.bench_line, m, line, "3")), 0.0)
+            let total = rounds * each
+            var nanos = 0
+            if total < 9.0e18 { nanos = i64(math.floor(total)) }
+            return bench_result("{pattern.part_of(g.bench_line, m, line, "1")}", nanos)
+        },
+        none => { },
+    }
+    match pattern.find(g.end_bench, line, 0) {
+        some(m) => return end_bench(
+            "{pattern.part_of(g.end_bench, m, line, "2")}",
+            outcome_of(pattern.part_of(g.end_bench, m, line, "1")),
+        ),
+        none => { },
+    }
+    if starts_with(line, "# ") {
+        let fields = collect(words(line[2..len(line)]))
+        if len(fields) == 1 or len(fields) == 2 { return build_output(copy fields[0]) }
+    }
+    plain("{line}")
+}
+
+// ---- reading the lines of `go test -json` ----
+
+type parser = copy enum { gotest, gojson } derives eq
+
+type bad_input = struct { line: i64, why: string }
+
+// A line of the test's output, with the package that it came from.
+type unwrapped = struct { pkg: string, text: string }
+
+// The member of an event as text. Names match in letters of any size, as in Go.
+fn event_text(d: json.doc, name: str) -> string fails json_err needs { alloc } {
+    var found = ""
+    for m in json.members(d, json.top(d)) {
+        let n = try json.text_in(d, m.name, "")
+        if text.same_letters(n, name) {
+            if json.kind_of(d, m.value) != null { found = "{try json.text_in(d, m.value, "")}" }
+        }
+    }
+    found
+}
+
+fn read_event(line: str) -> unwrapped fails json_err needs { alloc } {
+    var r = json.reader_of("{line}")
+    r.doubled = last_kept
+    let d = try json.read(mut r)
+    unwrapped(pkg: try event_text(d, "Package"), text: try event_text(d, "Output"))
+}
+
+// Nothing for an event without output. A line that is no JSON object stands for itself.
+fn unwrap_line(which: parser, line: str) -> option[unwrapped] fails json_err needs { alloc } {
+    if which == gotest or not starts_with(line, r#"{"#) { return some(unwrapped(pkg: "", text: "{line}")) }
+    let e = try read_event(line)
+    if len(e.text) == 0 { return none }
+    some(unwrapped(pkg: copy e.pkg, text: "{text.without_end(e.text, "\n")}"))
+}
+
+// All the input, one line after the other, each without its end. What is no UTF-8 is replaced.
+fn parse(b: mut build, g: grammar, which: parser, input: slice[u8]) fails bad_input needs { alloc } {
+    var from = 0
+    var number = 0
+    while from < len(input) {
+        var to = from
+        while to < len(input) and input[to] != '\n' { to += 1 }
+        number += 1
+        var end = to
+        if to < len(input) and end > from and input[end - 1] == '\r' { end -= 1 }
+        let raw = utf8.repaired(input[from..min(end, from + LONGEST_LINE)])
+        from = to + 1
+        let found = unwrap_line(which, raw) catch e { fail bad_input(line: number, why: json_words(e)) }
+        match move found {
+            some(u) => {
+                let unwrapped(pkg, text) = move u
+                let ev = classify(g, text)
+                process(mut b, pkg, move ev)
+            },
+            none => { },
+        }
+    }
+}
+
+fn json_words(e: json_err) -> string needs { alloc } {
+    match e {
+        misread(at, what) => "{what} at column {at.column}",
+        misshapen(way, what) => "{what} at {way}",
+        too_deep(n) => "nested deeper than {n}",
+    }
+}
+
+// ---- writing XML ----
+
+// Whether XML allows the character.
+fn is_allowed(c: u32) -> bool {
+    c == 9 or c == 10 or c == 13 or (32 <= c and c <= 0xD7FF) or (0xE000 <= c and c <= 0xFFFD) or c >= 0x10000
+}
+
+fn put_clean(out: mut string, s: str, in_attribute: bool) needs { alloc } {
+    var at = 0
+    for c in utf8.chars(s) {
+        let from = at
+        at += utf8.length_of(c)
+        if not is_allowed(c) {
+            append(mut out, "\u{fffd}")
+            continue
+        }
+        var written = ""
+        if in_attribute {
+            written = match c {
+                34 => "&#34;",
+                39 => "&#39;",
+                38 => "&amp;",
+                60 => "&lt;",
+                62 => "&gt;",
+                9 => "&#x9;",
+                10 => "&#xA;",
+                13 => "&#xD;",
+                _ => "",
+            }
+        }
+        if len(written) > 0 { append(mut out, written) } else { append(mut out, s[from..at]) }
+    }
+}
+
+fn attribute(out: mut string, name: str, value: str) needs { alloc } {
+    append(mut out, " ")
+    append(mut out, name)
+    append(mut out, "=\"")
+    put_clean(mut out, value, true)
+    append(mut out, "\"")
+}
+
+// Left out when it is zero.
+fn count_attribute(out: mut string, name: str, n: i64) needs { alloc } {
+    if n != 0 { attribute(mut out, name, "{n}") }
+}
+
+// Nothing for empty text. A `]]>` in it is cut in two, since it would end the section.
+fn cdata(out: mut string, lines: slice[string]) needs { alloc } {
+    let whole = join(lines, "\n")
+    if len(whole) == 0 { return }
+    var safe = ""
+    put_clean(mut safe, whole, false)
+    append(mut out, "<![CDATA[")
+    append(mut out, replace_all(safe, "]]>", "]]]]><![CDATA[>"))
+    append(mut out, "]]>")
+}
+
+fn seconds(nanos: i64) -> string needs { alloc } { numbers.fixed(f64(nanos) / f64(BILLION), 3) }
+
+// One element on its own line that holds only text.
+fn text_element(out: mut string, indent: str, tag: str, message: str, lines: slice[string]) needs { alloc } {
+    append(mut out, "\n")
+    append(mut out, indent)
+    append(mut out, "<")
+    append(mut out, tag)
+    if len(message) > 0 { attribute(mut out, "message", message) }
+    append(mut out, ">")
+    cdata(mut out, lines)
+    append(mut out, "</")
+    append(mut out, tag)
+    append(mut out, ">")
+}
+
+// The element inside of a test: what failed it, or what it printed.
+fn case_body(out: mut string, t: testcase) needs { alloc } {
+    match t.result {
+        failed => text_element(mut out, "\t\t\t", "failure", "Failed", t.output),
+        was_skipped => text_element(mut out, "\t\t\t", "skipped", "Skipped", t.output),
+        no_result => text_element(mut out, "\t\t\t", "error", "No test result found", t.output),
+        passed => {
+            if len(t.output) > 0 { text_element(mut out, "\t\t\t", "system-out", "", t.output) }
+        },
+    }
+}
+
+fn open_case(out: mut string, name: str, class: str, nanos: i64) needs { alloc } {
+    append(mut out, "\n\t\t<testcase")
+    attribute(mut out, "name", name)
+    attribute(mut out, "classname", class)
+    attribute(mut out, "time", seconds(nanos))
+    append(mut out, ">")
+}
+
+// The one test that stands for a build or a run that failed.
+fn error_case(out: mut string, class: str, name: str, message: str, lines: slice[string]) needs { alloc } {
+    open_case(mut out, name, class, 0)
+    text_element(mut out, "\t\t\t", "error", message, lines)
+    append(mut out, "\n\t\t</testcase>")
+}
+
+type totals = copy struct { tests: i64, errors: i64, failures: i64, skipped: i64 }
+
+fn count_suite(s: suite) -> totals {
+    var n = totals(tests: len(s.tests), errors: 0, failures: 0, skipped: 0)
+    for t in s.tests {
+        match t.result {
+            no_result => { n.errors += 1 },
+            failed => { n.failures += 1 },
+            was_skipped => { n.skipped += 1 },
+            passed => { },
+        }
+    }
+    if is_some(s.build_error) {
+        n.tests += 1
+        n.errors += 1
+    }
+    if is_some(s.run_error) {
+        n.tests += 1
+        n.errors += 1
+    }
+    n
+}
+
+type property = struct { name: string, value: string }
+
+fn property_line(out: mut string, name: str, value: str) needs { alloc } {
+    append(mut out, "\n\t\t\t<property")
+    attribute(mut out, "name", name)
+    attribute(mut out, "value", value)
+    append(mut out, "></property>")
+}
+
+fn put_suite(out: mut string, s: suite, id: i64, hostname: str, properties: slice[property]) needs { alloc } {
+    let n = count_suite(s)
+    var sum_of_tests = 0
+    for t in s.tests { sum_of_tests += t.nanos }
+    append(mut out, "\n\t<testsuite")
+    attribute(mut out, "name", s.name)
+    attribute(mut out, "tests", "{n.tests}")
+    attribute(mut out, "failures", "{n.failures}")
+    attribute(mut out, "errors", "{n.errors}")
+    attribute(mut out, "id", "{id}")
+    if len(hostname) > 0 { attribute(mut out, "hostname", hostname) }
+    count_attribute(mut out, "skipped", n.skipped)
+    attribute(mut out, "time", seconds(if s.nanos == 0 { sum_of_tests } else { s.nanos }))
+    attribute(mut out, "timestamp", s.stamp)
+    append(mut out, ">")
+    let has_coverage = s.coverage > 0.0
+    if len(properties) > 0 or has_coverage {
+        append(mut out, "\n\t\t<properties>")
+        for p in properties { property_line(mut out, p.name, p.value) }
+        if has_coverage { property_line(mut out, "coverage.statements.pct", numbers.fixed(s.coverage, 2)) }
+        append(mut out, "\n\t\t</properties>")
+    }
+    for t in s.tests {
+        open_case(mut out, t.name, s.name, t.nanos)
+        let before = len(out)
+        case_body(mut out, t)
+        if len(out) > before { append(mut out, "\n\t\t") }
+        append(mut out, "</testcase>")
+    }
+    match s.build_error {
+        some(e) => error_case(mut out, e.name, e.cause, "Build error", e.output),
+        none => { },
+    }
+    match s.run_error {
+        some(e) => error_case(mut out, e.name, "Failure", "Runtime error", e.output),
+        none => { },
+    }
+    if len(s.output) > 0 { text_element(mut out, "\t\t", "system-out", "", s.output) }
+    append(mut out, "\n\t</testsuite>")
+}
+
+fn to_xml(suites: slice[suite], hostname: str, properties: slice[property], header: bool) -> string needs { alloc } {
+    var out = ""
+    if header { append(mut out, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n") }
+    var all_of = totals(tests: 0, errors: 0, failures: 0, skipped: 0)
+    for s in suites {
+        let n = count_suite(s)
+        all_of.tests += n.tests
+        all_of.errors += n.errors
+        all_of.failures += n.failures
+        all_of.skipped += n.skipped
+    }
+    append(mut out, "<testsuites")
+    count_attribute(mut out, "tests", all_of.tests)
+    count_attribute(mut out, "errors", all_of.errors)
+    count_attribute(mut out, "failures", all_of.failures)
+    count_attribute(mut out, "skipped", all_of.skipped)
+    append(mut out, ">")
+    for i in 0..len(suites) { put_suite(mut out, suites[i], i, hostname, properties) }
+    if len(suites) > 0 { append(mut out, "\n") }
+    append(mut out, "</testsuites>\n")
+    out
+}
+
+// Whether nothing failed: no build or run error, and every test passed or was skipped.
+fn is_successful(suites: slice[suite]) -> bool {
+    for s in suites {
+        let n = count_suite(s)
+        if n.errors > 0 or n.failures > 0 { return false }
+    }
+    true
+}
+
+// ---- the command line ----
+
+fn program() -> flags.program needs { alloc } {
+    flags.program(
+        name: "go-junit-report", version: VERSION, about: "Converts the output of go test -v to a JUnit XML report.",
+        more: "A name may be written with one dash or two, as in -set-exit-code. -p key=value may be repeated: it adds a property.",
+        rows: [
+            flags.row.yes("--no-xml-header", "do not print xml header"),
+            flags.row.value("--package-name NAME", "the package name to use if the output has none"),
+            flags.row.yes("--set-exit-code", "set exit code to 1 if tests failed"),
+            flags.row.value("--in FILE", "read go test log from FILE"),
+            flags.row.value("--out FILE", "write XML report to FILE"),
+            flags.row.yes("--iocopy", "copy input to stdout; only with -out"),
+            flags.row.choice("--parser WHICH", ["gotest", "gojson"], "what the input is"),
+            flags.row.value("--subtest-mode MODE", "ignore-parent-results or exclude-parents"),
+            flags.row.value("--go-version VERSION", "(deprecated, use -p) the value of the go.version property"),
+        ],
+    )
+}
+
+// A property replaces one of the same name.
+fn set_property(all_of: mut vec[property], name: str, value: str) needs { alloc } {
+    for i in 0..len(all_of) {
+        if all_of[i].name == name {
+            all_of[i].value = "{value}"
+            return
+        }
+    }
+    push(mut all_of, property(name: "{name}", value: "{value}"))
+}
+
+// Takes what `flags` cannot say out of the arguments: `-p`, which may come several times, and long names with one dash.
+// What is left is for `flags.read`. A mistake in a `-p` is the text of the failure.
+fn prepare(args: slice[string], properties: mut vec[property]) -> vec[string] fails string needs { alloc } {
+    var rest = vec.new[string]()
+    var i = 0
+    var options = true
+    while i < len(args) {
+        let a: str = args[i]
+        i += 1
+        if i == 1 or not options or not starts_with(a, "-") or len(a) < 2 or a == "--" {
+            if a == "--" { options = false }
+            push(mut rest, "{a}")
+            continue
+        }
+        let name = text.without_start(text.without_start(a, "-"), "-")
+        var pair = ""
+        if name == "p" {
+            if i >= len(args) { fail "flag needs an argument: -p" }
+            pair = copy args[i]
+            i += 1
+        } else if starts_with(name, "p=") {
+            pair = "{name[2..len(name)]}"
+        } else {
+            push(mut rest, "--{name}")
+            continue
+        }
+        match find(pair, "=") {
+            some(at) => set_property(mut properties, pair[0..at], pair[at + 1..len(pair)]),
+            none => fail "invalid value \"{pair}\" for flag -p: not specified as \"key=value\"",
+        }
+    }
+    rest
+}
+
+// The name of this machine, as Linux tells it. Empty where it does not.
+fn host_name() -> string needs { suspend, io.fs.read, alloc } {
+    var f = await fs.open("/proc/sys/kernel/hostname") catch _ { return "" }
+    defer await fs.close(move f)
+    let s = await fs.read_all(mut f) catch _ { "" }
+    "{trim(s)}"
+}
+
+fn read_bytes(f: mut fs.file) -> vec[u8] fails fs_err needs { suspend, alloc } {
+    var out: vec[u8] = []
+    while true {
+        let part = try await fs.read(mut f, 65_536)
+        if len(part) == 0 { break }
+        for b in part { push(mut out, b) }
+    }
+    out
+}
+
+fn read_file(path: str) -> vec[u8] fails fs_err needs { suspend, io.fs.read, alloc } {
+    var f = try await fs.open(path)
+    defer await fs.close(move f)
+    try await read_bytes(mut f)
+}
+
+// Standard input, and with `copying` each part goes on to standard output as it comes.
+fn read_input(copying: bool) -> vec[u8] needs { suspend, io.term, alloc } {
+    var out: vec[u8] = []
+    while true {
+        let part = await term.read(65_536)
+        if len(part) == 0 { break }
+        if copying { _ = term.write(part) }
+        for b in part { push(mut out, b) }
+    }
+    out
+}
+
+// The zone that `TZ` names, or that of the machine.
+fn local_zone() -> option[dates.zone] needs { suspend, io.env, io.fs.read, alloc } {
+    match env.get("TZ") catch _ { none } {
+        some(name) => {
+            let z = await dates.load_zone(text.without_start(name, ":")) catch _ { return none }
+            some(move z)
+        },
+        none => {
+            let v = await read_file("/etc/localtime") catch _ { return none }
+            let z = dates.read_zone(v) catch _ { return none }
+            some(move z)
+        },
+    }
+}
+
+// Now, as Go writes it: whole seconds, with the offset of the local zone, or in UTC where none is known.
+fn now_stamp() -> string needs { suspend, io.clock, io.env, io.fs.read, alloc } {
+    var now = clock.wall()
+    now.nanos = 0
+    var offset = 0
+    match await local_zone() {
+        some(z) => { offset = match catch dates.in_zone(z, now) { ok(s) => s.offset, err(_) => 0 } },
+        none => { },
+    }
+    let written = dates.rfc3339_at(now, offset) catch _ { "" }
+    // Go writes a zero offset as `Z`.
+    if offset == 0 and ends_with(written, "+00:00") { "{text.without_end(written, "+00:00")}Z" } else { written }
+}
+
+// The report goes to standard output, or to a file, which appears with all of it or not at all. What is there and is no
+// ordinary file, such as a pipe, is written behind its end.
+fn write_report(path: str, xml: str) fails fs_err needs { suspend, io.fs.read, io.fs.write } {
+    let special = match catch await fs.facts_behind(path) {
+        ok(f) => f.kind == special,
+        err(_) => false,
+    }
+    if special {
+        var f = try await fs.open_append(path)
+        defer await fs.close(move f)
+        try await fs.write(mut f, bytes(xml))
+    } else {
+        var t = try await fs.create_temp(path)
+        errdefer await fs.discard(move t)
+        try await fs.write(mut t, bytes(xml))
+        try await fs.persist(move t, path)
+    }
+}
+
+fn complain(message: str) -> u8 needs { io.term } {
+    term.print_error(message)
+    2
+}
+
+pub fn main(args: vec[string]) -> u8 needs { suspend, io, alloc } {
+    var properties = vec.new[property]()
+    let rest = prepare(args, mut properties) catch why { return complain(why) }
+    let asked = flags.read(program(), rest) catch why { return flags.tell(why) }
+    let in_path = flags.maybe_text(asked, "in")
+    let out_path = flags.maybe_text(asked, "out")
+    let copying = flags.has(asked, "iocopy")
+    if copying and not is_some(out_path) { return complain("you must specify an output file with -out when using -iocopy") }
+    match flags.maybe_text(asked, "go-version") {
+        some(v) => {
+            term.print_error("the -go-version flag is deprecated and will be removed in the future, use the -p flag instead.")
+            set_property(mut properties, "go.version", v)
+        },
+        none => { },
+    }
+    var mode = as_others
+    match flags.maybe_text(asked, "subtest-mode") {
+        some(m) => {
+            mode = match m {
+                "ignore-parent-results" => ignore_parent_results,
+                "exclude-parents" => exclude_parents,
+                "" => as_others,
+                _ => return complain("invalid value for -subtest-mode: unknown subtest mode: {m}"),
+            }
+        },
+        none => { },
+    }
+    let which = if flags.text(asked, "parser") == "gojson" { gojson } else { gotest }
+    let input = match in_path {
+        some(path) => await read_file(path) catch e { return complain("error opening input file: {path}: {e}") },
+        none => await read_input(copying),
+    }
+    // `-iocopy` with `-in` copies what was read from the file.
+    if copying and is_some(in_path) { _ = term.write(input) }
+    let g = new_grammar() catch e { return complain("a pattern of the program is wrong: {e}") }
+    let package_name = unwrap_or(flags.maybe_text(asked, "package-name"), "")
+    var b = new_build(package_name, mode, await now_stamp())
+    parse(mut b, g, which, input) catch e { return complain("error parsing input: line {e.line}: {e.why}") }
+    let suites = finish(mut b)
+    let xml = to_xml(suites, await host_name(), properties, not flags.has(asked, "no-xml-header"))
+    match out_path {
+        some(path) => { await write_report(path, xml) catch e { return complain("error writing output file: {path}: {e}") } },
+        none => { if not term.write(bytes(xml)) { return complain("error: nobody reads the output") } },
+    }
+    if flags.has(asked, "set-exit-code") and not is_successful(suites) { 1 } else { 0 }
+}
+
+// ---- tests ----
+
+// The report of an input, without header, host name and properties. A mistake is its own text.
+fn report(input: str, which: parser, mode: subtests) -> string needs { alloc } {
+    let g = new_grammar() catch _ { return "bad pattern" }
+    var b = new_build("", mode, "T")
+    parse(mut b, g, which, bytes(input)) catch e { return "line {e.line}" }
+    to_xml(finish(mut b), "", [], false)
+}
+
+fn lines_of(all_lines: slice[string]) -> string needs { alloc } { join(all_lines, "\n") }
+
+test "passed, failed and skipped, with the indentation that was there" {
+    let input = lines_of([
+        "=== RUN   TestA", "--- PASS: TestA (0.06s)",
+        "=== RUN   TestB", "    b_test.go:6: Longer", "        message.", "--- FAIL: TestB (0.151s)",
+        "=== RUN   TestC", "--- SKIP: TestC (0.02 seconds)",
+        "FAIL", "FAIL\tpkg\t0.231s",
+    ])
+    // A raw text has no escapes, so the tabs are written as `%` and put in here.
+    let want = lines_of([
+        r#"<testsuites tests="3" failures="1" skipped="1">"#,
+        r#"%<testsuite name="pkg" tests="3" failures="1" errors="0" id="0" skipped="1" time="0.231" timestamp="T">"#,
+        r#"%%<testcase name="TestA" classname="pkg" time="0.060"></testcase>"#,
+        r#"%%<testcase name="TestB" classname="pkg" time="0.151">"#,
+        r#"%%%<failure message="Failed"><![CDATA[    b_test.go:6: Longer"#,
+        r#"        message.]]></failure>"#,
+        r#"%%</testcase>"#,
+        r#"%%<testcase name="TestC" classname="pkg" time="0.020">"#,
+        r#"%%%<skipped message="Skipped"></skipped>"#,
+        r#"%%</testcase>"#,
+        r#"%</testsuite>"#,
+        r#"</testsuites>"#,
+    ])
+    let tabbed = replace_all(want, "%", "\t")
+    assert report(input, gotest, as_others) == "{tabbed}\n"
+}
+
+test "a build error, a run that failed and a package without tests" {
+    let out = report(lines_of([
+        "# p/bad", "bad/x_test.go:4: undefined: x",
+        "=== RUN   TestOk", "--- PASS: TestOk (0.00s)", "PASS", "panic: boom", "FAIL\tp/late\t0.005s",
+        "testing: warning: no tests to run", "PASS", "ok\tp/empty\t0.001s",
+        "FAIL\tp/bad [build failed]",
+    ]), gotest, as_others)
+    assert contains(out, r#"<testcase name="[build failed]" classname="p/bad" time="0.000">"#)
+    assert contains(out, r#"<error message="Build error"><![CDATA[bad/x_test.go:4: undefined: x]]></error>"#)
+    assert contains(out, r#"<testcase name="Failure" classname="p/late" time="0.000">"#)
+    assert contains(out, r#"<error message="Runtime error"><![CDATA[panic: boom]]></error>"#)
+    assert contains(out, r#"<system-out><![CDATA[testing: warning: no tests to run]]></system-out>"#)
+}
+
+test "the two ways with tests that have tests inside" {
+    let input = lines_of([
+        "=== RUN   TestP", "=== RUN   TestP/c", "of the child", "--- FAIL: TestP (0.00s)",
+        "    --- PASS: TestP/c (0.00s)", "FAIL",
+    ])
+    assert contains(report(input, gotest, as_others), r#"tests="2" failures="1""#)
+    assert not contains(report(input, gotest, ignore_parent_results), "failures=\"1\"")
+    let without = report(input, gotest, exclude_parents)
+    assert contains(without, r#"tests="1""#) and not contains(without, r#"name="TestP""#)
+}
+
+test "benchmarks of one name are one, and output without a summary is kept" {
+    let out = report(lines_of([
+        "BenchmarkX-8  5000000  350 ns/op  80 B/op  3 allocs/op", "BenchmarkX-8  5000000  357 ns/op",
+        "coverage: 13.37% of statements",
+    ]), gotest, as_others)
+    assert contains(out, r#"<testcase name="BenchmarkX" classname="" time="3.535"></testcase>"#)
+    assert contains(out, r#"<property name="coverage.statements.pct" value="13.37"></property>"#)
+}
+
+test "what go test -json prints" {
+    let input = lines_of([
+        r#"{"Action":"output","Package":"p/a","Test":"TestA","Output":"=== RUN   TestA\n"}"#,
+        r#"{"Action":"output","Package":"p/b","Test":"TestB","Output":"=== RUN   TestB\n"}"#,
+        r#"{"Action":"output","Package":"p/a","Output":"--- PASS: TestA (0.50s)\n"}"#,
+        r#"{"Action":"run","Package":"p/b"}"#,
+        r#"{"Action":"output","Package":"p/b","Output":"--- FAIL: TestB (0.25s)\n"}"#,
+        r#"{"Action":"output","Package":"p/a","Output":"ok\tp/a\t0.5s\n"}"#,
+        r#"{"Action":"output","Package":"p/b","Output":"FAIL\tp/b\t0.3s\n"}"#,
+    ])
+    let out = report(input, gojson, as_others)
+    assert contains(out, r#"<testsuite name="p/a" tests="1" failures="0""#)
+    assert contains(out, r#"<testsuite name="p/b" tests="1" failures="1""#)
+    assert report(r#"{broken"#, gojson, as_others) == "line 1"
+}
+
+test "what XML does not take as it is" {
+    var out = ""
+    put_clean(mut out, "a<b&'c'\u{1}\n", true)
+    assert out == "a&lt;b&amp;&#39;c&#39;\u{fffd}&#xA;"
+    var section = ""
+    cdata(mut section, ["x]]>y"])
+    assert section == "<![CDATA[x]]]]><![CDATA[>y]]>"
+}
+
+test "the arguments that the table of flags cannot say" {
+    var properties = vec.new[property]()
+    let rest = prepare(["junit", "-p", "a=1", "-set-exit-code", "-p=a=2", "--", "-x"], mut properties) catch _ { [] }
+    assert join(rest, " ") == "junit --set-exit-code -- -x"
+    assert len(properties) == 1 and properties[0].value == "2"
+    match catch prepare(["junit", "-p", "a"], mut properties) {
+        ok(_) => { assert false },
+        err(why) => { assert contains(why, "key=value") },
+    }
+}

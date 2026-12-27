@@ -637,7 +637,7 @@ This is about frames. The runtime keeps its timers, and the operations of the sy
 ### Nurseries
 
 - The tasks of a nursery take turns on the thread that opened it, so `spawn` does not need `par`. Only `par for` uses other cores.
-- `nursery n` grows on the heap, so its `spawn` needs `alloc`. `nursery[4] n` has four slots and needs no heap; `await spawn(…)` waits for a free one.
+- `nursery n` grows on the heap, so its `spawn` needs `alloc`. Not built yet (`E0001`): `nursery[4] n`, which has four slots and needs no heap, and whose `await spawn(…)` waits for a free one.
 - A task may capture by reference only variables declared outside the nursery block. Anything else is moved in.
 - A captured variable stays held until the nursery ends, for the parent and its `defer`s too. A captured view must have been bound outside the nursery block.
 - `spawn` takes a closure written on the spot, not a function's name or a closure held in a variable. It may name an outer nursery, but not from a `defer`.
@@ -1041,7 +1041,7 @@ fn served(names: slice[string]) -> i64 needs { suspend, io.clock, alloc } {
 
 ### Interrupts
 
-Interrupts, `irq` and the `core` profile are behind 1.0, see Roadmap. This is how they are meant.
+Interrupts, `irq` and the `core` profile are behind 1.0, see Roadmap. Until then `interrupt` and `import board` are refused (`E0001`). This is how they are meant.
 
 With no globals, a handler receives what it may touch. It may need only `par` and `ffi`: it can never allocate, wait or fail. It takes no `move` parameters, because it runs many times. The binding is a hold, so the atomic and the signal outlive the handler.
 
@@ -1495,7 +1495,7 @@ A null pointer where a struct, an object or the place of the result should be tr
   - No name that the library shows may be one of its own C, or of a header that the build reads: a `sqlite3_open` of our own would take the place of the real one in the whole process. That is `E0805`, and `-o` gives the library another name.
 - **Processors.** `--lib` builds for the oldest processor of its target by default, since there is no startup check. A library built for several chooses on the first call; 0.3 refuses that with `E0001`, and `--cpu` takes one.
 - **Stable.** The numbers of an error are those of its variants in order, from 1 on. Exported signatures, struct layouts and error numbers are in `spec.lock`, once there is one, so a change that breaks C callers needs `accept`.
-- **Waiting.** An export that needs `suspend` blocks the calling thread until it is done, as `main` does. Several threads may do so at once, each with tasks of its own, and 1,024 is the most of those that wait for something outside. What C keeps holds no signal, no end of a channel and, if the program has tasks, no `dyn`, since those belong to the tasks of one call.
+- **Waiting.** An export that needs `suspend` blocks the calling thread until it is done, as `main` does. Several threads may do so at once, each with tasks of its own, and 1,024 is the most of those that wait for something outside. What C keeps holds no signal, no end of a channel and, if the program has tasks, no `dyn`, since those belong to the tasks of one call (`E0001`).
 - **Threads.** The library knows none of the threads that call it. What it keeps for one is given back when that ends. The helpers of a `par for` and of files are its own, stay for the next call, and take no signal that is meant for the process. `await par for` and `proc` below an export are refused with `E0001`.
 - **Stack.** The stack belongs to the caller. An export that can recurse, or that calls C, which may call Wave again, looks up where the stack of its thread ends, and traps before that. On a stack that the system does not know, such as that of a fiber, only the calls are counted.
 - **`fork`** leaves a child that can use the library, and has helpers of its own. It must not come from C that Wave has called.
@@ -1561,7 +1561,7 @@ fn main() needs { alloc, io.term } {
 
 | Profile | Standard library |
 |---|---|
-| `core` | `option`, `result`, `array`, `slice`, `str`, `embed`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
+| `core` | `option`, `result`, `array`, `slice`, `str`, `embed`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` (not built yet, `E0001`) and `channel` |
 | `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `template`, `lines`, `http`, `websocket` |
 | `os` | `fs`, `folders`, `dates`, `log`, `flags`, `mime`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
@@ -1607,6 +1607,8 @@ sources = ["zlib/*.c"]
 [target.linux-x64]
 cpu = ["x86-64-v3", "x86-64-v4"]
 ```
+
+Not built yet: a `[target.…]` table is refused (`E0001`). `--cpu` names processors for one build.
 
 ### What a package looks like
 
@@ -3309,6 +3311,9 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Should a whole nursery be able to move to a core that has nothing to do? It could help where connections live long and grow busy later. It would have to share nothing with what is outside, and that would have to be checked | Only if a real server, with one isolate for each core and new connections given to the least busy one, still leaves cores idle while others are full |
 | Should an isolate that is thrown away also end objects of C? `abandon = true` is reserved for a package that answers for its C. Only work that waits could have them. The compiler would put each `linear extern struct` on the list of what is closed, right after the call that makes it and with the room taken before that call, and take it off before the call that has it by `move`. The package would promise that between two calls no lock is held and nothing shared is half changed, that such objects can be freed in any order, and that the function that frees them does not wait, does no io and never calls Wave. A trap in a callback under C would still end the process, and memory of C would not count for the limit | Only if a package needs it once work can ask its caller. The connection and its object of C then stay with the caller, whose `defer` frees them |
 | Should a program be able to talk with a child, and not only give it all its input at the start? Two tasks would need two halves of it, as with a `net.conn`, and a program that writes before it reads can lock up both | Only if a real program needs it, such as one that drives a debugger. A socket does it until then |
+| Does the library create or truncate a file in place? It has only `create_temp` with `persist`, and `open_append`, so the port of go-junit-report asks what stands at `-out /dev/null` first. Not built | When a second program needs it |
+| Does the library name the zone of this machine, and its host name? The same port reads `/etc/localtime` and `/proc/sys/kernel/hostname` itself. Not built | When a second program needs it |
+| Can an option of `flags` be given several times? The same port takes `-p` out of the arguments before `flags.read`. Not built | When a second program needs it |
 | Does an agent question a missing effect, or just add it? | Planted effects in the evaluation's repair tasks |
 
 ### Suggested changes
