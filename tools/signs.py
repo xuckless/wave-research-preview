@@ -46,6 +46,8 @@ fn thrown[e](f: fn() fails e) -> option[e] needs { f } { f() catch error { retur
 fn changed[t](v: move t, f: fn(t) -> t) -> t needs { f } { f(v) }
 iter fn repeated[t](f: fn() -> t) -> t needs { f } { yield f()
     yield f() }
+fn placed[t](x: mut t, v: move t) needs {} { x = move v }
+fn at_once(c: mut fn()) needs { c } { c() }
 fn seen_i64(v: i64) needs {} { dbg("#i64")
     dbg(v) }
 fn seen_u8(v: u8) needs {} { dbg("#u8")
@@ -152,12 +154,26 @@ CONSTANTS = [
     ("option[{t}]", "some({v})", "(match {c} {{ some(g_) => g_, none => {w} }})"),
 ]
 
+# How a parameter `{p}` comes to hold `{v}`. `{k}` is a free name, `{t}` what stands behind it, and `{put}` a function that is
+# lent it and stores `{v}`.
+CHANGES = [
+    "{p} = {v}",
+    "_ = replace(mut {p}, {v})",
+    "placed(mut {p}, {v})",
+    "var {k}{t} = {v}\nswap_places(mut {p}, mut {k})",
+    "match mut {p} {{ {k} => {{ {k} = {v} }} }}",
+    "at_once(fn[mut {p}]() {{ {p} = {v} }})",
+    "if x > -1 {{ {p} = {v} }}",
+    "for {k} in 0..1 {{ _ = {k}\n{p} = {v} }}",
+    "{put}(mut {p})",
+]
+
 # Where a program may lie. Each lies in one kind of place, so that all are tried equally often.
 LIES = {
     "a deed": 1, "a way": 6, "a pointer": 2, "a let": 2, "a list": 2, "a constant": 2, "what is given back": 3, "a place that is lent": 2,
     "a place that allows less": 2, "an effect left out": 4, "a failure left out": 1, "a parameter left out": 2, "an await left out": 2,
     "a failure passed on left out": 2, "a method left out": 2, "a method that does more": 3, "a failure in a defer": 2, "a closure in a let": 3, "a box": 2, "a task": 2, "a mark left out": 1, "a name that two errors have": 2, "a generic error of two types": 1, "a frame that nobody makes room for": 2,
-    "a value of another type": 8, "a clause that does more": 1, "a constant that does more": 1, "a show that does more": 6, "what a type allows": 3,
+    "a named parameter that is changed": 8, "a value of another type": 8, "a clause that does more": 1, "a constant that does more": 1, "a show that does more": 6, "what a type allows": 3,
     "what may not pause": 3, "what is not named": 3, "what may not fail": 3, "what the giver may not do": 3,
 }
 # These are mistakes wherever they stand, so no run is needed to know that the program should have been refused.
@@ -233,7 +249,7 @@ class Program:
         text += [self.constant() for _ in range(self.r.randrange(3))]
         text += [self.show(), self.interface()]
         for _ in range(self.r.randrange(3, 7)):
-            text.append(self.r.choices([self.function, self.maker, self.opener, self.changer], [8, 2, 2, 1])[0]())
+            text.append(self.r.choices([self.function, self.maker, self.opener, self.changer, self.keeper], [8, 2, 2, 1, 2])[0]())
         text.append(self.function(main=True))
         self.text = HEAD + "".join(text)
 
@@ -956,6 +972,31 @@ class Program:
         else:
             text += self.lender(name, f)
         return text
+
+    def keeper(self):
+        """A function that changes a parameter which its clauses name, and calls it. Who gives it pays for what was given, so
+        only what was got from that, or needs nothing, may be put there."""
+        name, id, p, k, put = self.name("keep"), self.number(), self.name("f"), self.name("g"), self.name("put")
+        calm = [f for f in self.plain() if not f.fails and not pauses(f.needs)]
+        f, quiet = self.r.choice(calm), next(f for f in calm if not f.needs)
+        open = self.r.random() < 0.5
+        other = self.r.choice([g for g in self.plain() if not pauses(g.needs) and (open or not g.fails)])
+        lied = not (other.needs <= f.needs and not other.fails) and self.lie("a named parameter that is changed")
+        type = f"fnptr(i64)" if open else f"fnptr(i64) {spelled(f.needs | other.needs)}"
+        fails = bool(other.fails) and open
+        way = self.r.choice([c for c in CHANGES if lied or "{put}" not in c])
+        value = other.name if lied else "was" if "swap" in way else self.r.choice([quiet.name, "was"])
+        self.signs[id] = (NONE, NONE, {p: False}, {p} if fails else set())
+        text = f"fn {put}({p}: mut {type}) needs {{}} {{ {p} = {value} }}\n" if "{put}" in way else ""
+        change = way.format(p=p, k=k, v=value, t="" if open or value == "was" else f": {type}", put=put)
+        was = f"let was = {p}\n" if value == "was" else ""
+        probe = self.asked(id, p, f"{p}(-1)", fails)
+        clauses = f"{f'fails {p} ' if fails else ''}needs {{ {p} }}"
+        text += f"fn {name}(x: i64, {p}: move {type}) {clauses} {{\n{self.entered(id, False)}{probe}{was}{change}\n{'try ' if fails else ''}{p}(x)\n}}\n"
+        caller, cid = self.name("leaf"), self.number()
+        self.signs[cid] = (f.needs, NONE, {}, set())
+        self.fns.append(Fn(caller, [], f.needs, NONE, {}))
+        return text + f"fn {caller}(x: i64) {spelled(f.needs)} {{\n{self.entered(cid)}{name}(x, {f.name})\n}}\n"
 
     def lender(self, put, f):
         name, id = self.name("leaf"), self.number()

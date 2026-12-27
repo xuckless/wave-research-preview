@@ -1,0 +1,11 @@
+// E0110 a swap puts there what the other place held
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+
+fn f(p: move fnptr() needs { io.term }) needs { p } {
+    var q: fnptr() needs { io.term } = says
+    swap_places(mut p, mut q)
+    p()
+}
+fn main() { f(quiet) }

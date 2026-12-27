@@ -1,0 +1,13 @@
+// E0110 a function that lends its `mut` parameter on lends it to be changed
+import term
+fn says() needs { io.term } { term.print("x") }
+fn quiet() { }
+access fn same(x: mut fnptr() needs { io.term }) -> mut fnptr() needs { io.term } from x { yield mut x }
+
+fn f(p: move fnptr() needs { io.term }) needs { p } {
+    with mut x = same(mut p) {
+        x = says
+    }
+    p()
+}
+fn main() { f(quiet) }

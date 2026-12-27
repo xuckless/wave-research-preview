@@ -215,6 +215,7 @@ const ROWS: &[Row] = &[
     ("isolate", "outside", Any, "0"),
     ("clock", "sleep", Any, "$wait{wave_sleep(t, &$w, $0, $at)} (void)$r;"),
     ("clock", "now", Any, "(int64_t)wave_now(t ? t->x : NULL)"),
+    ("clock", "left", Any, "{ __int128 $t = (__int128)$0 - ((__int128)(int64_t)wave_now(t ? t->x : NULL) - $1); $r = $t > $0 ? $0 : $t < 0 ? 0 : (int64_t)$t; }"),
     ("clock", "wall", Any, "wave_date $t = wave_wall(); $r = ($R){$t.seconds, $t.nanos};"),
     ("clock", "pretend", Any, "wave_wall_pretend((wave_date){$0.f_seconds, $0.f_nanos}, $at); (void)$r;"),
     // One step each, as C has it. The one order of all of them is `__ATOMIC_SEQ_CST`.

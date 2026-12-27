@@ -55,39 +55,41 @@ class Client:
         self.socket.close()
 
 
-def running(pid):
-    """How many threads of the server the system has running, or ready to, at this moment."""
-    states = []
+def ran(pid):
+    """For how many nanoseconds each thread of the server has run."""
+    times = {}
     for task in os.listdir(f"/proc/{pid}/task"):
-        with open(f"/proc/{pid}/task/{task}/stat") as f:
-            states.append(f.read().rpartition(")")[2].split()[0])
-    return states.count("R")
+        with open(f"/proc/{pid}/task/{task}/schedstat") as f:
+            times[task] = int(f.read().split()[0])
+    return times
 
 
-def at_once(pid, there):
-    """The most threads that stay running for some looks in a row while each is asked for work that holds its core."""
-    for c in there:
-        c.asks(b"/holds")
-    seen, most = [0] * 5, 0
-    while not select.select([c.socket for c in there], [], [], 0.02)[0]:
-        seen = [*seen[1:], running(pid)]
-        most = max(most, min(seen))
-    assert [c.hears() for c in there] == [b"hello"] * len(there)
-    return most
+def core_of(pid, c):
+    """The thread that answers `c`: the one that ran most over an answer that takes much processor time, however long."""
+    before = ran(pid)
+    assert c.told(b"/burns") == b"hello"
+    after = ran(pid)
+    return max(after, key=lambda t: after[t] - before.get(t, 0))
 
 
 def finds_the_idle_core(pid, port, _errors):
-    """One connection for each core, and all of them at work at once. Whoever comes for one that left gets its core."""
+    """One connection for each core, each on a thread of its own. Whoever comes for one that left gets its core.
+
+    There are as many places as cores. So the new one is accepted only when the one that left has given up its place, and by
+    then it no longer counts for its core."""
     there = []
+    while len(there) < CORES:
+        there.append(Client(port))
+        assert there[-1].told(b"/") == b"hello"
     for left in [None, 0, 2, 1, 3, 3, 0]:
         if left is not None:
+            new = Client(port)
+            new.asks(b"/")
             there.pop(left).close()
-            time.sleep(0.1)
-        while len(there) < CORES:
-            there.append(Client(port))
-            assert there[-1].told(b"/") == b"hello"
-        most = at_once(pid, there)
-        assert most >= CORES, f"after {left} left, only {most} threads ran for {CORES} answers, so two were on one core"
+            assert new.hears() == b"hello"
+            there.append(new)
+        cores = [core_of(pid, c) for c in there]
+        assert len(set(cores)) == CORES, f"after {left} left, the {CORES} connections are answered by threads {cores}"
     for c in there:
         c.close()
 
@@ -120,7 +122,7 @@ def counts_all_together(port, _errors):
         raise AssertionError(f"one too many got in: {late.hears()}")
     except TimeoutError:
         pass
-    late.socket.settimeout(20)
+    late.socket.settimeout(LONGEST)
     there.pop(7).close()
     assert late.hears() == b"hello"
     for c in [late, *there]:
@@ -148,16 +150,20 @@ def ends_in_order(port, process):
     assert process.wait(60) == 0 and process.stdout.read() == "over\n"
 
 
-def serves(command, folder, parts):
+def serves(command, folder, parts, places=SESSIONS):
     """One server goes through the parts and is asked to end. The first part is given its number too."""
     with open(os.path.join(folder, "errors"), "w+") as errors:
-        process = subprocess.Popen([*command, str(CORES)], stdout=subprocess.PIPE, stderr=errors, text=True, preexec_fn=alarm.after(LONGEST))
+        process = subprocess.Popen([*command, str(CORES), str(places)], stdout=subprocess.PIPE, stderr=errors, text=True, preexec_fn=alarm.after(LONGEST))
         try:
             port = int(process.stdout.readline().removeprefix("port "))
             hears = open(errors.name)
             for part in parts:
                 part(*([process.pid] if part is finds_the_idle_core else []), port, hears)
-            ends_in_order(port, process)
+            if places == SESSIONS:
+                ends_in_order(port, process)
+            else:
+                process.terminate()
+                assert process.wait(LONGEST) == 0 and process.stdout.read() == "over\n"
             assert not (said := hears.read()), said
         finally:
             process.kill()
@@ -173,7 +179,9 @@ def main():
         command = started(folder, way)
         # All items of `wave run` are on one thread.
         several = way != "run" and os.cpu_count() >= CORES and sys.platform == "linux"
-        serves(command, folder, [*([finds_the_idle_core] if several else []), ends_alone, counts_all_together])
+        if several:
+            serves(command, folder, [finds_the_idle_core], places=CORES)
+        serves(command, folder, [ends_alone, counts_all_together])
         for _ in range(ENDS if way == "thread" else 0):
             serves(command, folder, [])
         print(f"{way}: a server on {CORES} cores shares out, breaks and ends as it should")

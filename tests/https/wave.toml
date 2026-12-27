@@ -1,0 +1,10 @@
+[package]
+name = "talks"
+version = "0.1.0"
+toolchain = "0.3"
+needs = ["alloc", "par", "suspend", "io.clock", "io.env", "io.fs.read", "io.net", "io.proc", "io.rand", "io.term"]
+trust = ["tls"]
+
+[deps]
+https = { path = "../../packages/https", needs = ["alloc", "io.clock", "io.env", "io.fs.read", "io.net", "io.proc", "io.rand", "par", "suspend"] }
+tls = { path = "../../packages/tls", needs = ["alloc", "io.clock", "io.env", "io.fs.read", "io.rand", "suspend"] }

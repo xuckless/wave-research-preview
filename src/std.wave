@@ -325,6 +325,9 @@ interface clock {
     fn sleep(d: clock.duration) needs { suspend, io.clock }
     // Nanoseconds since a moment that stays the same while the program runs. It never goes back, and is no date.
     fn now() -> i64 needs { io.clock }
+    // What is left of `d`, which began when `now` gave `since`, and nothing once it is over. For a limit on the whole of what is
+    // done in several steps: `within clock.left(d, since)`.
+    fn left(d: clock.duration, since: i64) -> clock.duration needs { io.clock }
     // The date: how long after the beginning of 1970 in UTC. It is what the computer believes, so it may jump, also back.
     // `now` is for how long something takes, and this for when it was.
     fn wall() -> clock.moment needs { io.clock }

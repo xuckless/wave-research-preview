@@ -1092,6 +1092,7 @@ const PEOPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people.json");
 const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/embedded/embedded", &[], "47 256 32640\nline \"two\"? $x .include\nabout and about\npage: about\n0 0\n300 ab\n", 0),
     ("tests/run/unchanging_functions", &[], "12 12 46 46 18 18 79\n12 46\n18 12 46\n18 12 58\n8 4 8 8 8\n-8 -1 -1 -8 -1\n10 15 10\n18 18\n", 0),
+    ("tests/run/named_assigned", &[], "loud\nloud\nloud\nsays\n", 0),
     ("tests/run/mut_fn_in_a_variable", &[], "3\n2\n5\n6\n11\n", 0),
     ("tests/run/lifted", &[], "break 8 20134\nreturn 0 12034\nfail -1 12034\ncontinue 8 23014\nonce 7 12304\nall 8 23014\ntrue 0321\n2031 210\ntrue 0231\nfalse 2301\n", 0),
     ("tests/run/pushed_in_loops", &[], "8353760180455363601 1197 -4427348674755936910\nboth 206 79402681585151559 -100 2\n20: 21, a text that is long enough for the heap 20\n[250, 251, 252, 253, 254]\nfits: 200000\n", 0),
@@ -1135,6 +1136,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/run/module_opens/module_opens", &[], "1 one\n20 two\n23 21\n8 15\n6 4950\n4950\n700 801\n", 0),
     ("tests/tasks/par", &[], "1124750\n", 0),
     ("tests/tasks/isolates_ask", &[], "[\"word 0\", \"word 1\", \"word 2\"] 3 word word 28 6; [] 0 nothing word 0 0; gone(\"word -1\"); [\"word 0\", \"word 1\", \"word 2\", \"word 3\", \"word 4\"] 5 word word 124 10; \n0 times: 0, and 0 in all\n1 times: 0, and 1 in all\n1000 times: 499500, and 1001 in all\n45\n3\nno 4, closure 4, no 4\nkept 0, nothing for 1, kept 2\ntrapped, after 7\n-1\n3002\n3\n-2\n1 two: 2 <some(\"a\")>, 1  gone(\"1\")\n2\n8000000\nthe work ends, with asked\ntimed_out\nthe function ends, with a asked\nthe work ends, with asked\ntimed_out\nthe function ends, with a asked\nthe work has an answer to a asked\nthe work ends, with asked\ntimed_out\nthe function ends, with a asked\nthe work has an answer to a asked\nthe work ends, with asked\nin time\n", 0),
+    ("tests/tasks/isolates_generic", &[], "a-1-234 after 4\n[3, 5] [\"9\", \"16\"]\n7 seven\n", 0),
     ("tests/tasks/polls", &[], "empty\ntrue false\nitem one\nitem two\nitem three\nempty\nitem last\nover\n[0, 1, 2]\n[3, 4, 5]\n[6]\n6\n", 0),
     ("tests/tasks/for_await", &[], "a\nb\nsome(\"long\") [\"d\"] []\n144\ngot 0\ngot 1\ngot 2\n10 -1\nin a box\n", 0),
     ("tests/run/list_literals", &[], "[\"a3\", \"b3\", \"c\"] [\"even 2\", \"even 4\"] [\"odd(5)\"]\n[[1, 2], [9], [3]] true leaf\n1\n2\n3 s 0\n", 0),
@@ -2383,6 +2385,33 @@ fn tls_talks_with_openssl() {
     assert!(ok, "{text}");
 }
 
+/// The package `https`, against Go's `crypto/tls` and `net/http` as client and server.
+#[test]
+fn https_talks_with_go() {
+    for folder in ["packages/https", "tests/https"] {
+        let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("ci").current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(folder)));
+        assert!(ok, "{text}");
+    }
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/https/https.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
+/// `websocket` against the clients and the server of node and bun, and with broken frames cut at every byte.
+#[test]
+fn sockets_talk_with_others() {
+    let (ok, text) = output(Command::new(env!("CARGO_BIN_EXE_wave")).arg("ci").current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/websockets")));
+    assert!(ok, "{text}");
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/websockets/sockets.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
+/// A mistake put into what reads strangers' bytes, in a copy of the library, costs whoever ran into it and nobody else.
+#[test]
+fn a_mistake_in_a_reader_costs_one_session() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/http/planted.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
 /// What `binary`, `lines`, `paths`, `url` and `dates` say to random input is what Python says.
 #[test]
 fn python_says_the_same() {
@@ -2412,6 +2441,20 @@ fn messages_of_http_mean_one_thing() {
     let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/http/core.py")).arg("400").env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
     assert!(ok, "{text}");
     print!("{text}");
+}
+
+/// `https` and the WebSocket servers on four cores, under the thread sanitizer.
+#[test]
+fn tls_and_websockets_use_several_cores() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/https/cores.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
+/// Messages cut anywhere and with bytes changed, at running servers for HTTP, TLS and WebSockets.
+#[test]
+fn broken_messages_cost_their_own_connection() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/https/broken.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
 }
 
 /// A server on four cores gives a connection to the one with the fewest, and mistakes and its end reach whom they should.

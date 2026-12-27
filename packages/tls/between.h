@@ -53,5 +53,7 @@ int wave_tls_end(struct wave_tls_session *session, uint8_t *out, size_t room, st
 /* The number of the alert after WAVE_TLS_TOLD, the protocol that both chose or nothing, and the nanoseconds that a session which
    failed has to stay open. */
 int wave_tls_alert(struct wave_tls_session *session);
+/* For bytes that were refused without s2n-tls seeing them: `end` then says `unexpected_message`. */
+void wave_tls_unexpected(struct wave_tls_session *session);
 const char *wave_tls_protocol(struct wave_tls_session *session);
 uint64_t wave_tls_pause(struct wave_tls_session *session);

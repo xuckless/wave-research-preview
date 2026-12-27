@@ -298,6 +298,11 @@ pub fn call(cx: &mut Interp, module: &str, name: &str, mut args: Vec<Value>, e: 
             Value::Unit
         }
         ("clock", "now") => whole(cx.now()),
+        ("clock", "left") => {
+            let (d, since) = (index_of(&own(cx, 0)), index_of(&own(cx, 1)));
+            // In a wider number, since `since` may be any.
+            whole((i128::from(d) - (i128::from(cx.now()) - i128::from(since))).min(i128::from(d)).max(0))
+        }
         ("clock", "wall") => moment(cx.wall()),
         ("clock", "pretend") => {
             let Value::Struct(_, parts) = own(cx, 0) else { unreachable!("a moment was asked for") };
