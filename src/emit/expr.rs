@@ -1390,6 +1390,10 @@ impl<'a> Emit<'a> {
         let room = if rooms.is_empty() { "0".into() } else { format!("sizeof(union {{ {} }})", rooms.iter().enumerate().map(|(i, c)| format!("{c} v{i};")).collect::<String>()) };
         let (declared, left) = (self.declare("nursery", &format!("nursery${id}")), self.declare("int", &format!("left${id}")));
         self.line(format!("{declared}; wave_nursery_open(t, &nursery${id}, {room}, {at}); {left} = 0;"));
+        // A place is laid out for 16, the alignment of `task`, and no type of Wave asks for more.
+        for c in &rooms {
+            self.line(format!("_Static_assert(_Alignof({c}) <= 16, \"a task keeps what a place is not laid out for\");"));
+        }
         if let Some(count) = *size {
             let places = self.places(&rooms, &room, count);
             let declared = self.declare(&places, &format!("places${id}"));
