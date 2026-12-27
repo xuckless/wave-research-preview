@@ -380,7 +380,7 @@ fn read_loop(r: mut reader) -> piece fails template_err needs { alloc } {
 // The nodes of a page with its layout around it.
 fn laid_out(pages: slice[page], i: i64, depth: i64, left: mut i64) -> vec[node] fails template_err needs { alloc } {
     if depth > DEEPEST { fail misread_in(pages[i], 0, "more than {DEEPEST} layouts in each other, or a circle of them") }
-    let around = match pages[i].inside { some(k) => k, none => { return try copied(pages[i].nodes, pages, [], mut left) } }
+    let around = pages[i].inside else { return try copied(pages[i].nodes, pages, [], mut left) }
     let layout = try laid_out(pages, around, depth + 1, mut left)
     for f in pages[i].fills { if not has_hole(layout, f.name) { fail misread_in(pages[i], f.at, "`{pages[around].name}` has no hole `{f.name}`") } }
     try copied(layout, pages, pages[i].fills, mut left)

@@ -336,19 +336,16 @@ fn read_head(r: mut reader) -> bool fails tar_err needs { alloc } {
 fn read_entry(r: mut reader, head: slice[u8], in_head: i64) -> bool fails tar_err needs { alloc } {
     let said(name, link, size, time, _) = replace(mut r.said, nothing_said())
     let is_own = not is_some(name)
-    var full = match move name {
-        some(s) => s,
-        none => {
-            let own = until_zero(head[0..100])
-            // GNU has other things where `ustar` has the front of a long name.
-            let front = if head[257..263] == bytes("ustar\u{0}") { until_zero(head[345..500]) } else { head[0..0] }
-            var v = copy front
-            if len(front) > 0 { push(mut v, '/') }
-            append(mut v, own)
-            try name_of(r, v)
-        },
+    var full = move name else {
+        let own = until_zero(head[0..100])
+        // GNU has other things where `ustar` has the front of a long name.
+        let front = if head[257..263] == bytes("ustar\u{0}") { until_zero(head[345..500]) } else { head[0..0] }
+        var v = copy front
+        if len(front) > 0 { push(mut v, '/') }
+        append(mut v, own)
+        try name_of(r, v)
     }
-    var target = match move link { some(s) => s, none => try name_of(r, until_zero(head[157..257])) }
+    var target = move link else { try name_of(r, until_zero(head[157..257])) }
     let what = match head[156] {
         '0' | '7' => regular,
         // Before `ustar` there was no other way to say it. With a long name in front, readers do not agree.
