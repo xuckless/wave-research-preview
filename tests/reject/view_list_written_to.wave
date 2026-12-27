@@ -1,0 +1,5 @@
+// E0201 a list written in place holds references, and nothing changes what holds one
+fn f(t: str) {
+    var l: array[str, 2] = [t, t]
+    l[0] = t[0..]
+}

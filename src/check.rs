@@ -1712,7 +1712,13 @@ impl Cx<'_> {
     /// Whether the place may be changed: it starts at a `var`, a `mut` reference or a call that lends one.
     fn writable(&mut self, e: &Ex) {
         if self.w.keeps_texts(peel(&e.ty)) {
-            self.say("E0201", e.at, format!("a `{}` holds texts of a constant, and nothing changes what holds a reference", e.ty)).hint("keep a `copy` of each text in a list of your own");
+            // A list written in place holds references wherever it is; what else does is a table of a constant.
+            let mut base = e;
+            while let ExKind::Index(of, _) | ExKind::Field(of, ..) = &base.kind {
+                base = of;
+            }
+            let what = if peel(&e.ty).is("array") && !matches!(base.kind, ExKind::Const(..)) { "references" } else { "texts of a constant" };
+            self.say("E0201", e.at, format!("a `{}` holds {what}, and nothing changes what holds a reference", e.ty)).hint("keep a `copy` of each text in a list of your own");
             return;
         }
         match &e.kind {
