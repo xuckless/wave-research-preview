@@ -71,7 +71,7 @@ tls.put
     fails tls.tls_err
     needs alloc
     needs C, for which the package answers
-    requires is_open(s)  # 074ca535e68aabb7
+    requires is_open(s)  # 065b308c0f81708b
     ensures changes s
 
 tls.received
