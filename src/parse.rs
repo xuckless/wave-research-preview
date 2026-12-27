@@ -163,6 +163,15 @@ impl Parser<'_> {
         self.tall = before.max(self.tall + more);
         Ok(read)
     }
+    /// Reads what stands in brackets behind a value, which is a level further in. `grown` counts it into the height of the
+    /// whole, but only on the way back, and by then any number of them would have filled the stack.
+    fn within<T>(&mut self, one: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
+        self.deep += 1;
+        self.fits()?;
+        let read = one(self)?;
+        self.deep -= 1;
+        Ok(read)
+    }
     /// What was just read becomes a part of something that begins where it does, as `a` and then `a + b` in `a + b + c`.
     fn grown(&mut self) -> Res<()> {
         self.tall += 1;
@@ -741,7 +750,7 @@ impl Parser<'_> {
             let kind = if self.opt(".") {
                 ExprKind::Field(Box::new(e), self.name()?)
             } else if self.opt("[") {
-                let items = self.list("]", |p| {
+                let items = self.within(|p| p.list("]", |p| {
                     // `box [i]` is no index and no key, so `box[` starts a type here.
                     let is_type = p.one_of(&["fn", "fnptr", "mut", "move"]) || p.is("box") && p.next_is("[");
                     if is_type {
@@ -756,15 +765,15 @@ impl Parser<'_> {
                     let e = p.expr()?;
                     // `operators` leaves this `..` where it is.
                     Ok(if p.opt("..") { Bracket::From(e) } else { Bracket::Expr(e) })
-                })?;
+                }))?;
                 ExprKind::Index(Box::new(e), items)
             } else if self.opt("(") {
-                let args = self.list(")", |p| {
+                let args = self.within(|p| p.list(")", |p| {
                     let labelled = matches!(p.toks[p.i].tok, Tok::Name(_)) && p.next_is(":");
                     let label = if labelled { Some(p.name()?) } else { None };
                     p.i += usize::from(labelled);
                     Ok(Arg { label, mutable: p.opt("mut"), value: p.expr()? })
-                })?;
+                }))?;
                 ExprKind::Call(Box::new(e), args)
             } else if matches!(&self.toks[self.i].tok, Tok::Name(n) if n == "as") && matches!(self.toks[self.i + 1].tok, Tok::Name(_)) {
                 let from = self.at();

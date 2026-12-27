@@ -1,0 +1,72 @@
+// Whole numbers from 0 to 2^127 - 1, which is what a literal may say. Wave has no number this wide.
+
+// Four parts of 32 bits, the least first.
+pub type wide = copy struct { parts: array[u64, 4] } derives eq
+
+pub fn zero() -> wide { wide(parts: [0, 0, 0, 0]) }
+
+// The number that `digits` say in `radix`, where `_` says nothing. None if there is no digit, or it is too large.
+pub fn read(digits: str, radix: u64) -> option[wide]
+    requires radix >= 2 and radix <= 16
+{
+    var parts: array[u64, 4] = [0, 0, 0, 0]
+    var seen = false
+    for c in bytes(digits) {
+        if c == '_' { continue }
+        let digit = value_of(c)
+        if digit >= radix { return none }
+        var carry = digit
+        for i in 0..4 {
+            let v = parts[i] * radix + carry
+            parts[i] = v & 0xffff_ffff
+            carry = v >> 32
+        }
+        if carry != 0 or parts[3] >> 31 != 0 { return none }
+        seen = true
+    }
+    if seen { some(wide(parts: parts)) } else { none }
+}
+
+// What a digit of up to 16 stands for, and 16 for what is none.
+fn value_of(c: u8) -> u64 {
+    u64(if c >= '0' and c <= '9' {
+        c - '0'
+    } else if c >= 'a' and c <= 'f' {
+        c - 'a' + 10
+    } else if c >= 'A' and c <= 'F' {
+        c - 'A' + 10
+    } else {
+        16
+    })
+}
+
+pub fn is_zero(n: wide) -> bool { n == zero() }
+
+pub fn decimal(n: wide) -> string needs { alloc }
+    example decimal(zero()) == "0"
+    example decimal(unwrap_or(read("ffff_ffff_ffff_ffff_f", 16), zero())) == "295147905179352825855"
+{
+    var parts = n.parts
+    var digits = vec.new[u8]()
+    while true {
+        var rest: u64 = 0
+        var left = false
+        var i = 3
+        while i >= 0 {
+            let v = rest << 32 | parts[i]
+            parts[i] = v / 10
+            rest = v % 10
+            if parts[i] != 0 { left = true }
+            i -= 1
+        }
+        push(mut digits, u8(rest) + '0')
+        if not left { break }
+    }
+    var out = vec.with_room[u8](len(digits))
+    var i = len(digits) - 1
+    while i >= 0 {
+        push(mut out, digits[i])
+        i -= 1
+    }
+    unwrap_or(string.from_bytes(out), "")
+}

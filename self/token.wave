@@ -1,0 +1,45 @@
+// What the lexer gives out, and the words and signs of the language.
+import span
+
+// A keyword or an operator is a `t_sym`. A newline survives only where it ends a statement.
+pub type kind = copy enum { t_name, t_sym, t_int, t_float, t_str, t_raw, t_char, t_newline, t_end } derives eq
+
+pub type token = copy struct { pub kind: kind, pub at: span }
+
+pub fn text(t: token, src: str) -> str from src { src[t.at.start..t.at.end] }
+
+pub const keywords: array[string, 60] = [
+    "import", "pub", "type", "const", "interface", "impl", "for", "test", "struct", "enum", "copy", "linear", "derives",
+    "invariant", "fn", "access", "iter", "interrupt", "extern", "needs", "fails", "requires", "ensures", "changes",
+    "audit", "example", "traps", "let", "var", "defer", "errdefer", "return", "break", "continue", "yield", "assert",
+    "fail", "par", "in", "while", "with", "else", "mut", "move", "if", "match", "nursery", "within", "all", "any",
+    "try", "await", "box", "catch", "and", "or", "not", "true", "false", "fnptr",
+]
+
+// Longest first, so the first match is the right one.
+pub const operators: array[string, 47] = [
+    "<<=", ">>=", "+%=", "-%=", "*%=", "|=", "&=", "^=", "+=", "-=", "*=", "/=", "%=", "->", "=>", "==", "!=", "<=",
+    ">=", "<<", ">>", "+%", "-%", "*%", "..", "-", "+", "*", "/", "%", "&", "|", "^", "~", "<", ">", "=", "(", ")",
+    "\{", "}", "[", "]", ",", ".", ":", "?",
+]
+
+// A line that ends in one of these goes on.
+pub const continues_after: array[string, 45] = [
+    "<<=", ">>=", "+%=", "-%=", "*%=", "|=", "&=", "^=", "+=", "-=", "*=", "/=", "%=", "->", "=>", "==", "!=", "<=",
+    ">=", "<<", ">>", "+%", "-%", "*%", "..", "-", "+", "*", "/", "%", "&", "|", "^", "<", ">", "=", "(", "\{", "[",
+    ",", ".", ":", "and", "or", "not",
+]
+
+// A line that starts with one of these belongs to the line before.
+pub const continues_before: array[string, 15] = [
+    "requires", "ensures", "audit", "example", "traps", "changes", "fails", "needs", "invariant", "derives", ".", "and",
+    "or", "catch", "else",
+]
+
+// Whether it is one of the keywords and operators in `set`.
+pub fn is_one_of(t: token, src: str, set: slice[string]) -> bool {
+    if t.kind != t_sym { return false }
+    let word = text(t, src)
+    for s in set { if s == word { return true } }
+    false
+}

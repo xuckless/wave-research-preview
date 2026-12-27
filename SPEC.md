@@ -2369,7 +2369,7 @@ fn hello(name: str) -> string fails template_err needs { alloc } {
 | In a `style` attribute | Only a number: `width: {{n}}%` |
 | Anywhere else | The template is refused: in an attribute without quotes, one that runs code such as `onclick`, or one that is not known, in the name of a tag or an attribute, in a remark, in a `style` element, in a text, a pattern or a remark of a script; and at the beginning of an address from where code is loaded, such as that of a script or a frame |
 
-- **htmx** is known, as `hx-…` and as `data-hx-…`. What `hx-get`, `hx-post`, `hx-put`, `hx-patch`, `hx-delete`, `hx-push-url` and `hx-replace-url` name is loaded into the page, so it is the address from where code is loaded; `hx-prompt` is text; and every other one takes no value, also `hx-confirm`, which htmx 4 runs if it begins with `js:`.
+- **htmx** is known, as `hx-…` and as `data-hx-…`. What `hx-get`, `hx-post`, `hx-put`, `hx-patch`, `hx-delete`, `hx-push-url` and `hx-replace-url` name is loaded into the page, so it is the address from where code is loaded; `hx-prompt` is text; `hx-confirm`, which htmx 4 runs if it begins with `js:` or `javascript:`, takes a value only behind text that rules this out: after blanks, something that neither is such a prefix nor the beginning of one, so `Delete {{name}}?` and not ` {{name}}` or `j{{name}}`; a character reference other than a blank counts as if it could go on with one. Every other one takes no value.
 - **Other libraries** that read `data-…` are not protected, such as Bootstrap, which shows `data-bs-content` as HTML once `html` is turned on, or Alpine or htmx told to read them under a `data-` prefix of your own.
 - **`{{unsafe body}}`** writes a text as it is, for HTML that was made or cleaned elsewhere. It stands only between tags. It is the one word to search for in a review: without it, no value makes a tag, an attribute, code or an address of another kind.
 - **`about:invalid`** stands in a page where a value was no address that a page may lead to, such as `javascript:…`. The page is whole, and the link leads nowhere. Whoever wants to notice it checks the address where it comes in, with `url.read`.
@@ -3253,6 +3253,26 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Should an isolate that is thrown away also end objects of C? `abandon = true` is reserved for a package that answers for its C. Only work that waits could have them. The compiler would put each `linear extern struct` on the list of what is closed, right after the call that makes it and with the room taken before that call, and take it off before the call that has it by `move`. The package would promise that between two calls no lock is held and nothing shared is half changed, that such objects can be freed in any order, and that the function that frees them does not wait, does no io and never calls Wave. A trap in a callback under C would still end the process, and memory of C would not count for the limit | Only if a package needs it once work can ask its caller. The connection and its object of C then stay with the caller, whose `defer` frees them |
 | Should a program be able to talk with a child, and not only give it all its input at the start? Two tasks would need two halves of it, as with a `net.conn`, and a program that writes before it reads can lock up both | Only if a real program needs it, such as one that drives a debugger. A socket does it until then |
 | Does an agent question a missing effect, or just add it? | Planted effects in the evaluation's repair tasks |
+
+### Suggested changes
+
+Designs that are thought through and not adopted. Each says what would decide it. Nothing here is part of the language.
+
+**A fair wait for the first of several things.** Where a nursery lets a `net.read` race a `recv`, and both are always ready, the `recv` wins each time and the client is never heard. Until there is a form for it, one task only reads and hands on through a channel of one, so that both sides are channels. A form could look so:
+
+```text
+match await first {
+    recv(outbox) => item { send_to_client(item) }
+    net.read(conn) => data { handle(data) }
+}
+```
+
+1. Exactly one side happens. The others have taken nothing, so nothing is lost.
+2. It is fair: sides that are always ready take turns.
+3. A side is one single step, such as one `recv`, one `net.read` or one `clock.sleep`. A function that may wait more than once is refused, since it could be stopped halfway. Rust's `select!` in Tokio takes such functions, and whether that loses data is for the programmer to know. Go takes only channels.
+
+- **For:** a session that answers and also speaks by itself needs no task more. **Against:** it touches the checker, the interpreter and both lowerings, and `within` and cancelling already cover time limits and ending.
+- **Decided by:** a second real program that needs it, or the memory of the tasks for many open connections.
 
 ### The evaluation that could kill it
 

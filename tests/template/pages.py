@@ -34,6 +34,9 @@ FILLED = [
     (["{{inside t1}} {{fill main}}[{{a}}{{hole more}}?{{end}}]{{end}}\n{{fill title}}T{{end}}", "{{inside t2}}{{fill body}}<main>{{hole main}}{{end}}</main>{{end}}", "<title>{{hole title}}no{{end}}</title>{{hole body}}{{end}}{{hole foot}}F{{end}}"], "<title>T</title><main>[x&lt;y?]</main>F"),
     (["<p {{if t}}hidden{{end}} {{if t}}class='{{a}}'{{else}}id=b{{end}}>"], "<p hidden class='x&lt;y'>"),
     (["{{unsafe a}}"], "x<y"),
+    (["<p hx-confirm='Delete {{a}}?'><p data-hx-confirm=' &nbsp;&#9;\n Join {{a}}'>"], "<p hx-confirm='Delete x&lt;y?'><p data-hx-confirm=' &nbsp;&#9;\n Join x&lt;y'>"),
+    (["<p hx-confirm='{{if t}}Delete{{else}}Remove{{end}} {{a}}'><p hx-confirm='{{if t}}Really {{end}}delete {{a}}'>"], "<p hx-confirm='Delete x&lt;y'><p hx-confirm='Really delete x&lt;y'>"),
+    (["<p hx-confirm='{{for x in l}}Delete {{x}}. {{end}}Sure? {{a}}'><p hx-confirm='{{hole h}}Delete {{end}}{{a}}'>"], "<p hx-confirm='Delete 1. Delete 2. Sure? x&lt;y'><p hx-confirm='Delete x&lt;y'>"),
     (["<p hx-on:click='f()' hx-confirm='Sure?' hx-put='/p/{{a}}' data-hx-prompt='{{a}}'>"], "<p hx-on:click='f()' hx-confirm='Sure?' hx-put='/p/x%3Cy' data-hx-prompt='x&lt;y'>"),
     (["<script>f({{o}}, {{l}}, {{nil or \"-\"}})</script><script type='application/json'>{{o}}</script>"], '<script>f( {"p":{"q":"deep"}} ,  ["1","2"] , "-")</script><script type=\'application/json\'> {"p":{"q":"deep"}} </script>'),
     (["<p style='width: {{n}}px'>"], "<p style='width: -5px'>"),
@@ -67,7 +70,13 @@ MISREAD = [
     ("<script/>", "give it an end of its own"),
     # What htmx reads behind `data-` is what it reads without.
     ("<p data-hx-on:click='{{a}}'>", "is code, or not known"), ("<p DATA-HX-On--htmx-load='{{a}}'>", "is code, or not known"), ("<p data-hx-on::load='{{a}}'>", "is code, or not known"), ("<p data-hx-vals='{{a}}'>", "is code, or not known"), ("<p data-sse-connect='{{a}}'>", "is code, or not known"), ("<p data-ws-connect='{{a}}'>", "is code, or not known"),
-    ("<p hx-get='{{a}}'>", "has to begin in the template"), ("<p Data-HX-Replace-URL='{{a}}'>", "has to begin in the template"), ("<p hx-post='//{{a}}/x'>", "from which host"), ("<p hx-delete='js:{{a}}'>", "does not say what kind"), ("<p data-hx-prompt='{{unsafe a}}'>", "between tags only"), ("<p hx-confirm='Delete {{a}}?'>", "is code, or not known"),
+    ("<p hx-get='{{a}}'>", "has to begin in the template"), ("<p Data-HX-Replace-URL='{{a}}'>", "has to begin in the template"), ("<p hx-post='//{{a}}/x'>", "from which host"), ("<p hx-delete='js:{{a}}'>", "does not say what kind"), ("<p data-hx-prompt='{{unsafe a}}'>", "between tags only"),
+    # An `hx-confirm` takes a value only behind text that cannot begin as code.
+    *((f"<p {name}='{front}{{{{a}}}}'>", "has to stand in front") for name, front in (
+        ("hx-confirm", ""), ("data-hx-confirm", " "), ("hx-confirm", "&nbsp;&#x3000;&#x9;&#10;"), ("hx-confirm", "j"), ("Data-HX-Confirm", "JavaS"), ("hx-confirm", "js:"), ("hx-confirm", " javascript:"), ("hx-confirm", "&#9;js:"),
+        ("hx-confirm", "&#106;s"), ("hx-confirm", "j&#115;:"), ("hx-confirm", "js&colon;"), ("hx-confirm", "&#10{{if t}}{{end}}6;s:"), ("hx-confirm", "j{{if t}}s:{{end}}"),
+        ("hx-confirm", "{{if t}}Delete {{end}}"), ("hx-confirm", "{{if t}}js:{{else}}Delete {{end}}"), ("hx-confirm", "{{if t}}{{else}}Delete {{end}}"), ("hx-confirm", "{{for x in l}}Delete {{end}}"), ("hx-confirm", "{{for x in l}}j{{end}}elete "), ("hx-confirm", "{{hole h}}js:{{end}}"),
+    )),
 ]
 
 # Each place where a value may stand, with what a reader finds there: the text itself, an address of the page, a part of one, a value
@@ -75,12 +84,13 @@ MISREAD = [
 PLACES = {
     "text": ["<p>{{v}}</p>", "<title>{{v}}</title>", "<textarea>a{{v}}</textarea>", "<svg><text x='1'>{{v}}</text></svg>", '<p title="{{v}}">', "<p title='{{v}}'>", "<p aria-label='{{v}}'>", "<p data-price='{{v}}'>", "<input value='{{v}}'/>", "<meta name='a' content='{{v}}'>", "<a class='b' id = '{{v}}'>", "<p hx-prompt='{{v}}'>", "<p data-hx-prompt='{{v}}'>", "<P TITLE='{{v}}'>"],
     "address": ["<a href='{{v}}'>", '<img src="{{v}}">', "<form action=' {{v}}'>", "<button formaction='{{v}}'>", "<p data-url='{{v}}'>", "<p data-href='{{v}}'>", "<p data-img-src='{{v}}'>", "<svg><a xlink:href='{{v}}'></a></svg>", "<link rel='canonical' href='{{v}}'>"],
+    "message": ["<p hx-confirm='Delete {{v}}?'>", '<p data-hx-confirm=" &nbsp;Delete {{v}}">', "<p hx-confirm='java {{v}}'>", "<p hx-confirm='{{if t}}{{else}}Really {{end}}delete {{v}}'>"],
     "part": ["<a href='/a/{{v}}/b'>", "<a href='/a?b={{v}}&amp;c'>", '<a href="?{{v}}">', "<a href='#{{v}}'>", "<a href='a{{v}}'>", "<a href='https://b.example/{{v}}'>", "<a href='https://{{v}}.b.example/'>", "<a href='mailto:{{v}}'>", "<script src='/a/{{v}}.js'></script>", "<img srcset='/a/{{v}} 1x, b{{v}} 2x'>", "<p hx-get='/a/{{v}}'>", "<p data-hx-post='?b={{v}}'>", "<p hx-patch='https://b.example/{{v}}'>", "<p hx-push-url='#{{v}}'>"],
     "script": ["<script>f({{v}})</script>", "<script>var x = {{v}}, y = [{{v}}]</script>", "<script type='module'>let o = {a: {{v}} }\nf(1 + {{v}})</script>", "<script>f(1 / 2, /[/\"]/, '\"', {{v}}) // '</script>", "<script type='application/json'>{{v}}</script>", "<script type='application/ld+json'>{\"a\": {{v}} }</script>"],
 }
 DECEIVING = [
     "", " ", "pwned()", "<script>pwned()</script>", "</script><script>pwned()</script>", "</title></textarea><b c='d'>", "'", '"', "`", "' onclick='pwned()", '" onclick="pwned()', "'><b>", '"><b>', "-->", "--!>", "<!--", "]]>", "*/pwned()/*", "\npwned()\n", "\u2028pwned()\u2029", "\\", "\\'", '\\"', "\\u0027", "${pwned()}", "`+pwned()+`", '"+pwned()+"', "'+pwned()+'",
-    "javascript:pwned()", "JavaScript:pwned()", " javascript:pwned()", "java\tscript:pwned()", "java\nscript:pwned()", "\x01javascript:pwned()", "javascript&colon;pwned()", "javascript&#58;pwned()", "&#106;avascript:pwned()", "data:text/html,<script>pwned()</script>", "vbscript:pwned()", "blob:x", "file:///etc/passwd", "//other.example", "\\\\other.example", "/\\other.example", "https://a.example/ü?b=c d&e=%20#f", "http://[::1]:80/", "mailto:a@b.example", "tel:1", "a:b", "a/b:c", "?a:b", "%6aavascript:pwned()", "%", "/a b", ", x", "a 1x, javascript:pwned() 2x",
+    "javascript:pwned()", "JavaScript:pwned()", " javascript:pwned()", "java\tscript:pwned()", "java\nscript:pwned()", "\x01javascript:pwned()", "javascript&colon;pwned()", "javascript&#58;pwned()", "&#106;avascript:pwned()", "data:text/html,<script>pwned()</script>", "vbscript:pwned()", "blob:x", "file:///etc/passwd", "//other.example", "\\\\other.example", "/\\other.example", "https://a.example/ü?b=c d&e=%20#f", "http://[::1]:80/", "mailto:a@b.example", "tel:1", "a:b", "a/b:c", "?a:b", "%6aavascript:pwned()", "%", "/a b", ", x", "a 1x, javascript:pwned() 2x", "js:alert(1)", ":alert(1)", "javascript:alert(1)", "s:alert(1)",
     "&lt;b&gt;", "&", "&amp;", "&#", "\0", "a\0b", "\x0b", "ü", "\U0001f600", "a\u202eb", "{{v}}", "{{unsafe v}}", "}}", "x" * 300, "__proto__",
 ]
 
@@ -113,6 +123,11 @@ class Reader(html.parser.HTMLParser):
 
 
 ADDRESSES = {"href", "src", "action", "formaction", "cite", "poster", "background", "longdesc", "xlink:href", "data-url", "data-href", "data-img-src", "data", "hx-get", "data-hx-post", "hx-patch", "hx-push-url"}
+
+
+# What htmx would run, also behind what `String.trim` of JavaScript takes away.
+TRIMMED = [9, 10, 11, 12, 13, 32, 0xa0, 0x1680, *range(0x2000, 0x200b), 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]
+CODE = re.compile(f"[{re.escape(''.join(map(chr, TRIMMED)))}]*(js|javascript):", re.I)
 
 
 def kind_of(address):
@@ -173,6 +188,7 @@ def by_hand(program, folder):
     told += [(case(["{{unsafe a}}"], V, "plain"), "`unsafe` is for HTML"), (case(["{{inside t1}}{{fill b}}{{end}}", "a"], V), "`t1` has no hole `b`"), (case(["{{inside t1}}{{fill b}}{{end}}{{fill b}}{{end}}", "{{hole b}}{{end}}"], V), "is filled twice"), (case(["{{inside t1}}{{fill b}}<p>{{end}}", "<p title='{{hole b}}{{end}}'>"], V), "")]
     # A fill is judged where its hole is.
     told += [(case(["{{inside t1}}{{fill b}}{{a}}{{end}}", "<script>f({{hole b}}{{end}})</script>"], V), ["ok", '<script>f("x\\u003cy")</script>']), (case(["{{inside t1}}{{fill b}}{{a}}{{end}}", "<p onclick='{{hole b}}{{end}}'>"], V), "is code, or not known")]
+    told += [(case(["{{inside t1}}{{fill h}}js:{{end}}", "<p hx-confirm='{{hole h}}Delete {{end}}{{a}}'>"], V), "has to stand in front")]
     # As many templates in each other as may be, with as many blocks in each other in each.
     told += [(case(["<i>{{for x in x}}" + "{{if t}}" * 90 + "{{include t0}}" + "{{end}}" * 90 + "{{else}}end{{end}}"], {"t": True, "x": deep(n)}), w) for n, w in ((63, ["ok", "<i>" * 64 + "end"]), (65, "more than 64 templates"))]
     told = [(c, w) for c, w in told if w]
@@ -190,7 +206,7 @@ def deep(n):
 def by_place(program, folder):
     """Each deceiving value in each place: the page keeps its shape, and the reader finds the value itself."""
     cases = [(kind, t, v) for kind, some in PLACES.items() for t in some for v in DECEIVING]
-    lines = run(program, folder, [case([t], {"v": v}) for _, t, v in cases])
+    lines = run(program, folder, [case([t], {"v": v, "t": False}) for _, t, v in cases])
     wrong, pairs = [], []
     for (kind, t, v), (ok, page) in zip(cases, lines):
         if ok != "ok" or shape(page) != shape(t.replace("{{v}}", "1")):
@@ -199,8 +215,10 @@ def by_place(program, folder):
         found = Reader(page).found
         texts = [d.replace("\0", "\ufffd") for tag, more in found for d in ([more] if tag == "" else [x or "" for _, x in more])]
         clean = v.replace("\0", "\ufffd")
-        if kind == "text" and not any(clean in d for d in [*texts, ""]):
+        if kind in ("text", "message") and not any(clean in d for d in [*texts, ""]):
             wrong.append(f"{t}: {v!r} is not found in {page}")
+        if kind == "message" and any(CODE.match(x) for tag, more in found if tag for name, x in more if name.endswith("hx-confirm")):
+            wrong.append(f"{t}: {v!r} is run in {page}")
         if kind == "part" and urllib.parse.quote(v, safe="") not in "".join(texts):
             wrong.append(f"{t}: {v!r} is not found in {page}")
         if kind == "address":

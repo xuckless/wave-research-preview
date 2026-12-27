@@ -1,0 +1,33 @@
+// A place in a source. Lines and columns are what a person is told, and start and end count the bytes.
+
+pub type span = copy struct { pub line: i64, pub col: i64, pub start: i64, pub end: i64 } derives eq, show
+
+pub fn whole(src: str) -> span { span(line: 1, col: 1, start: 0, end: len(src)) }
+
+// Whether the numbers could be those of a file, so that counting on from them stays in range.
+pub fn is_place(at: span) -> bool {
+    0 <= at.start and at.start < 1 << 48 and 1 <= at.line and at.line < 1 << 48 and 1 <= at.col and at.col < 1 << 48
+}
+
+// Where one is behind `text`, which begins here. A column counts characters.
+pub fn past(at: span, text: str) -> span
+    requires is_place(at)
+    ensures result.start == at.start + len(text) and result.end == at.end
+{
+    var line = at.line
+    var col = at.col
+    for b in bytes(text) {
+        if b == '\n' {
+            line += 1
+            col = 1
+        } else if b & 0xc0 != 0x80 {
+            col += 1
+        }
+    }
+    span(line: line, col: col, start: at.start + len(text), end: at.end)
+}
+
+// The `width` bytes from where `at` starts.
+pub fn here(at: span, width: i64) -> span { span(line: at.line, col: at.col, start: at.start, end: at.start + width) }
+
+pub fn holds(outer: span, inner: span) -> bool { outer.start <= inner.start and inner.end <= outer.end }
