@@ -115,7 +115,7 @@ test "values" {
 - Your own type or variant hides a function of the library that has its name: with a type `entry` of your own, `entry(mut m, k, 0)` tries to
   build yours. A function of your own with such a name is refused where both fit.
 - An empty text is `""`. These words cannot be names: `and or not in if else match for while with fail try catch copy move mut
-  box all any test type fn` and a few more.
+  box type fn` and a few more. `all`, `any`, `test` and `within` can be.
 - There are no null values, no classes, no exceptions and no `++`. Logic is written `and`, `or`, `not`.
 - A type that contains itself needs a `box` or a `vec` in between.
 

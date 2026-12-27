@@ -1963,6 +1963,8 @@ pattern  = "_" | literal | path [ "(" pattern { "," pattern } ")" ]
 
 A `string` is a text in quotes or a raw text, and `literal` includes both.
 
+`within`, `all`, `any` and `test` are words only where the grammar has them, and names everywhere else: `within` behind the name of a nursery, `test` where an item begins, `all` and `any` in front of a name other than `is`, the word of `if`, and `any` also as a bound. Every other word of the grammar is reserved everywhere: some can begin a clause on a line of their own or stand before a bracket, where a name would be taken for them, and the rest are so too, so that a word is known by itself.
+
 A name has the letters `a` to `z` in both sizes, digits and `_`, and does not begin with a digit. Two names that look the same are therefore the same. Texts and comments hold any character except those that nobody sees (`E0002`, and `E0810` in a `wave.toml`). People review what agents write, and agents read these files: tag characters can hide instructions from the person who reviews them, and others show the rest of a line in another order than the compiler reads it.
 
 | Refused | What it does |
@@ -3415,20 +3417,8 @@ let v = json.value_of(a)
 - **Against:** a second place for `from`, on the way in, where it has only stood on the way out, and a list of literals that is written at the call would have to count as a constant or be refused.
 - **Decided by:** a program that is clearly worse without it. So far there are two cases. In `self/fits.wave` five parameters became one table of a generic struct, about ten lines more. In the port of go-junit-report a helper of the tests takes `slice[string]` instead.
 
-**Words that are reserved only where they mean something.** 60 words can be no name anywhere, also of no field and no label. Programs that wanted one:
+**More words that are names where they mean nothing.** `within`, `all`, `any` and `test` are so. Of the 56 others, programs wanted these as names: `self/`, a compiler, `audit`, `changes`, `derives`, `ensures`, `example`, `fails`, `interface`, `needs`, `nursery`, `par`, `requires` and `traps`, and one of the two ports `fail` for a variant.
 
-| Where | Words |
-|---|---|
-| `self/`, a compiler, which has a part of its tree for each | `all`, `any`, `audit`, `changes`, `derives`, `ensures`, `example`, `fails`, `interface`, `needs`, `nursery`, `par`, `requires`, `test`, `traps`, `within`: 16. `failing`, `needed`, `audited` and `derived` stand for four of them |
-| The two ports | `any` for a field, `fail` for a variant: 2 |
-
-What the grammar says of each. This was read and not tried:
-
-- **Free without a third token and without two readings:** `within`, since only it or `{` can follow `nursery n`. `all` and `any`, since a name behind them on the same line begins nothing else. `par`, by the `for` behind it. `test` and `interface`, since no name begins a declaration.
-- **Free only with another rule for lines:** `changes`, `requires`, `ensures`, `example`, `traps`, `audit`, `fails`, `needs`, `derives`. A line that begins with one belongs to the line before, so `changes = 2` on a line of its own would be read as the end of the last statement. And `requires (x)` is a clause or a call.
-- **Not free:** `nursery`, since `nursery[4]` is an element of a list until the name behind the bracket. `fail`, since `fail (x)` is a statement or a call.
-
-- **For:** a word that is reserved everywhere costs every program, and more words will come. **Against:** a reader and an editor can no longer tell by the word alone, and a name such as `all` beside `all x in …` reads badly.
 - **Decided by:** the count in real programs, before the syntax is fixed at the end of 0.7.
 
 ### The evaluation that could kill it
