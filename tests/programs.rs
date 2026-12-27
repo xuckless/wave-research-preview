@@ -2178,6 +2178,13 @@ fn sockets_talk_with_others() {
     assert!(ok, "{text}");
 }
 
+/// A mistake put into what reads strangers' bytes, in a copy of the library, costs whoever ran into it and nobody else.
+#[test]
+fn a_mistake_in_a_reader_costs_one_session() {
+    let (ok, text) = output(Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/http/planted.py")).env("WAVE", env!("CARGO_BIN_EXE_wave")).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")));
+    assert!(ok, "{text}");
+}
+
 /// What `binary`, `lines`, `paths`, `url` and `dates` say to random input is what Python says.
 #[test]
 fn python_says_the_same() {

@@ -1,6 +1,6 @@
 // HTTP/1.1 with TLS in between: `http.serve` and `http.ask` of the library, with the package `tls` between the connection and
-// them. The connection and the state of TLS stay outside of the isolate in which the answers are made, so a mistake in `answer`
-// costs one client a `500` and nobody else anything. Whoever uses this says `trust = ["tls"]`.
+// them. HTTP is read, and answers are made, in an isolate, and the connection and the state of TLS stay outside of it, so a
+// mistake in either costs one client a `500` and nobody else anything. A mistake in TLS itself ends the server. Whoever uses this says `trust = ["tls"]`.
 //
 // The limits, the times of grace, what is refused and what happens when the program is asked to end are those of `http`, and all
 // that the other side does before both have agreed counts as part of the first request: a client that is silent, or that sends
