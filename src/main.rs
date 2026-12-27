@@ -18,6 +18,7 @@ mod diag;
 mod driver;
 mod dump;
 mod edit;
+mod embed;
 mod emit;
 mod entropy;
 mod explain;

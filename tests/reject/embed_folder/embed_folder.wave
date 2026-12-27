@@ -1,0 +1,4 @@
+// E0905 a constant holds one file, and no folder
+import embed
+
+const page: str = embed.text("sub")

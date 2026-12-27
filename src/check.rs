@@ -2,7 +2,9 @@
 
 use crate::ast::{self, *};
 use crate::clause::{self, Shapes};
+use crate::content;
 use crate::diag::{Class as Fixer, Diag, Edit};
+use crate::embed::{self, Embedded};
 use crate::growth;
 use crate::hir::{self, Callee, Ex, ExKind, Func, Local, Origin, Pat, Program, St, StKind};
 use crate::settings::Vouched;
@@ -250,6 +252,8 @@ struct Cx<'a> {
     params: usize,
     /// The value of a constant is being checked, where `some` and a struct may hold texts.
     constant: bool,
+    /// Where the value of that constant stands, which alone may be a file of the package.
+    whole_value: Option<Span>,
     /// Where each type of the program is defined.
     types: HashMap<String, Span>,
     /// What a call of a function under this name may call, for each that a `let` made and that waits.
@@ -416,6 +420,7 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
         answers: false,
         params: 0,
         constant: false,
+        whole_value: None,
         types: items().filter_map(|i| if let ItemKind::Type(t) = &i.kind { Some((w.mine(&t.name), i.at)) } else { None }).collect(),
     };
     let mut p = Program::default();
@@ -449,13 +454,13 @@ pub fn check(w: &World) -> (Program, Vec<Diag>) {
                 let whole = w.mine(name);
                 cx.open(&whole, &[], Returns::Clause, None, vec![], vec![]);
                 let ty = &w.consts[&whole];
-                cx.constant = true;
+                (cx.constant, cx.whole_value) = (true, Some(value.at));
                 let value = cx.owned_as(value, ty);
-                cx.constant = false;
+                (cx.constant, cx.whole_value) = (false, None);
                 match w.class(ty) {
                     Class::Linear => drop(cx.say("E0203", name.at, format!("everyone can use `{}`, so nothing makes sure that it is used up once", name.text)).hint("make it where it is needed")),
                     // Text lies in the program itself.
-                    Class::View if !w.is_text(ty) => drop(cx.say("E0201", name.at, format!("`{ty}` is a reference, and a constant keeps what it is made of")).hint("use an `array` for a list, and an `fnptr` for a function")),
+                    Class::View if !w.is_text(ty) && !matches!(value.kind, ExKind::File(_)) => drop(cx.say("E0201", name.at, format!("`{ty}` is a reference, and a constant keeps what it is made of")).hint("use an `array` for a list, and an `fnptr` for a function")),
                     Class::Copy | Class::Owned | Class::View => {}
                 }
                 if w.holds_shared(ty) {
@@ -584,7 +589,7 @@ fn computed_text(w: &World, consts: &[(String, Vec<Local>, Ex)], e: &Ex, want: &
     let Ty::Named(_, args) = want else { return None };
     // What each part of `e` is wanted as.
     let (parts, wanted): (&[Ex], Vec<Ty>) = match &e.kind {
-        ExKind::Str(_) | ExKind::Bad => return None,
+        ExKind::Str(_) | ExKind::File(_) | ExKind::Bad => return None,
         // A constant that holds itself is refused elsewhere.
         ExKind::Const(name) if seen.contains(name) => return None,
         ExKind::Const(name) => {
@@ -3400,6 +3405,7 @@ impl Cx<'_> {
         let kind = match make {
             Make::Struct => ExKind::Struct(values(out)),
             Make::Variant(i) => ExKind::Variant(i, values(out)),
+            Make::Fn(m) if m == "embed" => self.embedded(name, at, &values(out)),
             Make::Fn(m) => ExKind::Call { callee: Callee::Fn(m, name.clone(), Arc::new(sig.clone())), types, args: out, fails, wait: marks.wait, heap },
             Make::Method(i) => ExKind::Call { callee: Callee::Method(i, name.clone(), Arc::new(sig.clone())), types, args: out, fails, wait: marks.wait, heap },
         };
@@ -3408,6 +3414,36 @@ impl Cx<'_> {
             self.unsized_frame(&call, "this goes through a `dyn`");
         }
         call
+    }
+
+    /// The file that a call of `embed` names, where it stands as it may.
+    fn embedded(&mut self, name: &str, at: Span, args: &[Ex]) -> ExKind {
+        let [Ex { kind: ExKind::Str(path), at: written, .. }] = args else {
+            self.say("E0904", at, format!("`embed.{name}` takes the path as a text that is written there, so that it is known which file the program holds")).hint("write it in quotes");
+            return ExKind::Bad;
+        };
+        if self.whole_value != Some(at) {
+            self.say("E0904", at, format!("`embed.{name}` stands only as the whole value of a `const`")).hint("give the file a constant of its own, and use that");
+            return ExKind::Bad;
+        }
+        let package = &self.w.source.project.packages[self.w.source.part(at).expect("it is in a file").package];
+        let read = match &package.real {
+            Some(real) => embed::read(&package.folder, real, path),
+            None => Err("there is no folder of a package here".into()),
+        };
+        let held = read.and_then(|bytes| match name {
+            "bytes" => Ok(Embedded::Bytes(bytes.into())),
+            _ => String::from_utf8(bytes).map(|text| Embedded::Text(text.into())).map_err(|e| {
+                format!("`{}` is no UTF-8 from byte {} on, and `embed.bytes` takes a file as it is", content::harmless(path), e.utf8_error().valid_up_to())
+            }),
+        });
+        match held {
+            Ok(held) => ExKind::File(held),
+            Err(why) => {
+                self.say("E0905", *written, why);
+                ExKind::Bad
+            }
+        }
     }
 
     /// C runs `e` during this call, or from now on for the hook that is made. Either way it does so in the name of whoever

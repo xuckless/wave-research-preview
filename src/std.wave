@@ -314,6 +314,13 @@ interface isolate {
     // where that lies, and its answer is copied. It stands nowhere but among what such work takes.
     fn outside[f](f: f) -> f
 }
+// A file of the package, as it was when the program was built. Each stands only as the whole value of a `const`, with the
+// path written as a text, from the folder of the package. It is not copied, and lives as long as the program.
+interface embed {
+    // The file as text, which has to be UTF-8.
+    fn text(path: str) -> str from path
+    fn bytes(path: str) -> slice[u8] from path
+}
 interface clock {
     fn sleep(d: clock.duration) needs { suspend, io.clock }
     // Nanoseconds since a moment that stays the same while the program runs. It never goes back, and is no date.

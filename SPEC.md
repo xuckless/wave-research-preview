@@ -113,7 +113,7 @@ The mode is written in the signature and repeated at the call.
 
 ### Second-class values
 
-References, views (`str`, `slice[t]`), closures, iterators and lock guards are second-class. One rule covers them all: they may be passed down and bound to a name, but never stored in a field, placed in a container, used as a type argument, reassigned, captured by `move`, or sent to another isolate. A function type may not return one. A structure that must remember a piece of text stores a `span { start, len }`. The one exception is a constant, whose texts are literals and live as long as the program (see Compile-time evaluation).
+References, views (`str`, `slice[t]`), closures, iterators and lock guards are second-class. One rule covers them all: they may be passed down and bound to a name, but never stored in a field, placed in a container, used as a type argument, reassigned, captured by `move`, or sent to another isolate. A function type may not return one. A structure that must remember a piece of text stores a `span { start, len }`. The one exception is a constant, whose texts are literals and whose files lie in the program, so that they live as long as it does (see Compile-time evaluation).
 
 ### The hold rule
 
@@ -1545,7 +1545,7 @@ fn main() needs { alloc, io.term } {
 
 | Profile | Standard library |
 |---|---|
-| `core` | `option`, `result`, `array`, `slice`, `str`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
+| `core` | `option`, `result`, `array`, `slice`, `str`, `embed`, `span`, `bytes`, `bits`, `binary` without what adds to a list, `whole`, `checksums`, `simd`, `atomic`, `signal`, fixed `nursery` and `channel` |
 | `heap` | `vec`, `map`, `store`, `pool`, `string`, `box`, `dyn`, `blob`, `isolate`, `heap`, `deque`, `lists`, `parallel`, `set`, `bitset`, `sorted_map`, `encodings`, `json`, `csv`, `deflate`, `zip`, `tar`, `paths`, `url`, `pattern`, `template`, `lines`, `http` |
 | `os` | `fs`, `folders`, `dates`, `log`, `flags`, `mime`, `net`, `term`, `clock`, `rand`, `sample`, `env`, `proc`, `mutex`, threads |
 
@@ -1822,7 +1822,26 @@ const crc_table: array[u32, 256] = make_crc_table()
 - In the type of a constant, and nowhere else, a `str` may be what an `array`, an `option` or a generic struct is of, at any depth: `const keywords: array[str, 58] = [...]`, `array[pair[str], 4]`. A field that is declared `str` stays refused. In such a table every text is written as a literal, or names a constant whose texts are (`E0201`): a literal lives as long as the program, and what a call gives need not.
 - A table of texts is a reference like any other: it is read, indexed, looped over, matched and counted with `len`, and never stored, returned, copied or given to a generic function. Nothing changes one, also not through a name for a part of it (`E0201`). What is read out of it lives as long as the program, so it may leave a function whatever its `from` says. Every other reference in a constant is refused.
 - A constant may use other constants, but not in a cycle.
-- The code cannot ask which target it is built for, so a constant has the same value everywhere. It also cannot read a file.
+- The code cannot ask which target it is built for, so a constant has the same value everywhere. No code reads a file while it runs at compile time: a constant may hold one of its package, see below.
+
+#### Files in constants
+
+A compiler carries its library, and a server its pages. Such a file is the value of a constant:
+
+```lang
+import embed
+
+const page: str = embed.text("pages/index.html")
+const logo: slice[u8] = embed.bytes("pages/logo.png")
+```
+
+- `embed.text` gives the file as a `str`, and it has to be UTF-8. `embed.bytes` gives it as a `slice[u8]`, whatever it holds. Either is taken byte for byte, with the line ends that it has.
+- Each stands only as the whole value of a `const`, and the path is written there as a text (`E0904`). So the files that a program holds are known by looking, and no function reads one. A table of files names their constants: `const pages: array[str, 2] = [index, about]`.
+- What it gives is a reference like a table of texts: it lies in the program, is never copied or changed, lives as long as the program, and may leave a function whatever its `from` says. `copy` makes a `string` or a `vec[u8]` of your own. A second constant may name a `str` of this kind, and no other may name a `slice[u8]`: it is no value that a constant could keep (`E0201`). Other constants compute from it as from any constant.
+- The path starts in the folder of the package, or of the file that `wave` was given where there is no `wave.toml`, as that of an import does. A dependency finds its files in its own package. The path has `/` between its parts, on Windows too, none of them empty, `.` or `..`, in printable ASCII that every system takes for a name. No link may lead out of the folder, and the file has exactly the spelling that the path has (`E0905`). A folder, a pipe, a device or a socket is refused without being opened.
+- A file has at most 16 MiB (`E0905`), which is what a package can hold for one file, so what a program may hold it may publish. A package holds 64 MiB in all.
+- The file is part of the package: it counts for its content hash, and `wave publish` checks the commit, so one that is not committed is missing there. It is read each time the program is checked or built, so a changed file is seen at once, and the key of the object that holds it has its bytes. In `spec.lock` a public constant that holds or reaches a file has a hash of the file.
+- In the C it is a text of C, in one place for the whole program, so the C that `-o X.c` writes needs no file beside it. Clang 22 compiles that C in 0.1 to 0.3 s for a file of 1 to 10 MiB in a program that reads it through, and where it sees through the whole array it can take 6 s for 10 MiB of random bytes. A list of numbers takes 15 s for 1 MiB and 60 s for 10. `#embed` is as fast, and needs the file beside the C.
 
 This is the part of Zig's `comptime` that keeps signatures honest. The rest is left out:
 

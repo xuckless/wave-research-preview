@@ -1,0 +1,4 @@
+// E0905 there is no such file
+import embed
+
+const page: str = embed.text("page.html")

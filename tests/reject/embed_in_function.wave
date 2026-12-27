@@ -1,0 +1,4 @@
+// E0904 a file is the whole value of a `const`, and nothing else
+import embed
+
+fn size() -> i64 { len(embed.text("embed_in_function.wave")) }
