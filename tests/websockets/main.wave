@@ -39,6 +39,8 @@ fn limits(grace: str, idle: str) -> http.server_limits {
     var most = http.server_defaults()
     most.grace = ms(number(grace))
     most.idle = ms(number(idle))
+    // A client that is slow to say the rest of a broken frame would else find the connection closed.
+    most.goodbye = most.idle
     most
 }
 
