@@ -3135,6 +3135,7 @@ Each of these was accepted. Those with an error code are refused now; the others
 | `type big[t] = struct { next: option[box[big[vec[t]]]] }` | `wave build` did not end | `E0126` |
 | Sixty types that each hold two of the next | Nothing unsafe, but `wave check` did not end | Each type is looked into once |
 | `ok(s)` of a view, which a caught view gave its type, as in `if c { caught } else { ok(s) }` | The `result` held nothing, so `s` could be changed or freed while it was looked at | `E0312` |
+| `await par for i in 0..n { await f(i) }`, with a function `f` that is handed in and pauses | On several threads two items could use the same frame of `f` at once, a data race | Only the thread that made `f` takes its room, and `f` says `alloc` in its type: `E0503` |
 | `x == y` and `x < y` on errors of two types that look alike, such as two ids or two structs | Interpreted they could be equal, or stopped the interpreter, and compiled they were not | They differ, and go by the names of their types |
 | An `errdefer` that takes a value which was moved before it | The value was freed twice | `E0214` |
 | An `invariant` about a `pub` field | A caller broke it, and nobody noticed before the next public function | `E0608` |
