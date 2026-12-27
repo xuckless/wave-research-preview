@@ -1,0 +1,3 @@
+// E0615 a shift by the width of the number is one too far
+const top: u32 = 1 << 31
+const over: u32 = 1 << 32

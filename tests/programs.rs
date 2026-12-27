@@ -1209,6 +1209,7 @@ const RUNS: &[(&str, &[&str], &str, i32)] = &[
     ("tests/json/suite", &["tests/json/JSONTestSuite/test_transform"], TRANSFORMED, 0),
     ("tests/run/drops", &[], "100010\n", 0),
     ("tests/run/memory", &[], "8191 8191 99999 1\n22602 526199 74034 22180 51015\n", 0),
+    ("tests/run/const_edges", &[], "127 -128 4611686018427387904 -1 2147483648 -4\n44 4294967295 18446744073709551613 -1 255\n10 2 2 2 1\n0.33333334 0.3333333432674408 0.30000000000000004 1.8446744073709552e19 255 -9223372036854775808 true 9998\n5 4 3642105 4.25\n", 0),
 ];
 
 /// What the reader of the library makes of the JSONTestSuite. Only what goes against its names is printed of the first
