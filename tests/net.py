@@ -566,7 +566,8 @@ def asking(command):
 
 
 def store(command):
-    """experiments/ports/rest/sqlite: one task owns the database, and what was answered with 201 is in it, whatever happens."""
+    """experiments/ports/rest/sqlite: one task owns the database, and what was answered with 201 is in it, whatever happens.
+    Windows leaves it out, as all of this file: `resource`, `taskset` and `SIGKILL` are not there."""
     def sent(port, method, path, body=""):
         s = socket.create_connection(("127.0.0.1", port), timeout=PATIENCE)
         s.sendall(f"{method} {path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: {len(body)}\r\n\r\n{body}".encode())
