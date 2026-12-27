@@ -4,6 +4,8 @@ mod callback;
 mod carry;
 mod ceiling;
 mod check;
+/// `wave ci` compiles and runs, which Windows cannot yet (`system.rs`).
+#[cfg(unix)]
 mod ci;
 mod clause;
 mod content;
@@ -157,6 +159,7 @@ fn command() -> ExitCode {
         ["cache", "clean"] => return told(cache::clean().map_err(deps::Not::Said)),
         _ => {}
     }
+        #[cfg(unix)]
     let Some((todo, path)) = Todo::read(&words) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -354,6 +357,8 @@ struct Look {
     fine: bool,
     diags: Vec<Diag>,
 }
+    /// Only `wave ci` takes it, which Windows has not.
+    #[cfg_attr(windows, allow(dead_code))]
 
 impl Look {
     /// Where the program is one of several, that is without what was `told` before.

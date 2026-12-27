@@ -40,6 +40,7 @@ pub fn learn(git: &Address, version: Version, why: Option<&str>) -> Result<(), S
 }
 
 /// Why this version is unsafe, if `wave outdated` learned that on this machine.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn learned(git: &Address, version: Version) -> Option<String> {
     std::fs::read_to_string(warning(git, version).ok()?).ok()
 }
