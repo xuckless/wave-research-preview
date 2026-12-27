@@ -258,7 +258,7 @@ class Program:
         deeper = depth > 0
         same = self.having(vars, t)
         elements = [(n, v) for n, v in vars if isinstance(v, tuple) and v[1] == t]
-        common = [("var", 5 if same else 0), ("elem", 2 if elements else 0), ("if", 2 if deeper else 0), ("match", 1 if deeper else 0), ("block", 1 if deeper else 0)]
+        common = [("var", 5 if same else 0), ("elem", 2 if elements else 0), ("if", 4 if deeper else 0), ("match", 1 if deeper else 0), ("block", 1 if deeper else 0)]
         if t == "str":
             texts, pairs = self.having(vars, "S"), self.having(vars, "P")
             made = [f for f in self.fns if self.fns[f][1] == "str"]
