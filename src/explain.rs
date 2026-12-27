@@ -16,7 +16,7 @@ pub type Files = &'static [(&'static str, &'static str)];
 
 /// Above each further file stands its name.
 pub fn shown(files: Files) -> String {
-    let more = files[1..].iter().map(|(name, text)| format!("\n`{name}.wave`:\n\n{text}"));
+    let more = files[1..].iter().map(|(name, text)| format!("\n`{name}{}`:\n\n{text}", if name.ends_with(".toml") { "" } else { ".wave" }));
     crate::unseen::harmless(&[files[0].1.to_string()].into_iter().chain(more).collect::<String>())
 }
 
@@ -48,6 +48,9 @@ macro_rules! files {
     };
     ($only:literal toml) => {
         &[($only, include_str!(concat!("../tests/", $only, ".toml")))]
+    };
+    ($folder:literal tomls $($file:literal)+) => {
+        &[$((concat!($file, "/wave.toml"), include_str!(concat!("../tests/", $folder, "/", $file, "/wave.toml")))),+]
     };
     ($folder:literal toml $($file:literal)+) => {
         &[("wave.toml", include_str!(concat!("../tests/", $folder, "/wave.toml"))), $(($file, include_str!(concat!("../tests/", $folder, "/", $file, ".wave")))),+]
@@ -282,7 +285,7 @@ pub const ENTRIES: &[Entry] = entries! {
     "E0807", "reject/hook_state_reference", "explain/E0807",
         "C calls a handler from any thread, and whoever comes out of a closed hook last frees its state. So a state is a value of its own: no reference, nothing that must be used up, and nothing that belongs to the tasks of one thread. Its handler reaches a task through a `channel.sender`.";
     "E0810", "settings/source_leaves" toml, "explain/E0810" toml,
-        "`wave.toml` says of a package its `name`, `version`, `toolchain` and `needs`, and may list what is `public`, what is `withdrawn`, which versions are `unsafe` and why, and whom it trusts with C. Under `[deps]` stands for each package that it uses where it is, the lowest `version` that will do, and what it `needs` at most. `[c]` has the C library that is called: its `library`, its `headers`, and either its `sources` or `system = true`, and the `frameworks` of macOS that it is linked with there; with `vouches = true` the package answers for that C, and with `threads = true` also on several threads. Those paths stay below the folder of the file, and none of that C runs before `main` or tells the linker what to do. A word without a meaning is an error.";
+        "`wave.toml` says of a package its `name`, `version`, `toolchain` and `needs`, and may list what is `public`, what is `withdrawn`, which versions are `unsafe` and why, and whom it trusts with C. `calls` is how deep calls go, from 1 to 1000000. Under `[deps]` stands for each package that it uses where it is, the lowest `version` that will do, and what it `needs` at most. `[c]` has the C library that is called: its `library`, its `headers`, and either its `sources` or `system = true`, and the `frameworks` of macOS that it is linked with there; with `vouches = true` the package answers for that C, and with `threads = true` also on several threads. Those paths stay below the folder of the file, and none of that C runs before `main` or tells the linker what to do. A word without a meaning is an error.";
     "E0811", "headers/number_kind", "explain/E0811",
         "A build compares each `extern \"c\"`, each `extern struct` and each constant of a `c_` type with the headers of C, which are those that `wave.toml` lists and those of C and POSIX. Numbers are alike in kind, size and sign, a read parameter is `const` in C and a `mut` one is not, and a struct has the name, the fields and the layout that it has there. What C gives back is declared even if nobody needs it.";
     "E0812", "headers/name_missing", "explain/E0812",
@@ -291,8 +294,8 @@ pub const ENTRIES: &[Entry] = entries! {
         "Files that declare the same function of C declare it word for word alike, and the same type of C is `linear` in all of them or in none. A header is no judge of that: which function ends something, what a call waits for and which lengths it needs, only the declaration says.";
     "E0814", "c/missed" toml "missed", "explain/E0814",
         "A header only says that a function is there. What a program is linked with has to have it: the C library, a file among the `sources` of `wave.toml`, or the `library` of the system that it names. The same holds for what those sources use.";
-    "E0901", "reject/module_circle" "module_circle" "land" "geo/units", "explain/E0901" "E0901" "land" "units",
-        "Files do not import each other in a circle. What both need goes into a third.";
+    "E0901", "packages/cases/circle" tomls "app" "one" "two", "explain/E0901" "E0901" "land" "units",
+        "Packages do not use each other in a circle: what both need goes into a third. The files of one package may import each other so. What needs an order still has one: constants that need each other are `E0615`, and types that hold each other have no size, `E0104`.";
     "E0902", "reject/module_same_last_part" "module_same_last_part" "geo/units" "sea/units", "explain/E0902" "E0902" "geo/land" "geo/sea",
         "A file is called by the last part of its import, so two with the same last part cannot be told apart. No file is called like a module of the library, and none is imported twice.";
     "E0903", "reject/module_link_out" "module_link_out", "explain/E0903" "E0903" "geo/sea",

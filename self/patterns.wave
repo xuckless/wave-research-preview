@@ -1,0 +1,62 @@
+// Patterns. A text in one is split into its parts as in an expression.
+import cursor
+import diag
+import expressions
+import literal
+import tree
+import wide
+
+pub fn pattern(p: mut cursor.parser) -> tree.pattern_id fails diag needs { alloc } {
+    let before = try enter(mut p, 1)
+    let from = at(p)
+    let kind = try pattern_kind(mut p)
+    let read = add(mut p.tree.patterns, tree.pattern(at: since(p, from), kind: move kind))
+    leave(mut p, before, 1)
+    read
+}
+
+fn pattern_kind(p: mut cursor.parser) -> tree.pattern_kind fails diag needs { alloc } {
+    let negative = opt(mut p, "-")
+    let t = p.toks[p.i]
+    if negative and t.kind != t_int and t.kind != t_float { fail expected(p, "a number") }
+    if t.kind == t_name and text_at(p, p.i) != "_" {
+        let named = try path(mut p)
+        if opt(mut p, "(") { return p_variant(move named, try list(mut p, ")", pattern)) }
+        if len(named.parts) > 1 { return p_variant(move named, []) }
+        return p_name(named.parts[0])
+    }
+    let kind = match t.kind {
+        t_int => tree.pattern_kind.p_int(negative, literal.whole(text_at(p, p.i)) else { wide.zero() }),
+        t_float => p_float,
+        t_char => {
+            var i = 1
+            let code = try literal.character(p.tree.src[t.at.start..t.at.end - 1], mut i, t.at)
+            var digits = "{code}"
+            p_int(false, wide.read(digits, 10) else { wide.zero() })
+        },
+        t_str => {
+            var split = try expressions.parts(mut p, t.at)
+            if len(split) == 0 {
+                p_string("")
+            } else {
+                if len(split) != 1 { fail expected(p, "a pattern without `\{ }`") }
+                match pop(mut split) {
+                    p_text(s) => p_string(move s),
+                    p_value(_) => fail expected(p, "a pattern without `\{ }`"),
+                }
+            }
+        },
+        t_raw => p_string(expressions.raw_text(text_at(p, p.i))),
+        t_sym => if text_at(p, p.i) == "true" {
+            p_bool(true)
+        } else if text_at(p, p.i) == "false" {
+            p_bool(false)
+        } else {
+            fail expected(p, "a pattern")
+        },
+        t_name => p_any,
+        t_newline | t_end => fail expected(p, "a pattern"),
+    }
+    p.i += 1
+    kind
+}

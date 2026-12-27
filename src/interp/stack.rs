@@ -6,6 +6,18 @@ use std::ops::{Index, IndexMut};
 /// A slot's number names the task and the place on its stack, so that a task can refer to what another one owns.
 const OWN: u32 = 32;
 
+/// Whether the thread that asks has used most of its stack. Each of ours that interprets has `STACK`, and asks first where
+/// little of it is used.
+pub fn is_low() -> bool {
+    #[inline(never)]
+    fn here() -> usize {
+        let local = 0u8;
+        std::hint::black_box(&local) as *const u8 as usize
+    }
+    thread_local!(static FLOOR: usize = here() - crate::STACK / 8 * 7);
+    FLOOR.with(|floor| here() < *floor)
+}
+
 #[derive(Default)]
 pub struct Stack {
     /// The slots of the task that runs, and the number of the first of them.

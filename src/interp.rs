@@ -303,7 +303,6 @@ fn opened(v: &Value) -> Vec<usize> {
     }
 }
 
-const MAX_CALLS: usize = 10_000;
 const NO_VALUE: &str = "internal error: a byte of a text was asked for as a value";
 /// Enough for any example, and a stop for one that never ends.
 const CHECK_STEPS: u64 = 50_000_000;
@@ -2041,11 +2040,14 @@ impl<'a> Interp<'a> {
     }
 
     fn enter(&mut self, f: &'a Func, types: Vec<Ty>, args: Vec<Value>) -> Run<Result<Value, Value>> {
-        if self.calls.len() >= MAX_CALLS {
-            return self.exhausted(Cause::Stack, f.at, format!("the stack is full: {MAX_CALLS} calls deep, in `{}`", f.name));
+        let most = self.w.source.project.calls;
+        if self.calls.len() >= most {
+            return self.exhausted(Cause::Stack, f.at, format!("the stack is full: {most} calls deep, in `{}`; `calls` in wave.toml sets how many", f.name));
         }
         let frame = self.frame_size(f, &types);
-        if self.frames + frame > FRAMES {
+        // The interpreter's own calls are larger than those of Wave, and a deep `calls` may let them run into the end of
+        // the stack first.
+        if self.frames + frame > FRAMES || stack::is_low() {
             return self.exhausted(Cause::Stack, f.at, format!("the stack is full, in `{}`", f.name));
         }
         self.frames += frame;

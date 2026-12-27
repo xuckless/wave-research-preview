@@ -1,0 +1,8 @@
+import circle_itself
+import term
+
+fn main() needs { alloc, io.term } {
+    term.print("{circle_itself.g()}")
+}
+
+pub fn g() -> i64 { 1 }

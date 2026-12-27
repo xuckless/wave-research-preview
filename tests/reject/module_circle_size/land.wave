@@ -1,0 +1,3 @@
+import module_circle_size
+
+pub type far = struct { pub to: module_circle_size.near }

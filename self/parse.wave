@@ -1,12 +1,13 @@
 // The declarations of a file, and the way in.
-import body
 import cursor
 import diag
 import dump
+import expressions
 import lex
 import names
 import signature
 import span
+import statements
 import token
 import tree
 
@@ -77,7 +78,7 @@ fn item(p: mut cursor.parser, public: bool) -> tree.item_kind fails diag needs {
         _ = try eat(mut p, ":")
         let ty = try signature.ty(mut p)
         _ = try eat(mut p, "=")
-        return i_const(called, ty, try body.expr(mut p))
+        return i_const(called, ty, try expressions.expr(mut p))
     }
     if opt(mut p, "interface") {
         let called = try name(mut p)
@@ -98,7 +99,7 @@ fn item(p: mut cursor.parser, public: bool) -> tree.item_kind fails diag needs {
             none => fail expected(p, "the test's name in quotes"),
         }
         p.i += 1
-        return i_test(move title, try body.block(mut p))
+        return i_test(move title, try statements.block(mut p))
     }
     let kind = if opt(mut p, "access") {
         tree.fn_kind.fn_access
@@ -214,9 +215,9 @@ fn fn_def(p: mut cursor.parser, kind: tree.fn_kind) -> tree.fn_def fails diag ne
     let head = try head(mut p)
     let clauses = try clauses(mut p)
     if is(p, "else") and kind != fn_extern { fail expected(p, "`\{`, since `else` is only for `extern fn`") }
-    let fallback = if opt(mut p, "else") { some(try body.expr(mut p)) } else { none }
+    let fallback = if opt(mut p, "else") { some(try expressions.expr(mut p)) } else { none }
     newlines(mut p)
-    let body = try body.block(mut p)
+    let body = try statements.block(mut p)
     tree.fn_def(at: since(p, from), kind: kind, head: move head, clauses: move clauses, fallback: fallback, body: body)
 }
 
@@ -247,10 +248,10 @@ fn clauses(p: mut cursor.parser) -> vec[tree.clause] fails diag needs { alloc } 
 // What a clause says. A `catch` stands in brackets there, as an `else` does, which would read as that of `extern fn`.
 fn clause_expr(p: mut cursor.parser) -> tree.expr_id fails diag needs { alloc } {
     let first = p.i
-    let e = try body.operand(mut p)
+    let e = try expressions.operand(mut p)
     if not is(p, "catch") { return e }
     p.i = first
-    let whole = try body.expr(mut p)
+    let whole = try expressions.expr(mut p)
     push(mut p.slips, diag.syntax(p.tree.exprs[whole].at, "in a clause a `catch` stands in brackets"))
     whole
 }

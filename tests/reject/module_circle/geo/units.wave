@@ -1,3 +1,0 @@
-import land
-
-pub fn two() -> i64 { land.one() + 1 }

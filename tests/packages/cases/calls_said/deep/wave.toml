@@ -1,0 +1,6 @@
+[package]
+name = "deep"
+version = "1.0.0"
+toolchain = "0.3"
+needs = []
+calls = 3

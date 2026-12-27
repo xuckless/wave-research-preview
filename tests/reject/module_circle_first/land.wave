@@ -1,3 +1,0 @@
-import module_circle_first
-
-pub fn one() -> i64 { module_circle_first.two() - 1 }

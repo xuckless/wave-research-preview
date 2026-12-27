@@ -64,7 +64,7 @@ ROWS = {
     "run/par_traps one": (["one"], "begun\n", "trap: 7 / 0 divides by zero\n"),
     "run/par_traps all": (["all"], "begun\n", "trap: 1 / 0 divides by zero\n"),
     "run/par_large_frames": ([], "", FULL),
-    "run/par_traps deep": (["deep"], "begun\n", "trap: the stack is full: 10000 calls deep, in `deeper`\n"),
+    "run/par_traps deep": (["deep"], "begun\n", "trap: the stack is full: 10000 calls deep, in `deeper`; `calls` in wave.toml sets how many\n"),
 }
 # How many files a program may have open.
 FILES = {"tasks/par_files": 16, "net/crowd few": 64}

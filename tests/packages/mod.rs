@@ -74,6 +74,23 @@ fn settings_of_packages_are_read() {
     });
 }
 
+/// The same trap, interpreted and compiled, at the number that the program says and not at the usual one.
+#[test]
+fn a_full_stack_names_the_setting() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("full-stack");
+    let _ = std::fs::remove_dir_all(&folder);
+    copy_all(&here("cases/calls_said"), &folder);
+    let main = folder.join("app/main.wave");
+    std::fs::write(&main, std::fs::read_to_string(&main).unwrap().replace("{deep.down(40000)}", "{deep.down(60000)}")).unwrap();
+    let out = folder.join("full");
+    let interpreted = wave_in(&folder.join("app"), &["run"]);
+    let built = wave_in(&folder.join("app"), &["build", "-o", out.to_str().unwrap()]);
+    assert!(built.0, "{}", built.1);
+    let compiled = output(&mut Command::new(&out));
+    let wrong = [interpreted, compiled].iter().filter(|(ok, text)| *ok || !text.contains("trap: the stack is full: 50000 calls deep, in `down`; `calls` in wave.toml sets how many")).map(|(_, text)| text.clone()).collect();
+    report(wrong);
+}
+
 /// Where a finding is, what it says, and what to do about it.
 #[test]
 fn findings_of_packages_say_what_to_do() {
@@ -101,7 +118,7 @@ fn findings_of_packages_say_what_to_do() {
 #[test]
 fn packages_run_and_are_built() {
     const ROWS: &[(&str, &str)] = &[
-        ("cases/tool_and_front", "42\n"), ("cases/ceiling_covers", "hello\n"), ("cases/two_majors", "101 320 1000\n"),
+        ("cases/tool_and_front", "42\n"), ("cases/ceiling_covers", "hello\n"), ("cases/two_majors", "101 320 1000\n"), ("cases/calls_said", "40000\n"),
         ("built/c_of_two", "3 5\n"), ("built/c_of_system", "1.0 3.0\n"), ("built/c_twice", ""), ("built/c_same_name", ""),
         ("built/assembly", "16777216 77\n"),
     ];

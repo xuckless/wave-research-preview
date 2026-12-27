@@ -1,0 +1,24 @@
+import shapes
+import term
+import walk
+
+pub type tree = struct { pub at: shapes.point, pub under: vec[tree] } derives show
+
+pub const base: i64 = walk.step + 1
+
+pub fn even(n: i64) -> bool { if n == 0 { true } else { walk.odd(n - 1) } }
+
+fn secret() -> i64 { 7 }
+
+test "what needs each other in a circle" {
+    assert even(10)
+    assert walk.odd(secret())
+    assert walk.further == 30
+    assert shapes.depth(shapes.row(3)) == 3
+}
+
+fn main() needs { alloc, io.term } {
+    term.print("{even(10)} {walk.odd(secret())} {base} {walk.further}")
+    let row = shapes.row(3)
+    term.print("{row} {shapes.depth(row)}")
+}

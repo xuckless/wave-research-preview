@@ -4,7 +4,7 @@ use crate::paths;
 use crate::ast::Span;
 use crate::diag::Diag;
 use crate::git::Address;
-use crate::package::{About, Dep, MAIN, Manifest, Version, file_of, joined};
+use crate::package::{About, CALLS, Dep, MAIN, Manifest, Version, file_of, joined};
 use crate::settings::{C, FILE, Refused, Vouched};
 use crate::store::{LOCK, Store, VENDOR};
 use crate::types::covers;
@@ -49,12 +49,14 @@ pub struct Package {
 #[derive(Clone)]
 pub struct Project {
     pub packages: Vec<Package>,
+    /// How deep calls may go in the program.
+    pub calls: usize,
 }
 
 impl Default for Project {
     /// A file by itself.
     fn default() -> Project {
-        Project { packages: vec![Package::plain(PathBuf::new())] }
+        Project { packages: vec![Package::plain(PathBuf::new())], calls: CALLS }
     }
 }
 
@@ -222,7 +224,7 @@ impl Project {
         let beside = file.parent().map_or_else(PathBuf::new, PathBuf::from);
         let Some((folder, manifest)) = package_around(&beside)? else {
             let c = Manifest::beside(&beside)?.and_then(|m| m.c);
-            return Ok(Project { packages: vec![Package { c, ..Package::plain(beside) }] });
+            return Ok(Project { packages: vec![Package { c, ..Package::plain(beside) }], ..Project::default() });
         };
         Ok(Project::of(folder, manifest)?.of_program(file))
     }
@@ -259,6 +261,8 @@ impl Project {
             p.uses.iter_mut().for_each(|u| u.1 = later(u.1));
             p.ceilings.iter_mut().for_each(|c| (c.by, c.of) = (later(c.by), later(c.of)));
         }
+        // What is in front of the package is in none, and says nothing of how deep its calls may go.
+        self.calls = CALLS;
         let own = &mut self.packages[0];
         own.label = label(&own.name, own.version.expect("a package has one"));
         let uses = uses.into_iter().map(|(name, i)| (name, later(i))).collect();
@@ -333,7 +337,8 @@ impl Project {
         if let Some(refused) = circle(&all, 0, &mut vec![0], &mut vec![]) {
             return Err(refused);
         }
-        Ok(Project { packages: packages(all) })
+        let calls = all[0].about().calls;
+        Ok(Project { packages: packages(all), calls })
     }
 
     /// The package around the folder that `wave` was started in.

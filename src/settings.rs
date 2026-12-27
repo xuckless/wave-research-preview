@@ -22,7 +22,7 @@ const LATER: &[&str] = &["target"];
 const SETTINGS: &[(&str, &[(&str, Kind)])] = &[
     ("package", &[
         ("name", Kind::Text), ("version", Kind::Text), ("toolchain", Kind::Text), ("needs", Kind::List), ("public", Kind::List), ("trust", Kind::List),
-        ("withdrawn", Kind::List), ("unsafe", Kind::Reasons),
+        ("withdrawn", Kind::List), ("unsafe", Kind::Reasons), ("calls", Kind::Number),
     ]),
     ("deps", &[]),
     ("dep", &[("path", Kind::Text), ("git", Kind::Text), ("version", Kind::Text), ("needs", Kind::List)]),
@@ -34,6 +34,7 @@ enum Kind {
     Text,
     List,
     Flag,
+    Number,
     Table,
     /// A table with a text for each of the names that somebody chose.
     Reasons,
@@ -47,6 +48,7 @@ impl Kind {
             Kind::Text => "a text in quotes",
             Kind::List => "a list of texts, such as `[\"one\"]`",
             Kind::Flag => "`true` or `false`",
+            Kind::Number => "a whole number, such as `50_000`",
             Kind::Table => "a table, such as `{ path = \"../one\", needs = [] }`",
             Kind::Reasons => "a table of texts, such as `{ \"1.4.2\" = \"writes outside of memory\" }`",
             Kind::Later => "nothing yet",
@@ -58,6 +60,7 @@ enum Value {
     Text(String),
     List(Vec<(String, Span)>),
     Flag(bool),
+    Number(u64),
     Table(Section),
 }
 
@@ -67,6 +70,7 @@ impl Value {
             Value::Text(_) => Kind::Text,
             Value::List(_) => Kind::List,
             Value::Flag(_) => Kind::Flag,
+            Value::Number(_) => Kind::Number,
             Value::Table(_) => Kind::Table,
         }
     }
@@ -196,6 +200,10 @@ type Setting = (String, Span, Value, Span);
 impl Section {
     pub fn text(&self, key: &str) -> Option<(&str, Span)> {
         self.settings.iter().find(|s| s.0 == key).and_then(|s| if let Value::Text(text) = &s.2 { Some((text.as_str(), s.3)) } else { None })
+    }
+
+    pub fn number(&self, key: &str) -> Option<(u64, Span)> {
+        self.settings.iter().find(|s| s.0 == key).and_then(|s| if let Value::Number(n) = s.2 { Some((n, s.3)) } else { None })
     }
 
     /// Whether a setting is there and `true`.
@@ -371,8 +379,8 @@ fn matching(folder: &Path, pattern: &str) -> Result<Vec<String>, String> {
     if found.is_empty() { Err(format!("no file is called `{pattern}`")) } else { Ok(found) }
 }
 
-/// Reads the part of TOML that settings need: sections, texts without escapes, lists of them, `true` and `false`, and tables
-/// of all these on one line.
+/// Reads the part of TOML that settings need: sections, texts without escapes, lists of them, whole numbers, `true` and
+/// `false`, and tables of all these on one line.
 struct Reader<'a> {
     src: &'a str,
     at: usize,
@@ -480,7 +488,14 @@ impl<'a> Reader<'a> {
                 return Ok((Value::Flag(flag), self.since(start)));
             }
         }
-        self.wants(if inner { "a text in quotes, a list of them, `true` or `false`" } else { "a text in quotes, a list of them, a table, `true` or `false`" })
+        // Digits, which may be parted with `_`. One too large for any setting is read as the largest.
+        if self.rest().starts_with(|c: char| c.is_ascii_digit()) {
+            let digits = &self.rest()[..self.rest().find(|c: char| !c.is_ascii_digit() && c != '_').unwrap_or(self.rest().len())];
+            self.at += digits.len();
+            let number = digits.bytes().filter(u8::is_ascii_digit).fold(0u64, |n, d| n.saturating_mul(10).saturating_add(u64::from(d - b'0')));
+            return Ok((Value::Number(number), self.since(start)));
+        }
+        self.wants(if inner { "a text in quotes, a list of them, a number, `true` or `false`" } else { "a text in quotes, a list of them, a table, a number, `true` or `false`" })
     }
 
     fn ends(&mut self) -> Parsed<()> {

@@ -1,0 +1,3 @@
+// E0108 a function that the clause does not name needs nothing, so this is not the parameter of the interface
+interface run { fn go(p: self, q: fn()) needs { q } }
+impl run for i64 { fn go(p: i64, q: fn()) {} }

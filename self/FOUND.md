@@ -17,16 +17,6 @@ Each has its own commit and a test.
 
 ## Questions about the language
 
-### Files may not import each other
-
-```
-E0901 these modules import each other in a circle: `d` imports `e` imports `d`
-```
-
-A statement holds expressions, an expression holds blocks and patterns, and a pattern of text holds expressions. So all of
-them are one file, `body.wave`, of near 700 lines, and every later pass over the tree will be as large. Wanted: files of one
-package may import each other, or one module may be written in several files.
-
 ### A view of one field holds the whole value
 
 ```wave
@@ -39,13 +29,6 @@ p.i += 1                        // E0312 `p` is held
 The view is into `p.tree.src`, but `from` names a parameter, so all of `p` is held. A parser is one struct with the source
 in it, so no name can be given to a piece of the source; it is written out at each use, or copied. Wanted:
 `-> str from p.tree.src`.
-
-### 10,000 calls against 1,000 levels
-
-Translated as it stands, the Rust parser, with a function for each level of precedence, would take some 20 calls for one
-`(` and could not reach the 1,000 levels that the language allows. `body.wave` climbs precedence in one function, about 5 calls a level. Every
-later pass that walks the tree has the same budget, and nothing says so before it traps on someone's file. The Rust compiler
-takes a stack of 4 GiB. Wanted: a program can say how deep its stack may be.
 
 ### `is` is only the whole condition
 
@@ -81,8 +64,6 @@ by printing the tree and reading the lines back (`dump.nested`). Each later pass
 
 ## Clumsy
 
-- **`audit` clauses cannot be switched on for a program.** `--tests` runs tests in place of `main`, and a test has no real
-  files. So `self verify` calls the predicates by hand. Wanted: `wave build --audit`.
 - **`unsaid`** tells of each `pub fn` that changes a `mut` parameter without `changes`: 31 remarks here, all of parser
   functions whose purpose is to change the parser. An error is hard to find among them.
 - **Words of the language** cannot be names, also of fields and labels: `fails`, `needs`, `audit`, `derives`, `within`,

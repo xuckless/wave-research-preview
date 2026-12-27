@@ -1,3 +1,0 @@
-import geo.units
-
-pub fn one() -> i64 { units.two() - 1 }

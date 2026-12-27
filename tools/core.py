@@ -82,7 +82,7 @@ class Lean:
     """What judge.lean reads. Variables are counted from the one declared last."""
 
     def __init__(self, p):
-        iface = lambda i: f"( {i['name']} {i['tvs']} {self.param(i['q'])} {self.type(i['ret'])} {self.all(i['fails'])} {self.all(i['needs'])} )"
+        iface = lambda i: f"( {i['name']} {i['tvs']} {self.param(i['q'], 1, i['needs'])} {self.type(i['ret'])} {self.all(i['fails'])} {self.all(i['needs'])} )"
         self.impls, self.fns = p["impls"], p["fns"]
         impls = " ".join(f"( {int(k == 'dyn')} {n} {i} {g} )" for (k, n, i), g in p["impls"].items())
         self.text = f"( ( {' '.join(map(self.fn, p['fns']))} ) ( {' '.join(map(iface, p['ifs']))} ) ( {impls} ) )"
@@ -109,12 +109,13 @@ class Lean:
             return ("tag", 90 + UNNAMED.index(t[0]), t) if fails and t[0] in UNNAMED else t
         return self.all(one(i, t) for i, t in enumerate(ts))
 
-    def param(self, p):
-        return self.tree(int(p["lent"]), self.type(p["type"]), int(p["open"]))
+    def param(self, p, j, needs):
+        # In Wave a type without `needs` is open only where the clause names the parameter, and else it needs nothing.
+        return self.tree(int(p["lent"]), self.type(p["type"]), int(p["open"] and named(needs, j) is not None))
 
     def fn(self, f):
         bounds = self.tree(*(self.tree(*b) for b in f["bounds"]))
-        return self.tree(bounds, self.param(f["p"]), self.param(f["q"]), self.type(f["ret"]), self.all(f["fails"]), self.all(f["needs"]), self.expr(f["body"], ["p", "q"]))
+        return self.tree(bounds, self.param(f["p"], 0, f["needs"]), self.param(f["q"], 1, f["needs"]), self.type(f["ret"]), self.all(f["fails"]), self.all(f["needs"]), self.expr(f["body"], ["p", "q"]))
 
     def expr(self, e, g):
         k, at = e[0], lambda x: g.index(x)
@@ -1027,6 +1028,7 @@ STRICTER = [
     ("E0125", r"", "an interface that no `dyn` can have"),
     ("E0503", r"may be called here while another call of it waits", "the rule on frames, which the core leaves out"),
     ("E0101", r"there is no type", "a type parameter that the function does not have"),
+    ("E0212", r"is only lent here", "a value that is only lent is given away, and the core has no holds"),
 ]
 
 
@@ -1062,8 +1064,32 @@ def without_plain(p):
             e[:] = ["bind", e[3], None, ["num", 0], ["ite", ["num", 1], e[4], e[5]]]
 
 
+def with_limits(p):
+    """A function that names a parameter whose type has a limit says that limit too, and so does who calls it."""
+    for f in p["fns"]:
+        limits = [n for j, a in enumerate((f["p"], f["q"])) if a["type"][0] == "fn" and not a["open"] and named(f["needs"], j) is not None for n in a["type"][6]]
+        f["needs"] = tuple(sorted({*f["needs"], *limits}))
+    while True:
+        more = [{*f["needs"], *(n for e in walk({"fns": [f]}) if e[0] == "call" for n in p["fns"][e[1]]["needs"] if n[0] == "atom")} for f in p["fns"]]
+        if all(len(m) == len(f["needs"]) for m, f in zip(more, p["fns"])):
+            return
+        for f, m in zip(p["fns"], more):
+            f["needs"] = tuple(sorted(m))
+
+
+def without_limits(p):
+    """The limit of a named parameter has only what the clause says too. This reaches into closures, and only makes the core
+    ask more of what is passed."""
+    for f in p["fns"]:
+        for j, a in enumerate((f["p"], f["q"])):
+            if a["type"][0] == "fn" and not a["open"] and named(f["needs"], j) is not None:
+                a["type"] = (*a["type"][:6], tuple(n for n in a["type"][6] if n in f["needs"]))
+
+
 # What only the core refuses: once the program says it in the way of the core, all rules accept it.
 LOOSER = [
+    ("a parameter with a limit that the clause names costs what is given, and the core counts the whole limit", with_limits),
+    ("a parameter with a limit that the clause names costs what is given, and the core counts the whole limit", without_limits),
     ("a clause names a variable that the function is lent, whose type says all it does", without_lent),
     ("an `impl` says `fails q` and its interface does not, so nobody gives it a `q` that fails", without_unsaid),
     ("an `impl` says `fails q` and its interface does not, so nobody gives it a `q` that fails", with_unsaid),

@@ -136,8 +136,8 @@ fn errors_show_the_line_and_its_repair() {
         ("fails_method_unknown", &["    > fn go[s: job](x: s) fails s.run { run(x) catch _ { } }"]),
         ("range_open", &["    fix: a range has both its ends, and only between the brackets of a slice may one be left out: `v[a..]`, `v[..b]`"]),
         ("error_in_module", &["error_in_module/geo/units.wave:1:24: E0110 expected `i64`, found `string` (in `mile`)", "    | pub fn mile() -> i64 { \"far\" }"]),
-        ("module_circle", &["module_circle/geo/units.wave:1:8: E0901 these modules import each other in a circle: `land` imports `geo.units` imports `land`"]),
-        ("module_circle_first", &["these modules import each other in a circle: `module_circle_first` imports `land` imports `module_circle_first`"]),
+        ("module_circle_private", &["module_circle_private/land.wave:3:45: E0127 `secret` is private to the module `module_circle_private` (in `one`)"]),
+        ("module_circle_constant", &["module_circle_constant/land.wave:3:22: E0615 `land.far` cannot be computed: `near` is defined by itself (in `land.far`)"]),
         ("module_missing", &["tests/reject/module_missing/geo/shapes.wave`"]),
         ("module_twice", &["module_twice.wave:3:8: E0902 `units` is imported twice", "module_twice.wave:2:8: the first one"]),
         ("module_type_bare", &["    > fn f(l: units.length) -> i64 { l.n }"]),
@@ -173,7 +173,7 @@ fn errors_show_the_line_and_its_repair() {
 /// What follows from a mistake that was reported is not reported again.
 #[test]
 fn one_mistake_gives_one_error() {
-    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "match_uncaught", "match_after_try", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "private_field_built", "private_field_taken_apart", "module_circle", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported"];
+    const ROWS: &[&str] = &["pattern_name_taken", "type_unknown_inside", "name_hides_library", "access_from_missing_passed", "option_undecided", "access_from_missing_given", "try_and_catch", "match_uncaught", "match_after_try", "hold_two_closures", "hold_inside_closure", "access_option_opened", "access_as_option", "const_breaks_contract", "const_cycle", "closure_refused_inside", "closure_returns_two", "fails_generic_twice", "variant_of_union_matched", "private_field_built", "private_field_taken_apart", "module_circle_private", "module_missing", "module_same_last_part", "private_type", "module_not_imported", "module_method_not_imported"];
     let wrong = programs("tests/reject").into_iter().filter(|p| ROWS.contains(&p.file_stem().unwrap().to_str().unwrap())).filter_map(|p| {
         let text = check(&p).1;
         (text.lines().filter(|l| !l.starts_with(' ')).count() != 1).then_some(text)
@@ -862,6 +862,42 @@ fn what_nobody_sees_is_refused_by_number() {
     });
 }
 
+/// Files in a circle are found and read in another order when their imports change places, and any of them can be the
+/// first one. Neither changes anything.
+#[test]
+fn the_order_of_files_says_nothing() {
+    const FILES: &[&str] = &["circle_root", "walk", "shapes"];
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/run/circle_root");
+    let wave = |how: &str, path: &Path| output(Command::new(env!("CARGO_BIN_EXE_wave")).arg(how).arg(path));
+    let want = wave("run", &from.join("circle_root.wave"));
+    assert!(want.0, "{}", want.1);
+    // Blank lines part the imports from the definitions, and these from each other.
+    let turned = |text: &str, imports: bool, items: bool| {
+        let (top, rest) = text.split_once("\n\n").unwrap();
+        let mut top: Vec<&str> = top.lines().collect();
+        let mut rest: Vec<&str> = rest.trim_end().split("\n\n").collect();
+        if imports {
+            top.reverse();
+        }
+        if items {
+            rest.reverse();
+        }
+        format!("{}\n\n{}\n", top.join("\n"), rest.join("\n\n"))
+    };
+    let wrong = [(true, false), (false, true), (true, true)].into_iter().flat_map(|(imports, items)| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("order_of_files/{imports}-{items}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in FILES {
+            let text = std::fs::read_to_string(from.join(f).with_extension("wave")).unwrap();
+            std::fs::write(dir.join(f).with_extension("wave"), turned(&text, imports, items)).unwrap();
+        }
+        let got = wave("run", &dir.join("circle_root.wave"));
+        let alone = FILES.iter().map(|f| (f, wave("check", &dir.join(f).with_extension("wave")))).filter(|(_, got)| !got.0).map(|(f, got)| format!("{f}: {}", got.1));
+        alone.chain((got != want).then(|| format!("{imports} {items}: {}", got.1))).collect::<Vec<_>>()
+    });
+    report(wrong.collect());
+}
+
 /// Every error code that the source can report.
 fn codes() -> Vec<String> {
     let files = ["src", "src/check", "src/interp"].into_iter().flat_map(|d| std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(d)).unwrap());
@@ -1147,6 +1183,18 @@ const C_TRAPS: &[(&str, &str)] = &[
     ("invariant", "`memset` left a `div_t` that breaks this invariant"),
 ];
 
+/// `--audit` has the `audit` clauses run in what is built, and without it they rest. One build follows the other at one
+/// path, so that nothing kept of the first serves the second.
+#[test]
+fn audit_clauses_run_where_they_are_asked_for() {
+    let path = wave("tests/run/audit_release");
+    let ways: [(&[&str], bool, &str); 3] = [(&["--pieces"], true, "-1\n"), (&["--pieces", "--audit"], false, "trap: this `requires` of `first` is false"), (&["--pieces"], true, "-1\n")];
+    for (extra, ends_well, says) in ways {
+        let (ok, text) = output(&mut Command::new(build(&path, "audited", extra).unwrap()));
+        assert!(ok == ends_well && text.contains(says), "{extra:?}: {text}");
+    }
+}
+
 fn wrong_output(command: &mut Command, (program, args, prints, code): &(&str, &[&str], &str, i32)) -> Option<String> {
     let out = command.args(*args).output().unwrap();
     let printed = String::from_utf8_lossy(&out.stdout);
@@ -1204,7 +1252,7 @@ fn the_compiler_in_wave_agrees_with_this_one() {
     wave_files(root, &mut files);
     let mut files: Vec<&Path> = files.iter().map(|p| p.strip_prefix(root).unwrap()).collect();
     files.sort();
-    let program = build(&root.join("self/self.wave"), "judged", &[]).unwrap();
+    let program = build(&root.join("self/self.wave"), "judged", &["--audit"]).unwrap();
     let said = |mut command: Command| {
         let (ok, text) = output(command.args(&files).current_dir(root));
         assert!(ok, "{text}");
@@ -1547,7 +1595,7 @@ fn programs_as_shipped_print_the_same() {
 /// What `tests/run/module_traps` says on the way out when it is given a word, each `@` followed by a place in `geo/steps.wave`.
 const PLACES: &[(&str, &str)] = &[
     ("over", "@:7:5: 200\n@:4:24: trap: 200 + 100 does not fit in `u8`\n"),
-    ("down", "@:17:4: trap: the stack is full: 10000 calls deep, in `deeper`\n"),
+    ("down", "@:17:4: trap: the stack is full: 10000 calls deep, in `deeper`; `calls` in wave.toml sets how many\n"),
     ("contract", "@:12:14: trap: this `requires` of `half` is false: the sides are 3 and 3\n"),
     ("here", "#:9:29: trap: 4 + 9223372036854775807 does not fit in `i64`\n"),
     // A zero byte would end the text that C prints.
@@ -2499,8 +2547,8 @@ const STUCK: &[(&str, &str)] = &[
     ("loop", "133:5: trap: deadlock: no task can go on, and nothing is left that could wake one\n  the main task, waits in a nursery for its tasks at 133:5\n  task 1, spawned at 133:5, waits in `recv` at 133:52; senders are held by the main task\n  task 2, spawned at 133:5, waits in `recv` at 133:52; senders are held by the main task\n  task 3, spawned at 133:5, waits in `recv` at 133:52; senders are held by the main task\n  task 4, spawned at 133:5, waits in `recv` at 133:52; senders are held by the main task\n"),
     ("cleanup", "85:15: trap: this nursery was cancelled, and its cleanup took more than five seconds\n  the main task, waits in `clock.sleep` at 88:23\n"),
     ("trap", "69:28: trap: 1 / 0 divides by zero\n    in `deep`\n    in `main`\n"),
-    ("calls", "80:4: trap: the stack is full: 10000 calls deep, in `down`\n"),
-    ("edge", "72:4: trap: the stack is full: 10000 calls deep, in `deeper`\n"),
+    ("calls", "80:4: trap: the stack is full: 10000 calls deep, in `down`; `calls` in wave.toml sets how many\n"),
+    ("edge", "72:4: trap: the stack is full: 10000 calls deep, in `deeper`; `calls` in wave.toml sets how many\n"),
     ("deep", "112:53: trap: the stacks are full: the tasks that wait are more than 30000 calls deep together\n"),
     ("many", "120:56: trap: too many tasks wait at once: the interpreter has threads for 500\n"),
     ("room", "115:32: trap: a channel has room for at least one item, not for 0\n    in `main`\n"),
