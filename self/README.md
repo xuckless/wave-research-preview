@@ -37,7 +37,7 @@ target/self verify FILE...
 ```
 
 `verify` only formats each file, in an isolate of its own, and the `audit` clauses of the passes hold them to their word. So it
-needs a build with `--audit`: without it there is nothing that checks, and it finds no broken promise. The judge builds it so.
+needs a build with `--audit`, and in any other it says that nothing is checked, and fails. The judge builds it so.
 
 Not compared: the words of a message, its hints and its fixes. Those of `self/` are often shorter, and it has no fixes.
 Not done: loading the files that are imported, and the refusal of what a later version holds (`E0001`), which the Rust

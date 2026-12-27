@@ -46,6 +46,12 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, io.cl
             _ = term.write(bytes(out))
         },
         "verify" => {
+            // A build without `--audit` keeps no watch, and would find every promise kept.
+            let unwatched = catch isolate.run(mb(1), ms(10_000), broken_on_purpose, 0)
+            if unwatched is ok(_) {
+                term.print_error("nothing is checked here: build self with `wave build --audit`")
+                return 2
+            }
             var broken = 0
             for i, src in sources {
                 // Formatting goes through every pass, whose `audit` clauses hold them to their word. One that is broken
@@ -73,6 +79,13 @@ pub fn main(args: vec[string]) -> u8 needs { suspend, io.fs.read, io.term, io.cl
         },
     }
     0
+}
+
+// Is called with none on purpose, to see whether this build runs its `audit` clauses.
+fn broken_on_purpose(n: i64) -> i64
+    audit requires n > 0
+{
+    n
 }
 
 // The same text as `wave dump` prints for a file.
