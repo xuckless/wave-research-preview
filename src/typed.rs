@@ -370,7 +370,7 @@ impl Printer {
                 blocks.push(body);
                 format!("quant {all} {bind}")
             }
-            ExKind::Nursery { name, within, body, fails } => {
+            ExKind::Nursery { name, within, body, fails, .. } => {
                 inside.extend(within.as_deref());
                 blocks.push(body);
                 format!("nursery {name} fails [{}]", Self::types(fails))

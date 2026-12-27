@@ -640,13 +640,16 @@ This is about frames. The runtime keeps its timers, and the operations of the sy
 
 - The tasks of a nursery take turns on the thread that opened it, so `spawn` does not need `par`. Only `par for` uses other cores.
 - `nursery n` grows on the heap, so its `spawn` needs `alloc`. `nursery[4] n` has four slots and needs no heap; `await spawn(…)` waits for a free one.
+- The slots of `nursery[k] n` lie in the frame of the function that opens it, each as large as the largest of its tasks' frames, and `facts` shows what that makes the frame. So `k` is a number that is written there, from 1 to 1024 (`E0106`). Every frame has a known size: one that leads back to the function needs `box` (`E0703`), and then that frame comes from the heap, which needs `alloc` as ever.
+- `spawn` without `await` is refused there (`E0701`), since it may wait. A task gives its place back when it ends, however it ends: done, failed or cancelled, and after its cleanup. The place goes to the `spawn` that waits for it.
+- No task can name its own nursery, so the one that waits is the block of the nursery, or of a nursery written within that block. If the tasks wait for something that it does only after its `spawn`, that is a deadlock, and the trap lists it as waiting in `spawn` for a place.
 - A task may capture by reference only variables declared outside the nursery block. Anything else is moved in.
 - A captured variable stays held until the nursery ends, for the parent and its `defer`s too. A captured view must have been bound outside the nursery block.
 - `spawn` takes a closure written on the spot, not a function's name or a closure held in a variable. It may name an outer nursery, but not from a `defer`.
 - A task spawned inside a loop may not capture by `mut`. Its read captures are held for the whole loop, including the condition and the statements before the `spawn`.
 - A nursery's name is not a value. It cannot be passed, stored or captured by a closure.
 - A nursery's value may not be linear, and a linear value may not be returned from inside one.
-- Every spawned task starts, even under cancellation, so moved-in linear values reach their cleanup. A cancelled `await spawn` still waits for its slot and starts the task.
+- Every spawned task starts, even under cancellation, so moved-in linear values reach their cleanup. A cancelled `await spawn` still waits for its slot and starts the task, and then the one that called it ends. So what a task takes along is always dropped or used up by that task. A cancel of the caller alone, such as by a `within` of a nursery around it, does not shorten the wait for a place.
 - Leaving the block waits for the tasks, also by `return` or `break`. The block's own `defer`s run before that wait.
 - When a task ends in a failure, its siblings are cancelled and waited for, and the nursery fails with the first error. The block counts as a task here. A failure also wins over a `return` or `break` with which the block ended.
 - The block's `defer`s and `errdefer`s run when the block ends, before the wait for the tasks. A task that fails after that sets off no `errdefer` of the block.
@@ -670,7 +673,7 @@ This is about frames. The runtime keeps its timers, and the operations of the sy
 The tasks of a thread share one queue, and each runs until it must wait or ends.
 
 - `spawn` puts the new task at the end of the queue, and the parent goes on. A task whose wait is over goes to the end too.
-- An awaited operation that need not wait goes on at once, and counts as a turn, as does going on after a wait. `put`, `offer`, `poll`, `notify` and `spawn` are not turns. At the 64th turn the runtime looks at io and timers, and then a task that is still running goes to the end.
+- An awaited operation that need not wait goes on at once, and counts as a turn, as does going on after a wait. `put`, `offer`, `poll`, `notify` and `spawn` in a nursery that grows are not turns; `await spawn` is one, taken before the new task joins the queue. At the 64th turn the runtime looks at io and timers, and then a task that is still running goes to the end.
 - Timers fire by due time, and by age when that is the same. All that are due fire before any task goes on. A task that ends at the moment its nursery's `within` fires is too late.
 - Items and room in a channel go to whoever has waited longest. An item put after the receiver is gone is dropped.
 - A signal remembers one `notify`, and each `notify` ends one `wait`.

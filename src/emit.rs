@@ -214,6 +214,8 @@ struct Gate {
     owner: usize,
     err: Ty,
     /// What each kind of task takes along.
+    /// Whether it has so many places, and `spawn` waits for one.
+    fixed: bool,
     rooms: Vec<String>,
     ways: Ways,
     /// How things stand outside when it fails. The checker made sure that this is the same wherever it does.

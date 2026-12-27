@@ -190,7 +190,7 @@ static wave_tried wave_net_try(wave_tasks *x, wave_net *n) {
     case IN_READ: case IN_READ_ALL: return wave_try_read(x, n);
     case IN_WRITE: return wave_try_write(x, n);
     case IN_FINISH: return wave_try_finish(x, n);
-    case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN:
+    case IN_SLEEP: case IN_SIGNAL: case IN_RECV: case IN_RESERVE: case IN_DRAIN: case IN_JOIN: case IN_PLACE:
 #ifdef WAVE_IO
     case IN_C: case IN_FILE:
 #endif

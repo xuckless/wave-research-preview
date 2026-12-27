@@ -105,7 +105,7 @@ typedef struct wave_channel wave_channel;
 #ifdef WAVE_NET
 /// LEAVES_LINE: only a call that no helper thread has begun yet. ASKS: the driver is asked, and its answer is waited for.
 /// ENDS_WORK: whoever does it throws it away.
-typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN, IN_C, IN_FILE, IN_LISTEN, IN_CONNECT, IN_ACCEPT, IN_READ, IN_READ_ALL, IN_WRITE, IN_FINISH,
+typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN, IN_PLACE, IN_C, IN_FILE, IN_LISTEN, IN_CONNECT, IN_ACCEPT, IN_READ, IN_READ_ALL, IN_WRITE, IN_FINISH,
 #ifdef WAVE_ACROSS
   IN_PARTS,
 #endif
@@ -144,7 +144,7 @@ static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS,
   [IN_ASKED] = {"`proc.asked`", ASKS},
 #endif
 #else
-typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN } wave_wait_kind;
+typedef enum { IN_SLEEP, IN_SIGNAL, IN_RECV, IN_RESERVE, IN_DRAIN, IN_JOIN, IN_PLACE } wave_wait_kind;
 static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS } cancel; } wave_waits[] = {
 #endif
   [IN_SLEEP] = {"`clock.sleep`", LEAVES_HEAP},
@@ -153,6 +153,8 @@ static const struct { const char *name; enum { LEAVES_HEAP, LEAVES_QUEUE, STAYS 
   [IN_RESERVE] = {"`reserve`", LEAVES_QUEUE},
   [IN_DRAIN] = {"`drain`", STAYS},
   [IN_JOIN] = {"a nursery for its tasks", STAYS},
+  // Every spawned task starts, so its `spawn` waits for a place under any cancel.
+  [IN_PLACE] = {"`spawn` for a place in a nursery", STAYS},
 };
 /// One operation. It lies in the frame of the call that waits, and starts as zero each time.
 struct wave_wait {
@@ -186,10 +188,10 @@ typedef struct nursery {
   scope s;                  // comes first, so a scope of this kind is one
   enum { OPEN, FAILED, TIMED_OUT } end;
   wave_timer timer;         // WITHIN, and CLEANUP once it is cancelled
-  wave_wait *join;
+  wave_wait *block;         // what the block waits for here: a place (IN_PLACE), or the end of the tasks (IN_JOIN)
   size_t room;              // for what a task keeps
   int64_t slots;
-  task *free;
+  task *free;               // slots that no task has. Of a nursery of a fixed size, these are its places
   wave_segment *segments;
   wave_at at;
 } nursery;
@@ -819,19 +821,23 @@ static void wave_within(nursery *n, int64_t time) {
   WAVE_INSIDE(t);
 }
 
-__attribute__((noinline)) static void wave_more_slots(nursery *n) {
-  int64_t count = n->slots < 8 ? 8 : n->slots < 1024 ? n->slots : 1024;
-  size_t size = sizeof(task) + n->room, bytes = sizeof(wave_segment) + wave_bytes(count, size);
-  wave_segment *g = wave_alloc(1, bytes);
-  g->next = n->segments, g->bytes = bytes;
-  n->segments = g;
-  n->slots += count;
+/// `count` slots from `at` on, each a task and behind it its room. The first of them is taken first.
+static void wave_add_slots(nursery *n, char *at, int64_t count) {
   while (count--) {
-    task *t = (task *)(g->slots + (size_t)count * size);
+    task *t = (task *)(at + (size_t)count * (sizeof(task) + n->room));
     t->next = n->free;
     n->free = t;
     WAVE_HIDE(t + 1, n->room);
   }
+}
+__attribute__((noinline)) static void wave_more_slots(nursery *n) {
+  int64_t count = n->slots < 8 ? 8 : n->slots < 1024 ? n->slots : 1024;
+  size_t bytes = sizeof(wave_segment) + wave_bytes(count, sizeof(task) + n->room);
+  wave_segment *g = wave_alloc(1, bytes);
+  g->next = n->segments, g->bytes = bytes;
+  n->segments = g;
+  n->slots += count;
+  wave_add_slots(n, g->slots, count);
 }
 #ifdef WAVE_ACROSS
 /// Of the thread, and among its tasks.
@@ -839,17 +845,32 @@ __attribute__((noinline)) static void wave_more_slots(nursery *n) {
 #else
 #define WAVE_TASK_ID(X) ++(X)->spawned
 #endif
-/// Starts a task at the end of the queue, also in a nursery that is cancelled. The caller fills in what it takes along.
-static void *wave_spawn(task *t, nursery *n, step (*run)(task *, void *), wave_at at) {
-  if (!n->free) wave_more_slots(n);
-  task *c = n->free;
-  n->free = c->next;
+/// Starts a task in the slot `c`, at the end of the queue, also in a nursery that is cancelled. The caller fills in what
+/// it takes along.
+static void *wave_spawn_in(task *t, nursery *n, task *c, step (*run)(task *, void *), wave_at at) {
   WAVE_REVEAL(c + 1, n->room);
   *c = (task){.x = t->x, .run = run, .frame = c + 1, .scope = &n->s, .in = n, .prev = n->s.last, .id = WAVE_TASK_ID(t->x), .at = at};
   if (c->prev) c->prev->next = c; else n->s.first = c;
   n->s.last = c;
   wave_ready(c);
   return c->frame;
+}
+/// The same in a nursery that grows.
+static void *wave_spawn(task *t, nursery *n, step (*run)(task *, void *), wave_at at) {
+  if (!n->free) wave_more_slots(n);
+  task *c = n->free;
+  n->free = c->next;
+  return wave_spawn_in(t, n, c, run, at);
+}
+/// A place in a nursery of a fixed size: `w->into` is the slot of the next task from here on. Only the block of the
+/// nursery asks, since no task can name it. It is a turn also where it need not wait. No cancel calls it off, so the task
+/// is started in any case, and the caller ends after that.
+static step wave_take_place(task *t, wave_wait *w, nursery *n, wave_at at) {
+  wave_begins(t, w, IN_PLACE, at);
+  task *c = n->free;
+  if (c) return n->free = c->next, w->into = c, wave_at_once(w, HAPPENED);
+  n->block = w;
+  return wave_pause(w);
 }
 
 /// A task or the block ended in a failure. Only the first is kept: the caller stores its error if this is true, and drops
@@ -865,13 +886,15 @@ static bool wave_fail(nursery *n) {
 static int wave_nursery_over(nursery *n) {
   wave_timer_unset(n->s.owner->x, &n->timer);
   wave_leave(&n->s);
+  // All slots are free now. Those of a fixed size lie in a frame that is used again.
+  for (task *c = n->free; c; c = c->next) WAVE_REVEAL(c + 1, n->room);
   for (wave_segment *g = n->segments, *next; g; g = next) next = g->next, wave_free(g, 1, g->bytes);
   return n->end == OPEN && n->s.cancelled ? CALLED_OFF : HAPPENED;
 }
 /// The end of the block, however it ended. DONE leaves in `end` whether the nursery failed.
 static step wave_join(task *t, wave_wait *w, nursery *n, wave_at at) {
   wave_begins(t, w, IN_JOIN, at);
-  if (n->s.first) return n->join = w, wave_pause(w);
+  if (n->s.first) return n->block = w, wave_pause(w);
   int state = wave_nursery_over(n);
   return state == CALLED_OFF ? GONE : wave_at_once(w, state);
 }
@@ -880,10 +903,16 @@ static void wave_ended(task *t) {
   nursery *n = t->in;
   if (t->prev) t->prev->next = t->next; else n->s.first = t->next;
   if (t->next) t->next->prev = t->prev; else n->s.last = t->prev;
-  t->next = n->free;
-  n->free = t;
   WAVE_HIDE(t + 1, n->room);
-  if (!n->s.first && n->join) wave_over(n->join, wave_nursery_over(n));
+  wave_wait *w = n->block;
+  // The place passes on to the `spawn` that waits for it.
+  if (w && w->kind == IN_PLACE) {
+    n->block = NULL, w->into = t;
+    wave_over(w, HAPPENED);
+    return;
+  }
+  t->next = n->free, n->free = t;
+  if (!n->s.first && w) wave_over(w, wave_nursery_over(n));
 }
 
 // ---- channels
