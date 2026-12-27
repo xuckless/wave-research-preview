@@ -1,0 +1,2 @@
+// E0201 a field holds what it owns, also in an `option`
+type person = struct { name: option[str] }

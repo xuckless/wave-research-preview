@@ -889,12 +889,17 @@ impl World {
                 if self.class(&ty) == Class::View {
                     let mut d = Diag::new("E0201", at.at, format!("`{ty}` is a reference and cannot be stored; keep an owned value, an id or a span"));
                     // The owned type that holds the same, where there is one.
-                    let owned = match &ty {
-                        Ty::Named(n, _) if n == "str" => Some("string".to_string()),
-                        Ty::Named(n, args) if n == "slice" => Some(Ty::Named("vec".into(), args.clone()).to_string()),
-                        _ => None,
-                    };
-                    if let Some(owned) = owned {
+                    fn owned(ty: &Ty) -> Option<Ty> {
+                        match ty {
+                            Ty::Named(n, _) if n == "str" => Some(Ty::Named("string".into(), Vec::new())),
+                            Ty::Named(n, args) if n == "slice" => Some(Ty::Named("vec".into(), args.clone())),
+                            Ty::Named(n, args) if n == "option" => Some(Ty::of("option", owned(&args[0])?)),
+                            _ => None,
+                        }
+                    }
+                    // It says more than what was said of the type argument.
+                    diags.retain(|d| d.code != "E0201" || d.at != at.at);
+                    if let Some(owned) = owned(&ty) {
                         d.hint(format!("write `{owned}`, which owns what it holds"));
                     }
                     diags.push(d);
