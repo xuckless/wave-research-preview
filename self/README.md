@@ -1,7 +1,7 @@
 # self: a compiler of Wave in Wave
 
-So far it lexes, parses, formats, loads a program of several files and collects its names, types and signatures. Bodies,
-ownership and effects come next, then the C backend. The compiler in Rust stays the one that people use, and the judge of
+So far it lexes, parses, formats, loads a program of several files, collects its names, types and signatures, and checks
+the bodies of what calls nothing generic. The rest of the bodies, ownership and effects come next, then the C backend. The compiler in Rust stays the one that people use, and the judge of
 this one.
 
 ## Layout
@@ -25,6 +25,14 @@ Each file imports only files above it, but for `statements`, `expressions` and `
 | `convert.wave`, `facts.wave` | Written types to types; class, bounds, sharing |
 | `declare.wave`, `sigs.wave`, `impls.wave`, `collect.wave` | Types, signatures, impls, and the order of it all |
 | `namedump.wave` | What was collected, in the form that `wave dump --names` prints too |
+| `hir.wave`, `context.wave` | The typed tree, and what the check of a body knows at each point |
+| `check.wave` | One definition after the other |
+| `bodies.wave`, `loops.wave` | Blocks and statements, and `for` |
+| `infer.wave`, `literals.wave`, `operators.wave`, `forms.wave` | Expressions |
+| `fit.wave` | Whether a type fits, and how a value is taken or changed |
+| `calls.wave`, `namespaces.wave`, `constructors.wave`, `through.wave`, `lookup.wave` | Which function a call means, and its arguments |
+| `matches.wave`, `coverage.wave` | `match`, and whether its arms cover every case |
+| `typedump.wave` | The typed tree, in the form that `wave dump --typed` prints too |
 
 The files from `tables.wave` on import each other as they need. All run from the root of the repository, since `src/` is
 looked for there.
@@ -37,8 +45,11 @@ looked for there.
   signatures, constants, interfaces and impls are found by them.
 - A type is a `ty_id` into `world.kinds`, and each type is there once, so two types are the same where their ids are. Only a
   function type needs `kinds.same`, which does not ask in what order effects stand. Signatures are in a store too.
-- 2b adds a typed tree in stores of its own, whose expressions carry a `ty_id`, and finds each body by the part and item of
-  its signature. It takes `collect.resolved` for granted. 2c walks that tree and changes neither.
+- The typed tree (`hir.wave`) is that of `src/hir.rs`: each definition has stores of its own for expressions and blocks, and
+  every expression carries a `ty_id`. Implicit steps are written out in it. It takes `collect.resolved` for granted. 2c
+  walks this tree and changes neither.
+- A definition that needs something that is not checked yet is marked with the reason (`context.missing`), and nothing is
+  said of it.
 
 ## The judge
 
@@ -53,12 +64,16 @@ signatures, constants, impls and where each name leads, or the stage that refuse
 `declarations`) with the code and place of each mistake. What this compiler refuses later, or for C (`E08..`), its dump
 marks and the test leaves aside. The files that differ are rows of `NOT_YET` in the test, with a count and a reason, and a row
 that no longer holds fails it: programs that use dependencies of a package, mistakes in a `wave.toml`, and a link that leads
-out of the folder, which Wave cannot see. Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`). By hand:
+out of the folder, which Wave cannot see. Then `self typed` and `wave dump --typed`, definition by definition: the whole typed tree, with every type, local and
+place, or the codes and places of the mistakes. What `self/` does not check yet is counted by reason in the rows of
+`UNBUILT`, and the files with findings that the Rust compiler only makes when it looks at the whole program in `WHOLE`.
+Then `self verify` checks on each file what the passes promise each other (`CONTRACTS.md`). By hand:
 
 ```sh
 cargo run --release -- build --audit self/self.wave -o target/self
 target/self dump FILE...      # as `target/release/wave dump FILE...`
 target/self names FILE...     # as `wave dump --names FILE...`
+target/self typed FILE...     # as `wave dump --typed FILE...`
 target/self fmt FILE          # prints; `wave fmt` writes the file
 target/self verify FILE...
 ```

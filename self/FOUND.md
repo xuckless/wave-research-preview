@@ -29,6 +29,15 @@ The places in the code of part 2a (2,300 lines) where each would have been used.
 | Names for what a variant carries | 60 | Matched and built by position: `i_impl(_, of, target, fns)`, `y_named(name, args)` |
 | `for` over a store, and a walk over the parts of a value | 1 and 3 | `resolved` goes through the map of signatures; `known`, `inside` and `filled` each write the walk over a type again |
 
+The same in the code of 2b, first cut (4,900 lines).
+
+| Wish | Places | What was written instead |
+|---|---|---|
+| `is` inside a larger condition, or as a `bool` | about 40 | `let is_fn = if t is y_fn(_) { true } else { false }`, a `var` that is set behind `if x is p`, a function such as `is_lent` |
+| A function that gives back a literal as `str` | 3 | `-> string needs { alloc }` for the words of an operator, a mode and a wait |
+| Names for what a variant carries | about 480 lines | Variants of the typed tree are built and matched by position: `x_match(mode, value, arms)` |
+| `for` over a store, and a walk over the parts of a value | 1 and 3 | The contract that no expression is `bad` reads the printed tree; three walks over a type, each written out |
+
 ## Questions about the language
 
 ### What an `impl` may be for is not said
@@ -105,6 +114,14 @@ by printing the tree and reading the lines back (`dump.nested`). Each later pass
 - **No numbers of 128 bits.** A literal of Wave may need them, so `wide.wave` does them by hand.
 - **`parse_f64` gives `none`** both for what is no number and for `1e999`. The lexer has to know that it saw a number.
 - **A `for` cannot be the value of an arm**: `x => for y in z { }` needs braces around it, while `x => if …` does not.
+
+- **`if x is p` holds all of `x` for its block**, also where the pattern binds nothing or only a number:
+  `if c.w.kinds.types[t] is y_fn(_) { context.missing(mut c, …) }` is `E0312`. The test is moved into a `let` first.
+- **`else` stands behind a call only**: `let a = want else { return }` is `E0120` where `want` is a variable that holds an
+  `option`. A function that gives it back is written for this.
+- **A module may not be called like one that is there.** The checker's files of statements, expressions and patterns have
+  the names of the parser's in mind and are `bodies`, `infer` and `matches`. Nothing warns where a file is written over.
+- **More words of the language** in 2b: `changes`, `requires`, `ensures`, `traps`, `example`, `test`.
 
 ## Slow
 
