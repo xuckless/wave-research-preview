@@ -96,6 +96,7 @@ impl<'a> Emit<'a> {
             }
             // A place that is absent: the caller sees that its block never ran.
             ExKind::NoRef if want.is("unit") => "0".into(),
+            ExKind::With { binds, value, body, other } if let ExKind::Lock(all) = &value.kind => self.locked(binds, all, body, other.as_ref(), e.at, want, how),
             ExKind::With { binds, value, body, other } if value.opens().is_some() => self.open_with(binds[0], value, body, other.as_ref().map(|o| (o, e.at)), false, want, how),
             ExKind::With { binds, value, body, other } => self.with(binds, value, body, other.as_ref(), e.at, want, how),
             ExKind::Match { mode, value, arms } => {
@@ -621,6 +622,7 @@ impl<'a> Emit<'a> {
             }
             ExKind::Const(name) => self.constant(name, e.at),
             ExKind::Range(..) => small(self.refuse(e.at, "a range that is kept".into()), Ty::Never),
+            ExKind::Lock(_) => unreachable!("only `with` has it"),
             ExKind::Call { .. } | ExKind::Nursery { .. } => {
                 let got = self.call(e).got;
                 if let Form::Owned = got.form {
@@ -956,6 +958,65 @@ impl<'a> Emit<'a> {
     }
 
     // ---- with and match
+
+    /// `with` over `lock`: takes the mutexes, runs the block and gives them back, however the block is left.
+    #[allow(clippy::too_many_arguments)]
+    fn locked(&mut self, binds: &'a [usize], all: &'a [Ex], body: &'a Block, other: Option<&'a Block>, at: Span, want: &Ty, how: How) -> String {
+        let held: Vec<(String, Ty)> = all.iter().map(|m| {
+            let ty = self.real(&m.ty);
+            let v = self.value(m, &ty, How::Lend(false));
+            let (address, c, name) = (self.address(&v, &ty), self.c(&ty), self.name("held"));
+            let declared = self.declare(&format!("{c} *"), &name);
+            self.line(format!("{declared} = {address};"));
+            let Ty::Named(_, mut of) = ty else { unreachable!("a mutex") };
+            (name, of.remove(0))
+        }).collect();
+        let (cond, give) = match &held[..] {
+            [(one, _)] => {
+                self.line(format!("wave_mutex_lock(&{one}->f_lock);"));
+                (None, format!("wave_mutex_unlock(&{one}->f_lock);"))
+            }
+            _ => {
+                let words: Vec<String> = held.iter().map(|(m, _)| format!("&{m}->f_lock")).collect();
+                let (list, got, n) = (self.name("locks"), self.name("got"), held.len());
+                let declared = self.declare("wave_mutex *", &format!("{list}[{n}]"));
+                self.line(format!("{declared} = {{{}}};", words.join(", ")));
+                let declared = self.declare("bool", &got);
+                self.line(format!("{declared} = wave_mutex_take({list}, {n});"));
+                (Some(got), format!("wave_mutex_give({list}, {n});"))
+            }
+        };
+        let result = self.result(want, how);
+        let (yes, no) = (result.clone(), result.clone());
+        let inside = |cx: &mut Self| cx.scoped(Kind::Block, |cx| {
+            cx.scopes.last_mut().unwrap().held = Some(give);
+            for (b, (m, of)) in binds.iter().zip(held) {
+                let (ty, bound) = (cx.local_type(*b), cx.bound(*b));
+                let got = cx.lent(format!("{m}->f_value"), of);
+                let v = cx.coerce(got, &ty, bound);
+                cx.bind(*b, &v, cx.scopes.len() - 1);
+            }
+            cx.inside(body, want, how, &yes);
+        });
+        match cond {
+            Some(cond) => self.either(
+                &cond,
+                |cx| {
+                    inside(cx);
+                    cx.let_go(at, 0);
+                },
+                |cx| {
+                    cx.inside(other.expect("two may be one, so there is an `else`"), want, how, &no);
+                    cx.let_go(at, 1);
+                },
+            ),
+            None => {
+                let ((), code) = self.nested(inside);
+                self.braces("", code);
+            }
+        }
+        self.arrived(result, want, how)
+    }
 
     #[allow(clippy::too_many_arguments)]
     fn with(&mut self, binds: &'a [usize], value: &'a Ex, body: &'a Block, other: Option<&'a Block>, at: Span, want: &Ty, how: How) -> String {
@@ -1312,7 +1373,7 @@ impl<'a> Emit<'a> {
         let (id, at, before) = (self.writer.count, self.at(e.at), self.state.clone());
         let ways = Ways { left: format!("left${id}"), exits: vec![] };
         let gate = Gate { name: *name, id, owner: self.bodies.len() - 1, err: err.clone(), rooms: vec![], ways, failed: None };
-        self.scopes.push(Scope { kind: Kind::Nursery(gate), slots: vec![], defers: vec![], ahead: String::new() });
+        self.scopes.push(Scope { kind: Kind::Nursery(gate), slots: vec![], defers: vec![], held: None, ahead: String::new() });
         let ((), code) = self.nested(|cx| cx.inside(body, &ty, how, &result));
         let Kind::Nursery(Gate { rooms, ways, failed, .. }) = self.scopes.pop().unwrap().kind else { unreachable!("it was just opened") };
         let mut end = std::mem::replace(&mut self.state, before);

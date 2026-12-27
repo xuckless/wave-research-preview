@@ -1,0 +1,9 @@
+// E0716 an item would take another mutex while this one is held
+fn many(a: mutex[i64], b: mutex[i64]) needs { lock, par } {
+    with mut x = lock(a) {
+        x += 1
+        par for i in 0..4 {
+            with mut y = lock(b) { y += i }
+        }
+    }
+}

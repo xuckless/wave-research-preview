@@ -9,6 +9,7 @@ const IN_ISOLATES: &[(&str, Fit)] = &[
     ("alloc", Ok(())),
     ("io.clock", Ok(())),
     ("io.term", Ok(())),
+    ("lock", Err("and a mutex never goes into one; ask the caller for what it guards with `isolate.outside`")),
     ("io", Err("so ask for that before, and lend what came")),
     ("suspend", Ok(())),
     ("par", Err("whose threads a trap would leave behind; start isolates in the items instead")),
@@ -35,7 +36,7 @@ impl Cx<'_> {
         }
         let mut taken = vec![];
         let start = self.diags.len();
-        self.frames.push(Frame { ret: Returns::Undecided(None), lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None });
+        self.frames.push(Frame { ret: Returns::Undecided(None), lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None, locked: false });
         self.scopes.push(Vec::new());
         let nurseries = std::mem::take(&mut self.nurseries);
         let first = self.locals.len();

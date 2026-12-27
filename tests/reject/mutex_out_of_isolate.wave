@@ -1,0 +1,8 @@
+// E0714 a mutex never comes out of one
+import isolate
+
+fn make() -> mutex[i64] needs {} { mutex.new(0) }
+
+fn f() needs { io.clock, alloc } {
+    let m = isolate.run(mb(1), ms(10), make) catch _ { mutex.new(1) }
+}

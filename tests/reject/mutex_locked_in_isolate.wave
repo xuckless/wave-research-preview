@@ -1,0 +1,11 @@
+// E0715 a trap would leave the mutex held
+import isolate
+
+fn own() -> i64 needs { lock } {
+    let m = mutex.new(0)
+    with n = lock(m) { n }
+}
+
+fn f() -> i64 needs { lock, io.clock, alloc } {
+    isolate.run(mb(1), ms(10), own) catch _ { 0 }
+}

@@ -1,0 +1,6 @@
+// E0307 an array is read where it lies, which is in the mutex
+fn first(a: array[i64, 4]) -> i64 needs {} { a[0] }
+
+fn read(m: mutex[array[i64, 4]]) -> i64 needs { lock } {
+    first(with a = lock(m) { a })
+}

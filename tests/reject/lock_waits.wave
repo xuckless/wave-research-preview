@@ -1,0 +1,9 @@
+// E0716 a task would hold the mutex while it sleeps
+import clock
+
+fn late(m: mutex[i64]) needs { suspend, lock, io.clock } {
+    with mut n = lock(m) {
+        await clock.sleep(ms(1))
+        n += 1
+    }
+}

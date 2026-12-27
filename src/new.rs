@@ -120,7 +120,7 @@ fn example_of(name: &str, package: &str, wanted: Option<&str>) -> Result<(Files,
             ItemKind::Impl { fns, .. } => fns.iter().collect::<Vec<&FnDef>>(),
             ItemKind::Type(_) | ItemKind::Const(..) | ItemKind::Interface(..) | ItemKind::Test(..) => vec![],
         });
-        needs.extend(fns.flat_map(|f| &f.head.needs).map(|e| e.path.text()).filter(|n| has(n).is_some()));
+        needs.extend(fns.flat_map(|f| &f.head.needs).map(|e| e.path.text()).filter(|n| has(n)));
     }
     needs.sort();
     needs.dedup();

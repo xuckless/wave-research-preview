@@ -1,0 +1,4 @@
+// E0114 the two may be one
+fn swap_two(a: mutex[i64], b: mutex[i64]) needs { lock } {
+    with mut x, mut y = lock(a, b) { x += y }
+}

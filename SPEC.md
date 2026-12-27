@@ -37,7 +37,7 @@ Each rule is there because another one needs it.
 | Fit | Programs | Why |
 |---|---|---|
 | Best | Parsers, compilers, file formats, codecs, command-line tools, libraries called from C, and code written by agents and reviewed by people | Clear inputs and outputs, data in arrays and stores, little hidden state |
-| Good, from 0.3 on | Network services, data processing, firmware | Need tasks, and firmware needs the `core` profile of 0.5 |
+| Good, from 0.3 on | Network services, data processing, firmware | Need tasks, and firmware needs the `core` profile, which is behind 1.0 |
 | Poor | Kernels, allocators, garbage collectors, lock-free structures | They need raw pointers and shared slots, which the language forbids |
 | Good, once libraries exist | Graphical interfaces with state in one place, events as data and a `view` function | Fits the memory model, and `hook` connects it to the window system. Text, accessibility and native views are large missing libraries |
 | Poor | Interfaces built from widgets that point at each other; scripting, quick experiments, GPU and machine learning work | Shared objects do not fit; signatures cost typing; libraries do not exist |
@@ -65,7 +65,7 @@ Each claim below carries one of four labels, so a reader knows what to trust.
 | Contracts with examples find as many bugs as Frama-C's prover does | Measured on 16 small functions, with the contracts translated to C by hand | 175 planted bugs: 170 found here; 156 by Frama-C's prover, and 171 when it is given the same examples (`experiments/framac`) |
 | What runs in an isolate may trap at any moment, with tasks inside and around it, lose all that it made, begin again on another thread, and leave no dead reference behind | Proved for the joined core | `proofs/Joined.lean`, theorem `program_safe`, with `iso`. `writer_rejected` refuses one that changes what it was lent. `twice_accepted` is an `await isolate.run` that begins twice, and `meddler_rejected` a task that changes what is lent to it meanwhile. `proofs/Cancel.lean`, `away_ok`, does the same with cancels. Not modelled: the copy of the result, moved values, and the runtime that gives the memory back |
 | Work in an isolate may ask its caller, by a function that runs as part of the caller while the work stands still, and may trap before and after each question. What that function made or changed stays, and no dead reference is left on either side | Proved for the joined core | `proofs/Joined.lean`, `asked_runs`, `outside_ok` and `spared`. `asks_accepted` changes a pool and has an isolate of its own in the function; `peeks_rejected` refuses work that may look at what the function changes, and `both_change_rejected` two such functions at the same time. Not modelled: the copies of question and answer, moved values, a cancel with its cleanup, and the change of heaps, which are tested |
-| `lock` guards are sound | Argued | No model yet |
+| Mutexes are held by one at a time, show no value that a trap left half changed, and cannot deadlock | Proved for a model of its own; the code is tested | `proofs/Lock.lean`, theorems `exclusive`, `whole` and `no_deadlock`. See Mutexes for what is not in it |
 | `needs` on private functions shows effects that public clauses miss | Measured on Go code | 19% to 69% of planted effects, across ten programs, depending on how dynamic calls are resolved (`experiments/effhide`) |
 | A solver discharges most index, range and call obligations | Measured on Dafny | 654 programs with their hints removed: 92.5% of index checks, 97.6% of preconditions, 78.5% of postconditions (`experiments/dafny_rates.py`) |
 | Checks can move to the edges of 1,024-iteration blocks without missing a trap | Proved for sums; tested for sums and array addition | `proofs/Blocks.lean`, theorems `block_ok` and `sizes_ok`; `experiments/perf/traps.c`: 6,000 cases, 2,997 of which trap, and no disagreement with a check on every operation |
@@ -665,7 +665,7 @@ The body may read anything outside it and mutate only its own item. The item seq
 
 - **What it goes over.** A range, `vec`, `slice`, `array`, `buf`, `map`, or `chunks`. What gives one item after the other, such as `words` or an `iter fn`, is collected first.
 - **Which item it is.** `par for i, mut part in chunks(mut out, 64)` names the place of each piece, which begins at `64 * i` of the list.
-- **What the body may need.** `alloc`, `par`, `io.term` and `io.clock`, and the methods and functions whose types say that they need no more. Not `suspend`, `ffi` or an effect that a caller brings in, unless its type has a limit that fits. C that a package answers for may be called if the package says `threads`, see C in a package. It takes nothing along, so it cannot move a value from outside either.
+- **What the body may need.** `alloc`, `par`, `lock`, `io.term` and `io.clock`, and the methods and functions whose types say that they need no more. Not `suspend`, `ffi` or an effect that a caller brings in, unless its type has a limit that fits. C that a package answers for may be called if the package says `threads`, see C in a package. It takes nothing along, so it cannot move a value from outside either.
 - **What it shares.** `atomic`, `signal.notify`, `offer`, `poll`, and copies of a `channel.sender` or a `blob`. A `print` writes its line whole, and which line comes first is open.
 - **Order.** Items begin in order, in runs of neighbours. A thread takes the next run when it has done its last one, and a run gets longer while its items are short. So item 9 may begin before item 2 has, on another thread. Nothing in a plain body can wait for another item.
 - **Failures.** When several items fail, the function fails with the error of the first of them in the list. All items before that one have run, so it is the same error every time. Some after it may have run too.
@@ -750,7 +750,141 @@ Only these can change through a read reference.
 - A receiver of linear items is itself linear. `drain` closes the channel, waits for slots already reserved, and consumes what is left.
 - `try await send(tx, move j)` waits for room and puts the item there. When no receiver is left it fails with `channel.closed`, and the item is dropped, as it is when the task is cancelled before there is room. So `send` takes nothing linear.
 - `with slot = try await reserve(tx) { put(move slot, move j) }` does the same in two steps, for what is linear or is only made once there is room. An unused slot is released when the block ends, and the block may wait. `reserve` fails with `channel.closed` once no receiver is left. The wait can be cancelled; the `put` cannot, so an item is never lost between the two.
-- Inside a `lock` block, `await`, `yield` and any call that needs `lock` are errors. So is a call to a function value or interface method whose effects are not spelled out, because it might do either. `with mut a, mut b = lock(m1, m2) { }` takes several in one global order, and traps if two are the same mutex. Mutexes therefore cannot deadlock.
+### Mutexes
+
+A `mutex[t]` holds one value that several threads and tasks share. `mutex.new(x)` moves the value in, and only a block gets to it. Tasks and the items of a `par for` share a mutex by reading the variable that it is in.
+
+```lang
+type ledger = struct { total: i64, lines: vec[string] }
+
+// accepted
+fn book(m: mutex[ledger], amount: i64) needs { lock, alloc } {
+    with mut l = lock(m) {
+        l.total += amount
+        push(mut l.lines, "{amount}")
+    }
+}
+
+// refused, E0502: taking a mutex is an effect
+fn peek(m: mutex[ledger]) -> i64 needs {} {
+    with l = lock(m) { l.total }
+}
+```
+
+- **The block ends the hold**, however it is left: at its end, by `return`, `break`, `continue` or a failure. Its `defer`s run first. There is no other way to take a mutex or to give it back.
+- **No reference leaves the block** (`E0307`), since what it refers to is shared again. A copy leaves.
+
+  ```lang
+  // accepted
+  fn name(m: mutex[string]) -> string needs { lock, alloc } {
+      with n = lock(m) { copy n }
+  }
+
+  // refused, E0307
+  fn size(m: mutex[string]) -> i64 needs { lock } {
+      let n: str = with s = lock(m) { s }
+      len(n)
+  }
+  ```
+
+- **A block waits for nothing** (`E0716`). It has no `await`, no `yield`, no `io.term`, no call that needs `lock`, and no call of a function value or interface method whose effects are not spelled out, because it might do any of these.
+
+  ```lang
+  // accepted: it is printed afterwards
+  fn add(m: mutex[i64], x: i64) needs { lock, io.term, alloc } {
+      var now = 0
+      with mut n = lock(m) {
+          n += x
+          now = n
+      }
+      term.print("{now}")
+  }
+
+  // refused, E0716
+  fn add_and_tell(m: mutex[i64], x: i64) needs { lock, io.term, alloc } {
+      with mut n = lock(m) {
+          n += x
+          term.print("{n}")
+      }
+  }
+  ```
+
+- **Several at once.** `lock(a, b, …)` takes them in the order of their addresses, so two threads that ask for the same two the other way round cannot wait for each other. The same mutex may be there twice, which valid data can produce, so the `else` is required, and runs in that case with nothing held (`E0114`). With one mutex there is no `else`.
+
+  ```lang
+  // accepted
+  fn pay(from: mutex[i64], to: mutex[i64], amount: i64) -> bool needs { lock } {
+      with mut a, mut b = lock(from, to) {
+          a -= amount
+          b += amount
+          true
+      } else { false }
+  }
+
+  // refused, E0114
+  fn pay_blind(from: mutex[i64], to: mutex[i64], amount: i64) needs { lock } {
+      with mut a, mut b = lock(from, to) {
+          a -= amount
+          b += amount
+      }
+  }
+  ```
+
+- **What it holds is a value of its own** (`E0717`): no reference, nothing linear, no `dyn`, no `signal` and no `channel.receiver`. A type parameter says so with the bound `mutex.value`. A mutex cannot be copied, compared or shown.
+
+  ```lang
+  // accepted
+  fn guard[t: mutex.value](x: move t) -> mutex[t] needs {} { mutex.new(move x) }
+
+  // refused, E0717
+  fn guard_signal() -> mutex[signal] needs {} { mutex.new(signal.new()) }
+  ```
+
+- **A mutex never goes into an isolate and never comes out** (`E0714`). Work in one takes no mutex at all (`E0715`). What several sessions share stays with the caller, and the work asks for it through `isolate.outside`.
+
+  ```lang
+  // accepted
+  fn session(ask: fn(i64) -> i64 needs { suspend }) -> i64 needs { suspend } { await ask(1) }
+
+  fn served(m: mutex[i64]) -> i64 needs { suspend, lock, io.clock, alloc } {
+      await isolate.run(mb(1), ms(100), session, isolate.outside(fn(x: i64) {
+          with mut n = lock(m) {
+              n += x
+              n
+          }
+      })) catch _ { 0 }
+  }
+
+  // refused, E0714
+  fn read(m: mutex[i64]) -> i64 needs {} { 0 }
+
+  fn lend(m: mutex[i64]) -> i64 needs { io.clock, alloc } {
+      isolate.run(mb(1), ms(100), read, m) catch _ { 0 }
+  }
+  ```
+
+- **A handler of a `hook` takes no mutex** (`E0806`). C may call it from inside a `lock` block, on the thread that holds the very mutex that it would wait for.
+
+  ```lang
+  // accepted: what happened goes to the program's loop, which takes the mutex
+  extern fn on_key(out: channel.sender[i32], key: i32) needs { par } else {} {
+      _ = offer(out, key)
+  }
+
+  // refused, E0806
+  extern fn count_key(total: mutex[i64], key: i32) needs { lock } else {} {
+      with mut n = lock(total) { n += 1 }
+  }
+  ```
+
+- **No poisoning.** A trap runs nothing, so it gives no mutex back, and whoever waits for one that it left held ends with the isolate or the program that trapped. So nobody sees a value that a trap left half changed. An export that says `fails` and needs `lock` does not contain a trap: it ends the process, see Calling Wave from C.
+- **Tests and seeds.** Interpreted, and under `--seed`, no other item of a `par for` takes a turn while a mutex is held. Tasks cannot, since the block waits for nothing.
+- **What it costs.** A mutex that nobody holds is taken and given back with one atomic step each. Who finds it held sleeps in the system, on a futex on Linux and with `os_unfair_lock` on macOS, and nobody turns in circles. `experiments/mutex` sets it beside `pthread_mutex_t` of C and `sync.Mutex` of Go, around one addition. In the middle of 15 runs on a busy x86-64 machine under Linux, one that was free took 21 ns here, 29 in C and 22 in Go, and with four threads 21, 25 and 31. The runs lay further apart than the three, from 9 to 45 ns here, so this says they are of one kind and not which is faster. It is to be measured again on a quiet machine, and not at all yet on macOS.
+- **What C does is C's.** A child of `fork` in which C goes on has each mutex as it was, held for ever if another thread held it.
+
+**What is proved.** `proofs/Lock.lean` is a model of threads that take the mutexes of a block one at a time from the lowest address on, and may trap anywhere. In every interleaving: two never hold one mutex (`exclusive`); who uses a value holds its mutex, and no reference is there outside of the block that it came from (`used_by_holder`); a mutex that can be taken holds a value that no trap left half changed (`whole`); who waits for one that a trap left held is of the isolate that trapped (`waits_for_its_own`); the body of a block can always go on (`holder_runs`); and while no thread has trapped, there is always one that can, so mutexes cannot deadlock (`no_deadlock`). Without the one order it can (`unordered_stuck`).
+
+**What is not.** That the checker refuses what the model rules out is tested, by `tests/reject`. Which references a program can put where is the hold rule, whose proof in `Joined.lean` does not have locks in it: the two models are not joined. The model has no channels, no calls of C, no body that runs for ever and nothing under the atomic word. The code in `src/mutex.h` is tested by `tests/par.py`, under the thread sanitizer and with mistakes put in, and on Linux only: the path for macOS has not run.
 
 ### Atomics
 
@@ -875,6 +1009,8 @@ fn served(names: slice[string]) -> i64 needs { suspend, io.clock, alloc } {
 
 ### Interrupts
 
+Interrupts, `irq` and the `core` profile are behind 1.0, see Roadmap. This is how they are meant.
+
 With no globals, a handler receives what it may touch. It may need only `par` and `ffi`: it can never allocate, wait or fail. It takes no `move` parameters, because it runs many times. The binding is a hold, so the atomic and the signal outlive the handler.
 
 ```lang
@@ -897,7 +1033,7 @@ fn main(led: mut board.led) needs { suspend, par, ffi } {
 
 ### What is and is not guaranteed
 
-- Data races and mutex deadlocks are ruled out by the rules. The core of that is proved; locks and isolates are only argued.
+- Data races and mutex deadlocks are ruled out by the rules. The core of that is proved, mutexes in a model of their own, see Mutexes; isolates are only argued. C that calls back through an export, with an object that has a mutex in it which the thread holds, is a mistake of the C that nothing catches.
 - Race conditions are not ruled out. Two correct atomic steps can still interleave in an order the author did not expect.
 - A trap ends everything in its isolate. A service that shares one map between all requests under a mutex is therefore one failure unit. To survive a bad request, answer it in an isolate that only reads the map, and change the map with what comes out, or let a session ask for what it needs of the map by `isolate.outside`. To survive a mistake in what reads the requests, put the whole session into one.
 - Tasks can still wait on each other in a cycle through channels. When nothing on an executor can run, and no io, timer, running call into C or other thread can wake it, the executor traps. It lists every task, and for one that waits in `recv` the tasks that hold a sender.
@@ -1213,6 +1349,7 @@ The hook owns the state. The first parameter of the handler is that state, and i
 | `mut` | Alone. If the state is in use, on another thread or further up the same stack, C gets the `else` value at once | Questions C needs answered now: hit tests, menu checks, filling an audio buffer |
 | By read | Together with other reads, on any thread | Events. The state is a `channel.sender`, and the event becomes data for the program's own loop |
 
+- **A handler takes no mutex,** see Mutexes.
 - **`else` is required.** It is what C gets when the hook is closed or its state is in use. Nothing waits, so nothing can deadlock. The value is known when the program is built: it may use constants, and no parameter and no call.
 - **The program reaches the state** with `with mut ui = hook.state(h) { … } else { … }`. While that block runs, every handler of this state answers with its `else` value, also one that only reads. The block may wait.
 - **Closing.** `hook` is linear, and `hook.close(move h)` ends it. It never waits. If a callback is running, the last one out frees the state. C may keep the number for ever: every later call is refused. When the program ends, it waits for handlers that are still inside. After 5 seconds it traps, since what they use is about to go.
@@ -1333,6 +1470,7 @@ A null pointer where a struct, an object or the place of the result should be tr
 - **Traps.** One in an export that says `fails` and does not wait ends that call alone: C gets the number `stats_trapped`, which is -1, and the process goes on. In any other export a trap ends the process with the exit code 101, since a `double` or nothing at all cannot say that something went wrong. The header says of each function which it is.
   - **What happened** stands on stderr either way. `stats_last_trap` gives the record of the last trap of this thread that C got a number for: the message, the file, the line and the column. A hook that `stats_on_trap` takes is called with it for every trap, on the thread that trapped. A hook that traps ends the process at once.
   - **What is lost.** The memory that the call held is never freed, and there is no bound on how much that is: whoever expects many traps in large work puts that into an isolate, which gives everything back. An object that the call was changing may be half changed, so nobody gets it any more: a later call with it traps, and to free it does nothing. One that was given for good is gone. A list or an `extern struct` that C lent as `mut` may be half written. A hook whose state the call was using answers with its `else` value from then on. All other objects are as they were.
+  - **With a mutex.** An export that needs `lock` ends the process at a trap, also if it says `fails`, since the mutex would stay held for the calls that follow.
   - **`par for`.** A trap in one item lets the others end the item that they are at, begins no more, and then ends the call.
   - **C in between.** A trap never leaves a function of C, which may hold locks. One in a function that C calls back ends the process, also when an export that says `fails` waits for that C. If C calls an export that says `fails`, that call alone ends, and C goes on.
   - **The beginning.** The first call that needs memory, threads or files asks the system for what they stand on. If it refuses, the process ends with a message that says what was refused: no later call could do without it.
@@ -1821,6 +1959,7 @@ const usage: str = r##"usage: raw FILE
 | `signal` | `new`, `notify`, `wait` |
 | `channel` | `new`, `send`, `offer`, `reserve`, `put`, `recv`, `poll`, `drain` |
 | `hook` | `new`, `id`, `state`, `close` |
+| `mutex` | `new`; `with mut g = lock(m) { }` is a form of the language |
 | `isolate` | `run` and `outside`, and `mb`, which needs no import, see Isolates. `isolate.ended` is `trapped`, `too_much`, `too_late` or `no_place` |
 | `clock` | `now`, `wall`, `sleep`, `ms`, `sec`, and for a `test` also `pretend`. `now` is for how long something takes, and `wall` for when it was. `now` gives the nanoseconds since a moment that stays the same while the program runs, as an `i64`, so that two of them can be subtracted. It never goes back, and it is no date. In a `test` that moment is its start. `wall` gives the date, see The date below |
 | `rand` | `repeatable`, `range`, `fraction`, `shuffle`, `secret_range`, `secret_bytes`, see Random numbers below |
@@ -2865,12 +3004,13 @@ There is one language, built in order. Every version is the same language with m
 | **0.2** The whole language on one thread | Accessors, iterators and the rest of the types; full contracts; speed | A JSON query tool in the style of `jq` | Random programs find no hole in the checker, and each library abstraction is within 5% of its C twin |
 | **0.3** Tasks | `await` that really waits, nurseries, channels, atomics, networking | An HTTP server, and a file search tool that uses every core | Both task lowerings and the interpreter agree, and the thread sanitizer stays silent |
 | **0.4** Neighbours | Exports, `hook`, C headers, packages, grants | A library called from C and Rust, and a window drawn through hooks | One real C library and one real interface framework are bound without a leak |
-| **0.5** Isolation | Isolates, locks, interrupts, the `core` profile | A service that survives its own bugs, and `blink` on a board | The proof in `Joined.lean`, which covers isolates, covers locks too |
+| **0.5** Isolation | Isolates, locks | A service that survives its own bugs | The proof in `Joined.lean`, which covers isolates, covers locks too |
 | **0.6** Library | Data structures, algorithms, parallel work, formats and the network, as broad as Go's and written in this language; `wave ci` | A web server that sends its files compressed, and a tool that packs and unpacks zip files | Each part agrees with a known implementation on real and on broken data, and what still loses to C is listed |
 | **0.7** Fewer words | Shorter ways to write what the library and the real programs repeat; the syntax is fixed at its end | The library and the real programs, rewritten | Each new form is paid for by lines that were counted, and hides no effect, copy, allocation, wait or exit. `check --fix` rewrites what was there before |
 | **0.8** Editors | A tree-sitter grammar, highlighting and a language server | The library, worked on in two editors | The grammar and the compiler agree on every program here, and the server answers while a program is broken |
 | **0.9** Itself | The compiler, rewritten in this language with contracts on every pass; `--prove`, to prove as many of them as it can | The compiler | It rebuilds itself byte for byte, and a list says which contracts are proved and which are only checked |
 | **1.0** Promise | A real name, and stability | Everything above | Nothing in Open can still change the language |
+| Behind 1.0 | Interrupts, `irq`, the `core` profile | `blink` on a board | A handler cannot change what `main` changes, on a board and not only in the rules |
 
 ### Rules for every version
 
@@ -2976,7 +3116,8 @@ Each of these was accepted. Those with an error code are refused now; the others
 |---|---|
 | 0.3 | Nurseries, `spawn`, cancellation, deadlines, channels, `for await`, `par for` and `await par for`, atomics, signals, `net`, `clock`, `rand`, `env`, `proc`; the simulated runtime for tests |
 | 0.4 | Programs of several files, `pub extern fn`, `hook`, `wave cc`, `wave bind`, packages with `add`, `update`, `outdated` and `publish`, the lockfile, `--lib` with `--for bun`, runtime grants, `accept` and the spec lock, merging edits by several agents |
-| 0.5 | Isolates, `mutex`, `irq`, the `core` profile, fixed-size nurseries and channels |
+| 0.5 | Isolates, `mutex`, fixed-size nurseries and channels |
+| Behind 1.0 | `irq`, interrupts, the `core` profile |
 | 0.6 | The library in the order serial, parallel, formats, network, which means HTTP/1.1, and TLS as a package around AWS-LC; `wave ci`; the action for GitHub, once there are ready-made downloads of `wave` |
 | 0.7 | What is decided under Open about `derives`, and the forms that the counts ask for; the last changes of words and punctuation. Candidates from the first package around C: `..` when a linear struct is taken apart, a list as pointer and length in one, and numbers of C that belong together without an enum in the headers. From the examples once they had `flags`, by what cost most lines: a failure that is told and ends the program takes four, `catch e {`, `term.print_error(…)`, `return 1` and `}`; a struct names each field, also those that say nothing, such as `version: ""` and `more: ""`; and to read a whole file as text each program writes the same function of five lines, which is for the library and not for the syntax |
 | 0.8 | The tree-sitter grammar with its queries for highlighting, `wave lsp` |
@@ -3027,7 +3168,8 @@ The JSON tool comes first because it needs only text, enums and stores. A text p
 | Syntax and keywords | Draft. The grammar is complete and parses, but words and punctuation can change until the end of 0.7 |
 | Standard library names and signatures | Draft |
 | Tasks, cancellation and channels | Designed. The hold rule under them is proved, and the queue and cancelling were tried by hand in C. How the threads of an `await par for` meet is played through in `tests/c/across.py`, and tried by `tests/par.py` under Clang's sanitizers, with delays where they meet; it is not proved. That 64 turns and five seconds are kept is tried by `tests/c/tasks.py` and `tests/net.py`, and not proved. Whether other numbers would be better is open |
-| Isolates, locks and interrupts | Designed and reviewed, with no proof. Each waits for its version |
+| `mutex` | Built. A model of its rules is proved, apart from the one of references and tasks |
+| Isolates and interrupts | Designed and reviewed, with no proof. Isolates are built; interrupts are behind 1.0 |
 | `hook` | Built. Its protocol is proved, and one window of AppKit runs through it. Not yet reviewed, or tried in a whole framework |
 | The questions under Open | Undecided |
 
@@ -3090,7 +3232,7 @@ Stored references, struct views, lifetimes, global mutable state, code before `m
 | Does TLS ask the keychain of macOS for the roots that somebody added there? `[c]` can name the framework | After the TLS package, which reads the file of the system, `/etc/ssl/cert.pem`. That one does not know them |
 | How does Wave give C a pointer to a pointer into a list? Every stream interface of C moves one: `const uint8_t **next_in, size_t *available_in` | Today a small C function stands in between. The candidate is one parameter, `mut` and of a list, that stands for both: C gets the addresses of a pointer and a count that live only for the call, and Wave checks after it that the pointer lies in the list and the count fits, and gives back how far C went. It needs a way to say in the `extern` which two belong together, since no header does. Decide when the TLS package shows whether it saves its C file |
 | Do hooks cover a real user interface framework? | One window, its painting and its clicks took 70 lines of C, `examples/window`, of which none is about hooks: they send messages to Objective-C. An audio stream is still to be tried |
-| Are locks sound with the joined model? | Extend `Joined.lean` with them before they ship |
+| Are locks sound with the joined model? | `Lock.lean` proves them alone. Extending `Joined.lean` with them is what 0.5 still waits for |
 | How should a loop state its fact for `--prove`? | Prototype: infer ranges first, then try an `assert` at the top of the loop body |
 | Does a nursery need a way to end its tasks that is no failure? | Count the errors that the HTTP server of 0.3 declares only for that |
 | Should a whole nursery be able to move to a core that has nothing to do? It could help where connections live long and grow busy later. It would have to share nothing with what is outside, and that would have to be checked | Only if a real server, with one isolate for each core and new connections given to the least busy one, still leaves cores idle while others are full |

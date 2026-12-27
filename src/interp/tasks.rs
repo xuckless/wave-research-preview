@@ -323,6 +323,8 @@ pub struct Tasks<'a> {
     items: Option<u64>,
     /// How many `par for`s are inside each other. While there is one, the two seeds have changed places.
     within: usize,
+    /// How many `lock` blocks this one is in.
+    pub(super) locked: usize,
     clock: Clock,
     now: i128,
     /// By due time and by age.
@@ -935,7 +937,7 @@ impl<'a> Interp<'a> {
 
     /// Whether a seed decides who goes on, and there is room for more hands.
     pub(super) fn has_hands(&self) -> bool {
-        self.tasks.seed.is_some() && self.tasks.hands.len() < HANDS
+        self.tasks.seed.is_some() && self.tasks.locked == 0 && self.tasks.hands.len() < HANDS
     }
 
     pub(super) fn begin_items(&mut self) {
@@ -978,7 +980,8 @@ impl<'a> Interp<'a> {
 
     /// Any hand may go on here, this one too.
     pub(super) fn any_hand(&mut self) -> Run<()> {
-        if self.tasks.hands.is_empty() {
+        // While a mutex is held, a hand that wants it could not go on.
+        if self.tasks.hands.is_empty() || self.tasks.locked > 0 {
             return Ok(());
         }
         let me = self.tasks.me;

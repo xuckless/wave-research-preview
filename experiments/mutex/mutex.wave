@@ -1,0 +1,29 @@
+// The same as pthread.c and mutex.go: one mutex around one addition, alone and from four threads. run.py builds and runs it
+// on four cores, so that `par for` has four threads.
+import clock
+import term
+
+fn take(m: mutex[i64], times: i64) needs { lock } {
+    for i in 0..times {
+        with mut n = lock(m) { n += 1 }
+    }
+}
+
+fn four(m: mutex[i64], times: i64) needs { lock, par } {
+    par for i in 0..4 { take(m, times) }
+}
+
+fn main() needs { lock, par, io.clock, io.term, alloc } {
+    let m = mutex.new(0)
+    let times = 10_000_000
+    var began = clock.now()
+    take(m, times)
+    let free = clock.now() - began
+    began = clock.now()
+    four(m, times)
+    let shared = clock.now() - began
+    var sum = 0
+    with n = lock(m) { sum = n }
+    assert sum == 5 * times
+    term.print("{free * 1000 / times} {shared * 1000 / (4 * times)}")
+}

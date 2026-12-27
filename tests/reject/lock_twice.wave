@@ -1,0 +1,6 @@
+// E0716 a second lock could wait for who waits for this one
+fn both(a: mutex[i64], b: mutex[i64]) needs { lock } {
+    with mut x = lock(a) {
+        with mut y = lock(b) { x += y }
+    }
+}

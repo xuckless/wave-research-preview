@@ -92,6 +92,12 @@ impl<'w> Sizes<'w> {
         if name == "atomic" {
             return self.layout(&args[0]);
         }
+        // The word of `src/mutex.h`, and behind it what it guards.
+        if name == "mutex" {
+            let (size, align) = self.layout(&args[0]);
+            let most = align.max(4);
+            return (up(up(4, align).saturating_add(size), most), most);
+        }
         let key = ty.to_string();
         if let Some(known) = self.known.get(&key) {
             return *known;
@@ -125,7 +131,7 @@ impl<'w> Sizes<'w> {
     /// The part of a `ty` that is too large by itself, or all of it.
     fn smallest(&mut self, ty: Ty) -> Ty {
         let of = match &ty {
-            Ty::Named(name, args) if name == "array" || name == "atomic" => vec![args[0].clone()],
+            Ty::Named(name, args) if ["array", "atomic", "mutex"].contains(&name.as_str()) => vec![args[0].clone()],
             _ => self.w.fields(&ty).into_iter().flatten().map(|f| f.1).chain(self.w.variants(&ty).into_iter().flat_map(|v| v.3)).collect(),
         };
         match of.into_iter().find(|t| self.layout(t).0 > MOST_BYTES) {

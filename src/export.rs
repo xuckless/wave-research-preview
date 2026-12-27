@@ -184,7 +184,7 @@ const LIBRARY_OWN: &[&str] = &[TRAP, ON_TRAP, TELL_CRASHES, LAST_TRAP, CAME_BACK
 /// have open is not closed by a trap, so with those it ends the process.
 pub fn survives(w: &World, p: &Program, f: &Func) -> bool {
     let uses = facts::uses(w, p, f);
-    error_of(&f.sig).is_some() && !uses.contains(&Uses::Tasks) && (uses.contains(&Uses::Traps) || trusts(w, f))
+    error_of(&f.sig).is_some() && !f.sig.needs.iter().any(|n| n == "lock") && !uses.contains(&Uses::Tasks) && (uses.contains(&Uses::Traps) || trusts(w, f))
 }
 
 /// Whether some export of the library does.

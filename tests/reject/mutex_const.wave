@@ -1,0 +1,6 @@
+// E0707 a constant mutex would be a global variable
+const hits: mutex[i64] = mutex.new(0)
+
+fn read() -> i64 needs { lock } {
+    with n = lock(hits) { n }
+}

@@ -12,6 +12,7 @@ Wave (working name) is a programming language for agents to write and people to 
 | `src/std.wave`, `src/std/` | The library: signatures of what the compiler has rows for, and one file for each module that is written in Wave. Try one with `check src/std/heap.wave`; other programs see a change after `cargo build` |
 | `src/emit.rs`, `src/emit/`, `src/runtime.h`, `src/alloc.h` | The C backend. What `wave run` does is what it must do |
 | `src/tasks.h` | What compiled tasks stand on: turns, nurseries, channels, how a task pauses. Only programs with tasks hold it. `tests/c/tasks.py` tests it alone |
+| `src/mutex.h` | The word of a `mutex` in compiled programs, and how several are taken in one order. `tests/par.py` tests it, with mistakes put in |
 | `src/net.h`, `src/interp/loopback.rs` | Operations of `net`, and the network in memory that tests have, compiled and interpreted |
 | `src/io.h`, `src/driver.rs` | Real sockets, and calls that block on helper threads, for programs whose tasks use `net`, `fs` or C that waits. Both stand on `vendor/libratev`, which is never changed here |
 | `src/par.h`, `src/check/par.rs`, `src/interp/par.rs`, `src/emit/par.rs` | `par for`: how threads share out its items, what a body may not do, and how its items take turns in the interpreter. `tests/par.py` tests it |

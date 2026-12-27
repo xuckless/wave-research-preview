@@ -1,0 +1,4 @@
+// E0114 one mutex is always there
+fn one(a: mutex[i64]) needs { lock } {
+    with mut x = lock(a) { x += 1 } else { }
+}

@@ -659,6 +659,18 @@ impl<'a> Walk<'a> {
                 let skipped = self.state.take();
                 self.meet(e.at, vec![(after, first, then.end), (skipped, second, end)])
             }
+            // The mutexes are only read: what is in them changes, and nothing else can reach that.
+            ExKind::Lock(all) => {
+                let mark = self.holds.len();
+                let mut roots = vec![];
+                for m in all {
+                    let held = self.lent(m, false);
+                    self.hold(&held, m.at);
+                    roots.extend(held);
+                }
+                self.holds.truncate(mark);
+                roots
+            }
             ExKind::With { binds, value, body, other } => {
                 let mark = self.holds.len();
                 let mutable = binds.iter().any(|b| self.locals[*b].origin == Origin::Ref { mutable: true });
@@ -667,7 +679,7 @@ impl<'a> Walk<'a> {
                 self.hold(&held, value.at);
                 self.scopes.push(Scope { locals: binds.clone(), defers: vec![], mark, nursery: None });
                 self.bind(binds, &held);
-                binds.iter().for_each(|b| self.pinned[*b] = value.opens().is_some());
+                binds.iter().for_each(|b| self.pinned[*b] = value.pins());
                 let first = self.block(body, lend);
                 let first = self.close(body.end, &first);
                 self.holds.truncate(mark);

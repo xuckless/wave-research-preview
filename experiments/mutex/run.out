@@ -1,0 +1,6 @@
+Linux on x86_64, four CPUs, load 22 before and 46 after
+clang version 22.1.8, go1.26.12
+ns for one lock, addition and unlock; the middle of 15 runs, and the least and the most
+wave   free   21.4 (9.2 to 32.8)  four threads   21.4 (17.7 to 45.1)
+c      free   29.2 (10.8 to 43.4)  four threads   25.0 (21.3 to 63.0)
+go     free   22.4 (11.7 to 35.2)  four threads   31.1 (22.9 to 40.2)

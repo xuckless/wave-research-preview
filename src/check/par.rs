@@ -10,6 +10,8 @@ pub(super) type Fit = Result<(), &'static str>;
 const IN_ITEMS: &[(&str, Fit)] = &[
     ("alloc", Ok(())),
     ("par", Ok(())),
+    // Items share what a mutex holds.
+    ("lock", Ok(())),
     ("io.clock", Ok(())),
     ("io.term", Ok(())),
     // All the rest of it.
@@ -44,7 +46,7 @@ impl Cx<'_> {
             };
             (next, over, hidden(Ty::named("nursery"), Origin::Ref { mutable: false }))
         });
-        self.frames.push(Frame { ret: Returns::Item(across), lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None });
+        self.frames.push(Frame { ret: Returns::Item(across), lends: None, fails: vec![], needs: vec![], gathers: Gathers::Everything, loops: vec![], yields: None, locked: false });
         self.scopes.push(Vec::new());
         let nurseries = std::mem::take(&mut self.nurseries);
         let first = self.locals.len();

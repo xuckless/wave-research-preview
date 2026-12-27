@@ -249,6 +249,7 @@ const ROWS: &[Row] = &[
     ("signal", "wait", Any, "$wait{wave_wait_for(t, &$w, $0, $at)} (void)$r;"),
     ("channel", "new", Any, "$r.f_rx = wave_channel_new(t, $0, sizeof($T), $dropper, $holder, &$r.f_tx, $at);"),
     // The handler is for the checker: C is given it, and the hook knows its state alone.
+    ("mutex", "new", Any, "{0, $0}"),
     ("hook", "new", Any, "wave_hook_new($p0, $dropper, sizeof($T), $kind, $sends)"),
     ("hook", "id", Any, "(void *)*$p0"),
     // `$1` is the block, as for an `access fn`. What is found before it may wait is not there afterwards, but the number is.

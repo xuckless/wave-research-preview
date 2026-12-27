@@ -1,0 +1,4 @@
+// E0307 the list would be read after the mutex is given back
+fn size(m: mutex[vec[i64]]) -> i64 needs { lock } {
+    len(with v = lock(m) { v })
+}

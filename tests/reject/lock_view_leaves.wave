@@ -1,0 +1,7 @@
+// E0307 the view would be read after the mutex is given back
+type user = struct { name: string }
+
+fn size(m: mutex[user]) -> i64 needs { lock } {
+    let name: str = with u = lock(m) { u.name }
+    len(name)
+}
