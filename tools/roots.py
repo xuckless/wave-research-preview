@@ -23,7 +23,7 @@ It needs Lean 4.36.0, as `lean` or by its path in the variable LEAN. Without it 
 import collections, os, random, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
-import core, verdict
+import cache, core, verdict
 
 ROOT = Path(__file__).resolve().parent.parent
 WAVE = ROOT / "target" / "debug" / "wave"
